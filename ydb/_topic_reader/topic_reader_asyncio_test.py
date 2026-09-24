@@ -14,6 +14,7 @@ from unittest import mock
 import pytest
 
 from ydb import issues
+from ydb.retries import BackoffSettings
 from . import datatypes, topic_reader_asyncio
 from .datatypes import PublicBatch, PublicMessage
 from .topic_reader import PublicReaderSettings
@@ -2269,8 +2270,10 @@ class TestReaderReconnector:
         metrics = mock.Mock(spec=TopicReaderMetrics)
         create_metrics = mock.Mock(return_value=metrics)
         monkeypatch.setattr(topic_reader_asyncio, "create_topic_reader_metrics", create_metrics)
+        message_waited = asyncio.Event()
 
         async def wait_error():
+            await message_waited.wait()
             raise test_error
 
         reader_stream_mock_with_error = mock.Mock(ReaderStream)
@@ -2278,6 +2281,7 @@ class TestReaderReconnector:
         reader_stream_mock_with_error.wait_error = mock.AsyncMock(side_effect=wait_error)
 
         async def wait_messages_with_error():
+            message_waited.set()
             raise test_error
 
         reader_stream_mock_with_error.wait_messages = mock.AsyncMock(side_effect=wait_messages_with_error)
@@ -2314,12 +2318,16 @@ class TestReaderReconnector:
 
         reader_names = []
         reader_metrics = []
+        settings = PublicReaderSettings("", "", reader_name=configured_reader_name)
+        retry_settings = settings._retry_settings().with_slow_backoff(BackoffSettings(slot_duration=0))
+        monkeypatch.setattr(settings, "_retry_settings", lambda: retry_settings)
+
         with mock.patch.object(ReaderStream, "create", stream_create):
-            reconnector = ReaderReconnector(
-                mock.Mock(),
-                PublicReaderSettings("", "", reader_name=configured_reader_name),
-            )
-            await wait_for_fast(reconnector.wait_message())
+            reconnector = ReaderReconnector(mock.Mock(), settings)
+            try:
+                await asyncio.wait_for(reconnector.wait_message(), timeout=1.0)
+            finally:
+                await reconnector.close(flush=False)
 
         assert reader_names == [reconnector._reader_name, reconnector._reader_name]
         assert reader_metrics == [metrics, metrics]
@@ -2335,7 +2343,6 @@ class TestReaderReconnector:
         reader_stream_mock_with_error.wait_error.assert_any_await()
         reader_stream_mock_with_error.wait_messages.assert_any_await()
         metrics.record_session_error.assert_called_once_with(test_error, True)
-        await reconnector.close(flush=False)
         metrics.close.assert_called_once_with()
 
     async def test_non_retriable_connection_error_records_stop(self):
