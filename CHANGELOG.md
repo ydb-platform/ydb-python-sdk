@@ -1,3 +1,5 @@
+* Add StrictSerializableRW Query transactions and optional commit timestamps for successful writes
+
 ## 3.38.1 ##
 * Fix repeated `ydb.aio.Driver.stop()` raising `CancelledError` after discovery was cancelled during shutdown.
 
