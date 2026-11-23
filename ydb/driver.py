@@ -3,7 +3,8 @@ import grpc
 import logging
 import threading
 import os
-from typing import Any, List, Optional, Tuple, Type, TYPE_CHECKING
+from types import MappingProxyType
+from typing import Any, List, Mapping, Optional, Tuple, Type, TYPE_CHECKING
 
 from . import credentials as credentials_impl, table, scheme, pool
 from . import tracing
@@ -11,6 +12,7 @@ from . import _utilities
 
 if TYPE_CHECKING:
     from .credentials import Credentials
+    from .models import YdbType
     from .table import TableClientSettings
     from .query.base import QueryClientSettings
 
@@ -121,6 +123,7 @@ class DriverConfig(object):
         "disable_discovery",
         "detect_local_dc",
         "prefer_primary_pile",
+        "type_mapping",
         "_additional_sdk_headers",
     )
 
@@ -151,6 +154,7 @@ class DriverConfig(object):
         *,
         prefer_primary_pile: bool = False,
         grpc_channel_shutdown_timeout: float = 60,
+        type_mapping: Optional[Mapping[type, "YdbType"]] = None,
         _additional_sdk_headers: Tuple[str, ...] = (),
     ) -> None:
         """
@@ -178,6 +182,7 @@ class DriverConfig(object):
         :param detect_local_dc: If True, detect nearest datacenter using TCP latency measurement instead of using\
         server-provided self_location. **Note**: This option only affects endpoint selection when use_all_nodes=False.\
         When use_all_nodes=True (default), all endpoints are used regardless of detected location.
+        :param type_mapping: Overrides the default mapping from Python annotations to YDB types for typed models.
         :param _additional_sdk_headers: Reserved for SDK integrations (e.g. dbapi, sqlalchemy). Do not use in application code.
         :param prefer_primary_pile: Prefer PRIMARY/PROMOTED Bridge endpoints, with synchronized-pile fallback.\
         Disabled by default and has no effect without Bridge metadata. Overrides locality while in Bridge mode;\
@@ -214,6 +219,10 @@ class DriverConfig(object):
         self.disable_discovery = disable_discovery
         self.detect_local_dc = detect_local_dc
         self.prefer_primary_pile = prefer_primary_pile
+        from .models import validate_type_mapping
+
+        validate_type_mapping(type_mapping)
+        self.type_mapping = MappingProxyType(dict(type_mapping or {}))
         self._additional_sdk_headers = _additional_sdk_headers
 
     def set_database(self, database: str) -> "DriverConfig":
@@ -267,6 +276,11 @@ class DriverConfig(object):
                     logger.warning(
                         f"Arg {key} was used in both DriverConfig and Driver. Value from Driver will be used."
                     )
+                if key == "type_mapping":
+                    from .models import validate_type_mapping
+
+                    validate_type_mapping(value)
+                    value = MappingProxyType(dict(value))
                 setattr(self, key, value)
 
 
