@@ -47,6 +47,7 @@ from .._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
 from .._topic_common.test_helpers import StreamMock, wait_condition, wait_for_fast
 
 from .topic_writer_asyncio import (
+    _TopicWriterStreamClosedError,
     _TimedEncoderError,
     WriterAsyncIOStream,
     WriterAsyncIOReconnector,
@@ -715,6 +716,37 @@ class TestWriterAsyncIOReconnector:
             await reconnector.close(flush=False)
         metrics.record_session_error.assert_called_once_with(test_error, False)
         metrics.close.assert_called_once_with()
+
+    async def test_stream_end_records_session_closed(self, reconnector: WriterAsyncIOReconnector, get_stream_writer):
+        metrics = mock.Mock()
+        reconnector._metrics = metrics
+        stream_end = StopAsyncIteration()
+        get_stream_writer().from_server.put_nowait(stream_end)
+
+        assert await asyncio.wait_for(reconnector.wait_stop(), 1) is stream_end
+        metrics.record_session_error.assert_called_once_with(stream_end, False, session_closed=True)
+
+        with pytest.raises(StopAsyncIteration):
+            await reconnector.close(flush=False)
+
+    async def test_closed_internal_stream_records_session_closed(
+        self, reconnector: WriterAsyncIOReconnector, get_stream_writer
+    ):
+        metrics = mock.Mock()
+        reconnector._metrics = metrics
+        closed_stream = object.__new__(WriterAsyncIOStream)
+        closed_stream._closed = True
+
+        with pytest.raises(_TopicWriterStreamClosedError) as raised:
+            closed_stream.write([])
+
+        stream_error = raised.value
+        get_stream_writer().from_server.put_nowait(stream_error)
+        assert await asyncio.wait_for(reconnector.wait_stop(), 1) is stream_error
+        metrics.record_session_error.assert_called_once_with(stream_error, False, session_closed=True)
+
+        with pytest.raises(_TopicWriterStreamClosedError):
+            await reconnector.close(flush=False)
 
     async def test_stop_ignores_cancelled_result_future(self, reconnector: WriterAsyncIOReconnector):
         metrics = mock.Mock()
@@ -4998,8 +5030,9 @@ def test_topic_writer_metrics_unit_lifecycle(monkeypatch):
         runtime_error_attributes = next(
             attributes
             for name, _, attributes in provider.adds
-            if name == TOPIC_WRITER_SESSION_ERRORS and attributes["error.type"] == "RuntimeError"
+            if name == TOPIC_WRITER_SESSION_ERRORS and attributes["status_code"] == "unknown"
         )
+        assert runtime_error_attributes["error.type"] == "transport_error"
         assert runtime_error_attributes["status_code"] == "unknown"
     finally:
         first.close()

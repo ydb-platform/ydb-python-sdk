@@ -69,6 +69,10 @@ _WRITER_CODEC_NAMES = {
 }
 
 
+class _TopicWriterStreamClosedError(RuntimeError):
+    pass
+
+
 def _writer_codec_name(codec: Optional[int]) -> str:
     if codec is None:
         return "unspecified"
@@ -743,7 +747,10 @@ class WriterAsyncIOReconnector:
 
             except Exception as err:
                 if self._metrics.is_instrumented:
-                    self._metrics.record_session_error(err, False)
+                    if isinstance(err, (StopAsyncIteration, _TopicWriterStreamClosedError)):
+                        self._metrics.record_session_error(err, False, session_closed=True)
+                    else:
+                        self._metrics.record_session_error(err, False)
                 self._stop(err)
                 return
             finally:
@@ -1195,7 +1202,7 @@ class WriterAsyncIOStream:
 
     def write(self, messages: List[InternalMessage]):
         if self._closed:
-            raise RuntimeError("Can not write on closed stream.")
+            raise _TopicWriterStreamClosedError("Can not write on closed stream.")
 
         logger.debug("writer stream %s send %s messages", self._id, len(messages))
 

@@ -2145,6 +2145,27 @@ class TestReaderReconnector:
         metrics.record_session_error.assert_called_once_with(test_error, False)
         assert reconnector._first_error.result() is test_error
 
+    async def test_stream_end_records_session_closed(self):
+        test_error = TopicReaderStreamClosedError()
+        metrics = mock.Mock(spec=TopicReaderMetrics)
+        reconnector = object.__new__(ReaderReconnector)
+        reconnector._id = 1
+        reconnector._driver = mock.Mock()
+        reconnector._settings = PublicReaderSettings("", "", reader_name="reader")
+        reconnector._reader_name = "reader"
+        reconnector._metrics = metrics
+        reconnector._log_prefix = "test-reader"
+        reconnector._closed = False
+        reconnector._stream_reader = None
+        reconnector._first_error = asyncio.get_running_loop().create_future()
+        reconnector._state_changed = asyncio.Event()
+
+        with mock.patch.object(ReaderStream, "create", mock.AsyncMock(side_effect=test_error)):
+            await reconnector._connection_loop()
+
+        metrics.record_session_error.assert_called_once_with(test_error, False, session_closed=True)
+        assert reconnector._first_error.result() is test_error
+
     async def test_connection_error_during_close_is_not_recorded(self):
         metrics = mock.Mock(spec=TopicReaderMetrics)
         reconnector = object.__new__(ReaderReconnector)

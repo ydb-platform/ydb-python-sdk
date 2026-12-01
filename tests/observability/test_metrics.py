@@ -2453,15 +2453,16 @@ def test_topic_reader_session_errors_are_split_by_retry_decision(metrics_setup):
 
 
 @pytest.mark.parametrize(
-    ("error", "status_code", "error_type"),
+    ("error", "status_code", "error_type", "session_closed"),
     [
-        (issues.ConnectionLost("lost"), "CONNECTION_LOST", "transport_error"),
-        (issues.ConnectionError("connection"), "unknown", "transport_error"),
-        (issues.BadRequest("bad request"), "BAD_REQUEST", "ydb_error"),
-        (RuntimeError("unexpected"), "unknown", "RuntimeError"),
+        (issues.ConnectionLost("lost"), "CONNECTION_LOST", "transport_error", False),
+        (issues.ConnectionError("connection"), "unknown", "transport_error", False),
+        (issues.BadRequest("bad request"), "BAD_REQUEST", "ydb_error", False),
+        (RuntimeError("unexpected"), "unknown", "transport_error", False),
+        (StopAsyncIteration(), "unknown", "session_closed", True),
     ],
 )
-def test_topic_reader_session_errors_classify_failure(metrics_setup, error, status_code, error_type):
+def test_topic_reader_session_errors_classify_failure(metrics_setup, error, status_code, error_type, session_closed):
     from ydb.observability.metrics import (
         TOPIC_READER_SESSION_ERRORS,
         create_topic_reader_metrics,
@@ -2472,7 +2473,7 @@ def test_topic_reader_session_errors_classify_failure(metrics_setup, error, stat
         consumer_name="analytics",
         reader_name="payments-worker",
     )
-    reader_metrics.record_session_error(error, True)
+    reader_metrics.record_session_error(error, True, session_closed=session_closed)
 
     point = _single_point(metrics_setup, TOPIC_READER_SESSION_ERRORS)
     assert point.attributes["status_code"] == status_code

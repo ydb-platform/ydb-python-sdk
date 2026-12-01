@@ -514,11 +514,11 @@ Each failed session or connection attempt increments ``ydb.topic.writer.session.
 once, regardless of how many messages are affected. The ``retry_decision`` attribute is
 ``retry`` only when the Writer will reconnect and ``stop`` when it terminates; a
 transactional Writer therefore reports ``stop`` even for an otherwise retriable error.
-``status_code`` contains the YDB status name when available and otherwise the exception
-class name. ``error.type`` is ``transport_error`` for transport failures, ``ydb_error``
-for other YDB errors, and the exception class name for other failures. Validation and
-encoding failures are not session errors, and closing a Writer normally does not
-increment the counter.
+``status_code`` contains the SDK/YDB status name when available and otherwise
+``unknown``. ``error.type`` is one of ``session_closed``, ``transport_error``, or
+``ydb_error``. Unexpected failures in the connection, send, or receive path are
+classified as ``transport_error``. Validation and encoding failures are not session
+errors, and closing a Writer normally does not increment the counter.
 
 ``ydb.topic.writer.buffer.used.bytes`` reports the current buffer-limiter budget
 reserved by accepted messages. It uses the same accounting as Writer backpressure:
@@ -549,24 +549,23 @@ measurement regardless of its message count. The wait ends before the ``sending`
 counters and message-processing lifetime begin.
 
 ``ydb.topic.writer.message.processing.duration`` records one measurement per accepted
-message, from successful buffer admission until its body is ready for transport. It
-includes the Python encoding-queue delay, codec selection, and compression, but excludes
-the preceding buffer wait, later stream-readiness waits, transport, retries, and server
-acknowledgement. RAW messages complete on the direct ready path. ``codec`` identifies
-the selected codec, ``outcome`` is ``ok`` or ``error``, and failures also carry
-``error.type``. A processing failure completes the measurement for every message the
-Python batch fails; cancellation or shutdown before readiness leaves it incomplete and
-produces no sample. Reconnect and resend do not repeat processing measurements for
-already prepared messages.
+non-RAW message, from successful buffer admission until its body is ready for transport.
+It includes the Python encoding-queue delay, codec selection, and compression, but
+excludes the preceding buffer wait, later stream-readiness waits, transport, retries,
+and server acknowledgement. RAW messages do not create a processing measurement.
+``codec`` identifies the selected codec, ``outcome`` is ``ok`` or ``error``, and
+failures also carry ``error.type``. A processing failure completes the measurement for
+every message the Python batch fails; cancellation or shutdown before readiness leaves
+it incomplete and produces no sample. Reconnect and resend do not repeat processing
+measurements for already prepared messages.
 
 ``ydb.topic.writer.compression.duration`` records one measurement for every non-RAW
 encoder invocation. The monotonic timer runs inside the encoder worker and therefore
-excludes time waiting in the encoding executor queue. Python's adaptive codec selection
-may compress a message speculatively before the final encoding; each such invocation is
-reported separately, as is a later repeated compression. ``codec`` identifies the
-invoked encoder, ``outcome`` is ``ok`` or ``error``, and failures also carry
-``error.type``. RAW handling, reuse or resend of already encoded bytes, and cancellation
-before an encoder starts produce no measurement.
+excludes time waiting in the encoding executor queue. Trial compression used by
+adaptive codec selection is not measured. ``codec`` identifies the invoked encoder,
+``outcome`` is ``ok`` or ``error``, and failures also carry ``error.type``. RAW
+handling, reuse or resend of already encoded bytes, and cancellation before an encoder
+starts produce no measurement.
 
 .. _topic-reader-receive-metrics:
 
@@ -638,10 +637,11 @@ with no active partition sessions has no observation.
 Each failed session or connection attempt increments ``ydb.topic.reader.session.errors``
 once after the retry policy classifies it. The ``retry_decision`` attribute is ``retry``
 when the Reader will reconnect and ``stop`` when the error terminates the Reader.
-``status_code`` contains the YDB status name when available and otherwise the exception
-class name. ``error.type`` is ``transport_error`` for transport failures, ``ydb_error``
-for other YDB errors, and the exception class name for other failures. Closing a Reader
-normally does not increment the counter.
+``status_code`` contains the SDK/YDB status name when available and otherwise
+``unknown``. ``error.type`` is one of ``session_closed``, ``transport_error``, or
+``ydb_error``. Unexpected failures in the connection or background read path are
+classified as ``transport_error``. Closing a Reader normally does not increment the
+counter.
 ``credit_balance_bytes`` is set to the configured buffer size after the initial
 ``ReadRequest`` is sent, decreases by ``ReadResponse.bytes_size``, and increases only
 when the Reader sends another ``ReadRequest`` after its release threshold is reached.

@@ -330,7 +330,10 @@ class ReaderReconnector:
                 if self._closed:
                     return
                 retry_info = check_retriable_error(err, self._settings._retry_settings(), attempt)
-                self._metrics.record_session_error(err, retry_info.is_retriable)
+                if isinstance(err, (StopAsyncIteration, TopicReaderStreamClosedError)):
+                    self._metrics.record_session_error(err, retry_info.is_retriable, session_closed=True)
+                else:
+                    self._metrics.record_session_error(err, retry_info.is_retriable)
                 if not retry_info.is_retriable:
                     logger.debug("%s stop connection loop: %s", self._log_prefix, err)
                     self._set_first_error(err)

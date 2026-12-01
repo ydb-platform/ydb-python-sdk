@@ -480,24 +480,26 @@ def _session_status_code(exception: BaseException) -> str:
     return "unknown"
 
 
-def _error_type(exception: BaseException) -> str:
+def _error_type(exception: BaseException, session_closed: bool = False) -> str:
+    if session_closed:
+        return "session_closed"
     status = getattr(exception, "status", None)
     if status in _TRANSPORT_STATUS_CODES or isinstance(exception, issues.ConnectionError):
         return "transport_error"
     if isinstance(exception, issues.Error):
         return "ydb_error"
-    return type(exception).__qualname__
+    return "transport_error"
 
 
 def _session_error_attributes(
-    base_attributes: Dict[str, Any], error: BaseException, is_retriable: bool
+    base_attributes: Dict[str, Any], error: BaseException, is_retriable: bool, session_closed: bool = False
 ) -> Dict[str, Any]:
     attributes = dict(base_attributes)
     attributes.update(
         {
             "retry_decision": "retry" if is_retriable else "stop",
             "status_code": _session_status_code(error),
-            "error.type": _error_type(error),
+            "error.type": _error_type(error, session_closed),
         }
     )
     return attributes
@@ -747,13 +749,13 @@ class TopicWriterMetrics:
         if provider is not _NOOP_PROVIDER and message_count > 0:
             provider.add(TOPIC_WRITER_WRITTEN_MESSAGES, message_count, dict(self._base_attributes))
 
-    def record_session_error(self, error: BaseException, is_retriable: bool) -> None:
+    def record_session_error(self, error: BaseException, is_retriable: bool, *, session_closed: bool = False) -> None:
         provider = _provider
         if provider is not _NOOP_PROVIDER:
             provider.add(
                 TOPIC_WRITER_SESSION_ERRORS,
                 1,
-                _session_error_attributes(self._base_attributes, error, is_retriable),
+                _session_error_attributes(self._base_attributes, error, is_retriable, session_closed),
             )
 
     def capture_buffer_wait_started_at(self) -> Optional[_TimedMetricStart]:
@@ -937,7 +939,7 @@ class _NoopTopicWriterMetrics(TopicWriterMetrics):
     def record_written_messages(self, message_count: int) -> None:
         pass
 
-    def record_session_error(self, error: BaseException, is_retriable: bool) -> None:
+    def record_session_error(self, error: BaseException, is_retriable: bool, *, session_closed: bool = False) -> None:
         pass
 
     def capture_buffer_wait_started_at(self) -> Optional[_TimedMetricStart]:
@@ -1200,14 +1202,14 @@ class TopicReaderMetrics:
                 max(acknowledged_offset, committed_offset),
             )
 
-    def record_session_error(self, error: BaseException, is_retriable: bool) -> None:
+    def record_session_error(self, error: BaseException, is_retriable: bool, *, session_closed: bool = False) -> None:
         provider = _provider
         if provider is _NOOP_PROVIDER:
             return
         provider.add(
             TOPIC_READER_SESSION_ERRORS,
             1,
-            _session_error_attributes(self._base_attributes, error, is_retriable),
+            _session_error_attributes(self._base_attributes, error, is_retriable, session_closed),
         )
 
     def add_credit_balance_bytes(self, bytes_size: int) -> None:
@@ -1335,7 +1337,7 @@ class _NoopTopicReaderMetrics(TopicReaderMetrics):
     def record_commit_offset_acknowledged(self, partition_session: Any, committed_offset: int) -> None:
         pass
 
-    def record_session_error(self, error: BaseException, is_retriable: bool) -> None:
+    def record_session_error(self, error: BaseException, is_retriable: bool, *, session_closed: bool = False) -> None:
         pass
 
     def add_credit_balance_bytes(self, bytes_size: int) -> None:

@@ -164,8 +164,10 @@ already-written/skipped, and transactional messages. It carries the same attribu
 without a ``status`` attribute; a transactional acknowledgement does not imply commit.
 ``ydb.topic.writer.session.errors`` counts session and connection failures once each.
 It adds ``retry_decision=retry|stop``, ``status_code``, and ``error.type``; transactional
-Writers report ``stop`` because they do not reconnect. Normal shutdown and validation
-or encoding failures are not counted. Retries and reconnects do not count a message or
+Writers report ``stop`` because they do not reconnect. ``status_code`` is the SDK/YDB
+status or ``unknown``, and ``error.type`` is one of ``session_closed``,
+``transport_error``, or ``ydb_error``. Normal shutdown and validation or encoding
+failures are not counted. Retries and reconnects do not count a message or
 acknowledgement again. ``ydb.topic.writer.buffer.used.bytes`` is an observable gauge
 of the current buffer-limiter reservation. It follows the Writer's backpressure
 accounting, including metadata and envelope overhead, is released on acknowledgement,
@@ -178,14 +180,15 @@ batch that actually waited for byte or message capacity is accepted; immediate
 admission and waits ending in timeout, cancellation, or shutdown produce no sample.
 Repeated wakeups remain one measurement.
 ``ydb.topic.writer.message.processing.duration`` records one histogram measurement per
-accepted message from buffer admission until transport-ready data is available. It
-includes queueing, codec selection, and compression, and uses ``codec`` plus
-``outcome=ok|error`` attributes; failures also include ``error.type``. Buffer wait,
-stream readiness, retries, and acknowledgement are excluded.
+accepted non-RAW message from buffer admission until transport-ready data is available.
+It includes queueing, codec selection, and compression, and uses ``codec`` plus
+``outcome=ok|error`` attributes; failures also include ``error.type``. RAW messages do
+not create a measurement. Buffer wait, stream readiness, retries, and acknowledgement
+are excluded.
 ``ydb.topic.writer.compression.duration`` records each non-RAW encoder invocation and
-excludes executor queueing. Adaptive codec-selection trials and repeated compression
-produce separate measurements with the same ``codec``, ``outcome``, and optional
-``error.type`` attributes. Resending already encoded data produces no new measurement.
+excludes executor queueing. Adaptive codec-selection trials are not measured. Each
+measurement uses ``codec``, ``outcome``, and optional ``error.type`` attributes.
+Resending already encoded data produces no new measurement.
 ``ydb.topic.writer.message.ack.duration`` records one monotonic-clock measurement per
 server acknowledgement, from the first transport send; retries and reconnects do not
 reset the start time, and messages ending without an acknowledgement produce no sample.
@@ -295,9 +298,10 @@ This registers six cumulative counters, two histograms, and five observable inst
   cannot increase it.
 * ``ydb.topic.reader.session.errors`` counts failed sessions or connection attempts.
   The ``retry_decision`` attribute is ``retry`` when the Reader will reconnect and
-  ``stop`` when it terminates. ``status_code`` identifies the YDB status or exception
-  class, while ``error.type`` classifies transport, YDB, and other failures. Normal
-  Reader shutdown is not counted. This Reader-level metric has no ``topic`` attribute.
+  ``stop`` when it terminates. ``status_code`` identifies the SDK/YDB status or is
+  ``unknown`` when no such status is available, while ``error.type`` is one of
+  ``session_closed``, ``transport_error``, or ``ydb_error``. Normal Reader shutdown is
+  not counted. This Reader-level metric has no ``topic`` attribute.
 * ``ydb.topic.reader.credit_balance_bytes`` reports the protocol byte credit granted to
   the server and not yet consumed by read responses. It is ``0`` between stream
   sessions, uses unit ``By``, and has the Reader attributes but no ``topic``.
