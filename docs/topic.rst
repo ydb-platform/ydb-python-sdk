@@ -191,7 +191,8 @@ Writer Parameters
 * When ``auto_seqno=True`` the SDK assigns monotonically increasing sequence numbers.
   Set ``auto_seqno=False`` and provide ``seqno`` manually when you need deterministic IDs.
 * Pass a stable, non-empty ``writer_name`` to publish Writer metrics. Omitting it does
-  not change Writer behavior, but disables its metrics.
+  not change Writer behavior, but disables its metrics. A non-empty name must be unique
+  among active Writers in the process and can be reused after the original Writer closes.
 
 
 Sending Messages
@@ -455,8 +456,9 @@ Reader Parameters
 
 ``reader_name`` identifies a logical reader in server-side diagnostics and SDK logs. If it is
 omitted or empty, the SDK generates a process-local name in the form ``reader-N``. The name
-remains unchanged when the reader reconnects. Explicit names do not have to be unique. Topic
-Reader metrics are published only when the application supplies a
+remains unchanged when the reader reconnects. A non-empty explicit name must be unique among
+active Readers in the process and can be reused after the original Reader closes. Topic Reader
+metrics are published only when the application supplies a
 non-empty ``reader_name``. See :ref:`topic-reader-receive-metrics` for their semantics
 and attributes.
 

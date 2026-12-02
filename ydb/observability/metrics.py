@@ -2,13 +2,13 @@
 
 The SDK records metrics only after :func:`ydb.observability.enable_metrics` installs a
 concrete :class:`MetricsProvider` (OpenTelemetry in :mod:`ydb.opentelemetry`, or any
-custom one). Until then operations, query sessions, pools and topic Readers share
-no-op instrumentation without metric allocations, timers, locks or state tracking.
-Explicitly named topic Writers retain only their lightweight identity so they can
-follow later provider changes without instrumenting the disabled hot path. Metrics
-stay independent from tracing, and the SDK never depends on ``opentelemetry`` being
-importable. Enable metrics before creating query sessions, pools or topic Readers
-whose lifecycle should be instrumented.
+custom one). Until then operations, query sessions, pools and unnamed topic clients
+share no-op instrumentation without metric allocations, timers, locks or state
+tracking. Explicitly named topic Readers and Writers retain a lightweight identity;
+Writers can also follow later provider changes without instrumenting the disabled hot
+path. Metrics stay independent from tracing, and the SDK never depends on
+``opentelemetry`` being importable. Enable metrics before creating query sessions,
+pools or topic Readers whose lifecycle should be instrumented.
 
 A provider handles three instrument kinds:
 
@@ -165,6 +165,9 @@ _provider: MetricsProvider = _NOOP_PROVIDER
 _provider_generation = 0
 _writer_metrics_generation = 0
 _provider_lock = threading.Lock()
+_topic_client_name_lock = threading.Lock()
+_active_topic_reader_names: set[str] = set()
+_active_topic_writer_names: set[str] = set()
 _MetricProviderContext = Tuple[MetricsProvider, int]
 _TimedMetricStart = Tuple[MetricsProvider, int, float]
 _writer_metrics_state: _MetricProviderContext = (_NOOP_PROVIDER, _writer_metrics_generation)
@@ -172,8 +175,9 @@ _writer_metrics_state: _MetricProviderContext = (_NOOP_PROVIDER, _writer_metrics
 # Trackers created while metrics are active live independently from the current
 # provider. This lets a replacement provider observe their current state and prevents
 # a disable/re-enable cycle from manufacturing negative counts. Explicitly named topic
-# writers are also registered while metrics are disabled so their hot path can follow
-# later provider changes; other disabled objects use shared no-op trackers.
+# clients also reserve their names while metrics are disabled. Writers keep dynamic
+# trackers so their hot path can follow later provider changes; Readers keep lightweight
+# per-instance no-op trackers, and other disabled objects use shared no-op trackers.
 _gauge_lock = threading.Lock()
 _session_count_state: Dict[Tuple, int] = {}
 _session_max_state: Dict[Tuple, int] = {}
@@ -181,6 +185,41 @@ _live_session_metrics: "weakref.WeakSet[SessionMetrics]" = weakref.WeakSet()
 _live_pool_metrics: "weakref.WeakSet[QuerySessionPoolMetrics]" = weakref.WeakSet()
 _live_topic_reader_metrics: "weakref.WeakSet[TopicReaderMetrics]" = weakref.WeakSet()
 _live_topic_writer_metrics: "weakref.WeakSet[TopicWriterMetrics]" = weakref.WeakSet()
+
+
+class _TopicClientNameRegistration:
+    __slots__ = ("_active_names", "_name", "_closed")
+
+    def __init__(self, active_names: set[str], name: str, argument_name: str, active_clients: str) -> None:
+        self._active_names = active_names
+        self._name = name
+        self._closed = True
+        with _topic_client_name_lock:
+            if name in active_names:
+                raise ValueError("%s must be unique among active %s" % (argument_name, active_clients))
+            active_names.add(name)
+            self._closed = False
+
+    def close(self) -> None:
+        with _topic_client_name_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._active_names.discard(self._name)
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except BaseException:
+            pass
+
+
+def _register_topic_reader_name(reader_name: str) -> _TopicClientNameRegistration:
+    return _TopicClientNameRegistration(_active_topic_reader_names, reader_name, "reader_name", "topic readers")
+
+
+def _register_topic_writer_name(writer_name: str) -> _TopicClientNameRegistration:
+    return _TopicClientNameRegistration(_active_topic_writer_names, writer_name, "writer_name", "topic writers")
 
 
 def is_metrics_enabled() -> bool:
@@ -226,99 +265,89 @@ def _observe_session_min() -> List[Tuple[float, Dict[str, Any]]]:
 
 def _observe_topic_reader_local_buffer_messages() -> List[Tuple[float, Dict[str, Any]]]:
     with _gauge_lock:
-        values: Dict[Tuple, int] = {}
-        for reader_metrics in _live_topic_reader_metrics:
-            key = tuple(sorted(reader_metrics._base_attributes.items()))
-            values[key] = values.get(key, 0) + reader_metrics._local_buffer_messages
-        return [(value, dict(attrs)) for attrs, value in values.items()]
+        return [
+            (reader_metrics._local_buffer_messages, dict(reader_metrics._base_attributes))
+            for reader_metrics in _live_topic_reader_metrics
+        ]
 
 
 def _observe_topic_reader_credit_balance_bytes() -> List[Tuple[float, Dict[str, Any]]]:
     with _gauge_lock:
-        values: Dict[Tuple, int] = {}
-        for reader_metrics in _live_topic_reader_metrics:
-            key = tuple(sorted(reader_metrics._base_attributes.items()))
-            values[key] = values.get(key, 0) + reader_metrics._credit_balance_bytes
-        return [(value, dict(attrs)) for attrs, value in values.items()]
+        return [
+            (reader_metrics._credit_balance_bytes, dict(reader_metrics._base_attributes))
+            for reader_metrics in _live_topic_reader_metrics
+        ]
 
 
 def _observe_topic_reader_local_buffer_message_age_max() -> List[Tuple[float, Dict[str, Any]]]:
     now = time.monotonic()
     with _gauge_lock:
-        values: Dict[Tuple, float] = {}
+        values: List[Tuple[float, Dict[str, Any]]] = []
         for reader_metrics in _live_topic_reader_metrics:
-            key = tuple(sorted(reader_metrics._base_attributes.items()))
             oldest_received_at = min(
                 (cohorts[0][0] for cohorts in reader_metrics._local_buffer_received_at.values() if cohorts),
                 default=None,
             )
             age = 0.0 if oldest_received_at is None else max(0.0, now - oldest_received_at)
-            values[key] = max(values.get(key, 0.0), age)
-        return [(value, dict(attrs)) for attrs, value in values.items()]
+            values.append((age, dict(reader_metrics._base_attributes)))
+        return values
 
 
 def _observe_topic_reader_partition_session_count() -> List[Tuple[float, Dict[str, Any]]]:
     with _gauge_lock:
-        values: Dict[Tuple, int] = {}
+        values: List[Tuple[float, Dict[str, Any]]] = []
         for reader_metrics in _live_topic_reader_metrics:
             for topic, count in reader_metrics._partition_session_counts.items():
                 attributes = dict(reader_metrics._base_attributes)
                 attributes["topic"] = topic
-                key = tuple(sorted(attributes.items()))
-                values[key] = values.get(key, 0) + count
-        return [(value, dict(attrs)) for attrs, value in values.items()]
+                values.append((count, attributes))
+        return values
 
 
 def _observe_topic_reader_commit_offset_lag_max() -> List[Tuple[float, Dict[str, Any]]]:
     with _gauge_lock:
-        values: Dict[Tuple, int] = {}
+        values: List[Tuple[float, Dict[str, Any]]] = []
         for reader_metrics in _live_topic_reader_metrics:
+            topic_lags: Dict[str, int] = {}
             for topic, requested_offset, acknowledged_offset in reader_metrics._commit_offsets.values():
+                topic_lags[topic] = max(topic_lags.get(topic, 0), requested_offset - acknowledged_offset)
+            for topic, lag in topic_lags.items():
                 attributes = dict(reader_metrics._base_attributes)
                 attributes["topic"] = topic
-                key = tuple(sorted(attributes.items()))
-                lag = max(0, requested_offset - acknowledged_offset)
-                values[key] = max(values.get(key, 0), lag)
-        return [(value, dict(attrs)) for attrs, value in values.items()]
+                values.append((max(0, lag), attributes))
+        return values
 
 
 def _observe_topic_writer_buffer_used_bytes() -> List[Tuple[float, Dict[str, Any]]]:
     with _gauge_lock:
-        values: Dict[Tuple, int] = {}
-        for writer_metrics in _live_topic_writer_metrics:
-            key = tuple(sorted(writer_metrics._base_attributes.items()))
-            values[key] = values.get(key, 0) + writer_metrics._buffer_used_bytes
-        return [(value, dict(attrs)) for attrs, value in values.items()]
+        return [
+            (writer_metrics._buffer_used_bytes, dict(writer_metrics._base_attributes))
+            for writer_metrics in _live_topic_writer_metrics
+        ]
 
 
 def _observe_topic_writer_buffer_limit_bytes() -> List[Tuple[float, Dict[str, Any]]]:
     with _gauge_lock:
-        values: Dict[Tuple, int] = {}
-        unbounded: set = set()
-        for writer_metrics in _live_topic_writer_metrics:
-            key = tuple(sorted(writer_metrics._base_attributes.items()))
-            if writer_metrics._buffer_limit_bytes is None:
-                unbounded.add(key)
-                values.pop(key, None)
-            elif key not in unbounded:
-                values[key] = values.get(key, 0) + writer_metrics._buffer_limit_bytes
-        return [(value, dict(attrs)) for attrs, value in values.items()]
+        return [
+            (writer_metrics._buffer_limit_bytes, dict(writer_metrics._base_attributes))
+            for writer_metrics in _live_topic_writer_metrics
+            if writer_metrics._buffer_limit_bytes is not None
+        ]
 
 
 def _observe_topic_writer_sending_oldest_age() -> List[Tuple[float, Dict[str, Any]]]:
     with _gauge_lock:
-        values: Dict[Tuple, float] = {}
         now: Optional[float] = None
+        values: List[Tuple[float, Dict[str, Any]]] = []
         for writer_metrics in _live_topic_writer_metrics:
-            key = tuple(sorted(writer_metrics._base_attributes.items()))
             if writer_metrics._pending_messages_accepted_at:
                 if now is None:
                     now = time.monotonic()
                 age = max(0.0, now - writer_metrics._pending_messages_accepted_at[0][0])
             else:
                 age = 0.0
-            values[key] = max(values.get(key, 0.0), age)
-        return [(value, dict(attrs)) for attrs, value in values.items()]
+            values.append((age, dict(writer_metrics._base_attributes)))
+        return values
 
 
 _OBSERVABLE_GAUGES = (
@@ -704,6 +733,7 @@ class TopicWriterMetrics:
         "_buffer_limit_bytes",
         "_buffer_used_bytes",
         "_closed",
+        "_name_registration",
         "_pending_messages_accepted_at",
         "__weakref__",
     )
@@ -715,20 +745,26 @@ class TopicWriterMetrics:
         writer_name: str,
         buffer_limit_bytes: Optional[int] = None,
     ) -> None:
-        driver_config = getattr(driver, "_driver_config", None)
-        self._base_attributes = _build_ydb_metrics_attrs(driver_config)
-        self._base_attributes.update(
-            {
-                "topic": topic,
-                "writer.name": writer_name,
-            }
-        )
-        self._buffer_limit_bytes = buffer_limit_bytes
-        self._buffer_used_bytes = 0
-        self._pending_messages_accepted_at: Deque[Tuple[float, int]] = deque()
-        self._closed = False
-        with _gauge_lock:
-            _live_topic_writer_metrics.add(self)
+        name_registration = _register_topic_writer_name(writer_name)
+        try:
+            driver_config = getattr(driver, "_driver_config", None)
+            self._base_attributes = _build_ydb_metrics_attrs(driver_config)
+            self._base_attributes.update(
+                {
+                    "topic": topic,
+                    "writer.name": writer_name,
+                }
+            )
+            self._buffer_limit_bytes = buffer_limit_bytes
+            self._buffer_used_bytes = 0
+            self._pending_messages_accepted_at: Deque[Tuple[float, int]] = deque()
+            self._closed = False
+            with _gauge_lock:
+                _live_topic_writer_metrics.add(self)
+        except BaseException:
+            name_registration.close()
+            raise
+        self._name_registration = name_registration
 
     @property
     def is_instrumented(self) -> bool:
@@ -918,6 +954,7 @@ class TopicWriterMetrics:
             self._buffer_used_bytes = 0
             self._pending_messages_accepted_at.clear()
             _live_topic_writer_metrics.discard(self)
+        self._name_registration.close()
 
 
 class _NoopTopicWriterMetrics(TopicWriterMetrics):
@@ -1013,7 +1050,7 @@ def create_topic_writer_metrics(
     writer_name: Optional[str],
     buffer_limit_bytes: Optional[int] = None,
 ) -> TopicWriterMetrics:
-    """Create dynamic instrumentation only for explicitly named writers."""
+    """Reserve an explicit writer name and create its dynamic instrumentation."""
     if not writer_name:
         return _NOOP_TOPIC_WRITER_METRICS
 
@@ -1031,6 +1068,7 @@ class TopicReaderMetrics:
         "_local_buffer_received_at",
         "_partition_session_counts",
         "_closed",
+        "_name_registration",
         "__weakref__",
     )
 
@@ -1041,19 +1079,25 @@ class TopicReaderMetrics:
         reader_name: str,
         topics: Iterable[str] = (),
     ) -> None:
-        driver_config = getattr(driver, "_driver_config", None)
-        self._base_attributes = _build_ydb_metrics_attrs(driver_config)
-        self._base_attributes["reader.name"] = reader_name
-        if consumer_name is not None:
-            self._base_attributes["consumer"] = consumer_name
-        self._commit_offsets: Dict[Tuple[int, int], Tuple[str, int, int]] = {}
-        self._credit_balance_bytes = 0
-        self._local_buffer_messages = 0
-        self._local_buffer_received_at: Dict[Tuple[int, int], Deque[Tuple[float, int]]] = {}
-        self._partition_session_counts: Dict[str, int] = dict.fromkeys(topics, 0)
-        self._closed = False
-        with _gauge_lock:
-            _live_topic_reader_metrics.add(self)
+        name_registration = _register_topic_reader_name(reader_name)
+        try:
+            driver_config = getattr(driver, "_driver_config", None)
+            self._base_attributes = _build_ydb_metrics_attrs(driver_config)
+            self._base_attributes["reader.name"] = reader_name
+            if consumer_name is not None:
+                self._base_attributes["consumer"] = consumer_name
+            self._commit_offsets: Dict[Tuple[int, int], Tuple[str, int, int]] = {}
+            self._credit_balance_bytes = 0
+            self._local_buffer_messages = 0
+            self._local_buffer_received_at: Dict[Tuple[int, int], Deque[Tuple[float, int]]] = {}
+            self._partition_session_counts: Dict[str, int] = dict.fromkeys(topics, 0)
+            self._closed = False
+            with _gauge_lock:
+                _live_topic_reader_metrics.add(self)
+        except BaseException:
+            name_registration.close()
+            raise
+        self._name_registration = name_registration
 
     @staticmethod
     def _partition_session_key(partition_session: Any) -> Tuple[int, int]:
@@ -1287,6 +1331,7 @@ class TopicReaderMetrics:
             self._local_buffer_received_at.clear()
             self._partition_session_counts.clear()
             _live_topic_reader_metrics.discard(self)
+        self._name_registration.close()
 
 
 class _NoopTopicReaderMetrics(TopicReaderMetrics):
@@ -1365,6 +1410,16 @@ class _NoopTopicReaderMetrics(TopicReaderMetrics):
         pass
 
 
+class _NamedNoopTopicReaderMetrics(_NoopTopicReaderMetrics):
+    __slots__ = ()
+
+    def __init__(self, reader_name: str) -> None:
+        self._name_registration = _register_topic_reader_name(reader_name)
+
+    def close(self) -> None:
+        self._name_registration.close()
+
+
 _NOOP_TOPIC_READER_METRICS = _NoopTopicReaderMetrics()
 
 
@@ -1374,9 +1429,11 @@ def create_topic_reader_metrics(
     reader_name: Optional[str],
     topics: Any = (),
 ) -> TopicReaderMetrics:
-    """Create instrumentation only for explicitly named readers while metrics are active."""
-    if not reader_name or not is_metrics_enabled():
+    """Reserve an explicit reader name and instrument it while metrics are active."""
+    if not reader_name:
         return _NOOP_TOPIC_READER_METRICS
+    if not is_metrics_enabled():
+        return _NamedNoopTopicReaderMetrics(reader_name)
 
     if isinstance(topics, str) or hasattr(topics, "path"):
         topics = (topics,)

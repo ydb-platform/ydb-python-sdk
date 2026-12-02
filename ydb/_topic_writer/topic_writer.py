@@ -48,6 +48,7 @@ class PublicWriterSettings:
     # None = wait indefinitely for buffer space; positive value = raise TopicWriterBufferFullError on timeout.
     buffer_wait_timeout_sec: Optional[float] = None
     writer_name: Optional[str] = None
+    """Optional metric name, unique among active writers when non-empty."""
     # Internal hook used by the multi-partition writer. Called with a connection error
     # before the default retry classification; returning True force-stops the writer
     # (used to catch OVERLOADED on a split partition). Not part of the public writer() API.

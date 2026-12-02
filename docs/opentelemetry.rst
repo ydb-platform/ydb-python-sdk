@@ -145,7 +145,8 @@ Topic Writer Metrics
 --------------------
 
 Enable metrics before creating the Writer and pass a stable, non-empty
-``writer_name``:
+``writer_name``. The name must be unique among active Writers in the process, even while
+metrics are disabled; it can be reused after the original Writer finishes closing:
 
 .. code-block:: python
 
@@ -194,8 +195,8 @@ server acknowledgement, from the first transport send; retries and reconnects do
 reset the start time, and messages ending without an acknowledgement produce no sample.
 ``ydb.topic.writer.sending.oldest_age`` is an observable gauge for the oldest accepted,
 unfinished message. It includes processing and reconnect waits, reports ``0`` when the
-Writer has no unfinished messages, and aggregates identical Writer attributes by
-maximum age. If ``writer_name`` is omitted or empty, the Writer works normally but does
+Writer has no unfinished messages, and disappears when the Writer closes. If
+``writer_name`` is omitted or empty, the Writer works normally but does
 not publish these metrics.
 
 
@@ -206,7 +207,9 @@ Topic Reader Metrics
 
 Enable metrics before creating the Reader and pass an explicit, non-empty
 ``reader_name``. The name identifies one logical Reader and remains the same when its
-underlying stream reconnects:
+underlying stream reconnects. It must be unique among active Readers in the process,
+even while metrics are disabled, and can be reused after the original Reader finishes
+closing. Reader and Writer names use separate namespaces:
 
 .. code-block:: python
 

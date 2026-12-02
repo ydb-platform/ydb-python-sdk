@@ -2820,6 +2820,27 @@ async def test_reader_reconnector_uses_configured_or_process_local_reader_name()
         )
 
 
+@pytest.mark.asyncio
+async def test_reader_name_is_reserved_until_reconnector_closes():
+    from ..observability import disable_metrics
+
+    async def wait_forever(self):
+        await asyncio.Future()
+
+    disable_metrics()
+    settings = PublicReaderSettings("analytics", "/Root/events", reader_name="shared-reader")
+    with mock.patch.object(ReaderReconnector, "_connection_loop", wait_forever):
+        first = ReaderReconnector(mock.Mock(), settings)
+        try:
+            with pytest.raises(ValueError, match="reader_name must be unique among active topic readers"):
+                ReaderReconnector(mock.Mock(), settings)
+        finally:
+            await first.close(flush=False)
+
+        replacement = ReaderReconnector(mock.Mock(), settings)
+        await replacement.close(flush=False)
+
+
 @pytest.mark.parametrize(
     "client_class, reader_class_name", [("TopicClient", "TopicReader"), ("TopicClientAsyncIO", "TopicReaderAsyncIO")]
 )

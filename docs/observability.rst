@@ -484,7 +484,11 @@ Topic Writer Metrics
 
 Writer metrics carry ``endpoint``, ``database``, ``topic``, and ``writer.name``. They are published only
 when the application passes a non-empty ``writer_name`` to ``TopicClient.writer`` or
-``TopicClient.tx_writer``. ``ydb.topic.writer.sending.messages`` and
+``TopicClient.tx_writer``. A non-empty name must be unique among active Writers in the
+process, regardless of topic or whether metrics are enabled. Creating another active
+Writer with the same name raises ``ValueError``; the name becomes reusable after the
+first Writer finishes closing. Reader and Writer names use separate namespaces.
+``ydb.topic.writer.sending.messages`` and
 ``ydb.topic.writer.sending.bytes`` are updated after a Write call passes
 validation and any buffer wait, once the messages are accepted into the SDK's
 processing buffer. The byte counter uses the uncompressed body size and excludes
@@ -507,8 +511,7 @@ The histogram carries only the common Writer attributes.
 accepted message that has not yet completed. The lifetime starts after validation and
 buffer admission, includes processing, stream waits, retries, and reconnect backoff,
 and ends on server acknowledgement or terminal Writer failure. A live Writer with no
-unfinished messages reports ``0``. Writers with identical attributes are aggregated
-by maximum age, and closing a Writer removes its contribution.
+unfinished messages reports ``0``, and closing a Writer removes its observation.
 
 Each failed session or connection attempt increments ``ydb.topic.writer.session.errors``
 once, regardless of how many messages are affected. The ``retry_decision`` attribute is
@@ -526,8 +529,8 @@ uncompressed body bytes, metadata, and per-message envelope overhead. The value 
 reserved only after any buffer wait succeeds and is released after the corresponding
 server acknowledgement. A soft limit can therefore be exceeded temporarily when a
 whole batch or one oversized message is admitted. Reconnecting does not reserve the
-same messages again or reset the value. Writers with identical attributes are summed,
-and closing a Writer removes its contribution. When neither byte nor message
+same messages again or reset the value, and closing a Writer removes its observation.
+When neither byte nor message
 backpressure is configured, there is no active limiter and the value remains ``0``.
 
 ``ydb.topic.writer.buffer.limit.bytes`` reports ``max_buffer_size_bytes`` from the
@@ -535,9 +538,7 @@ same limiter. The value is stable for the Writer lifetime and may be lower than
 ``buffer.used.bytes`` temporarily because the Python Writer uses soft-limit admission.
 When ``max_buffer_size_bytes`` is ``None`` (including a Writer limited only by message
 count), the byte-limit series is absent rather than reporting a misleading ``0``.
-Finite limits from Writers with identical attributes are summed; if any such Writer is
-unbounded, the aggregate limit series is absent. Closing a Writer removes its current
-limit contribution.
+Closing a Writer removes its current limit observation.
 
 ``ydb.topic.writer.buffer.wait.duration`` records one measurement when a Write batch
 that was blocked by byte or message backpressure is successfully admitted. The
@@ -589,7 +590,11 @@ total retained by the logical Reader, while a session error belongs to the whole
 Each response increments the byte counter once by ``ReadResponse.bytes_size``.
 Metrics are published only when the application passes a non-empty ``reader_name`` to
 ``TopicClient.reader``. The name and metric context belong to the logical Reader and
-remain stable across stream reconnects. The byte counter is updated as soon as the
+remain stable across stream reconnects. A non-empty name must be unique among active
+Readers in the process, regardless of topics, consumer, or whether metrics are enabled.
+Creating another active Reader with the same name raises ``ValueError``; the name becomes
+reusable after the first Reader finishes closing. Reader and Writer names use separate
+namespaces. The byte counter is updated as soon as the
 transport delivers a ``ReadResponse`` to the SDK, before the response is converted to
 batches; it is therefore counted even if conversion later fails. The message counter is
 updated after the batches are created and queued, but before their payloads are decoded.
@@ -655,9 +660,7 @@ carry a ``partition`` attribute. Each configured topic is observable with value 
 even before its first partition session starts. Remaining messages and partition
 sessions are reset when a stream closes or reconnects, and closing the logical Reader
 removes its observations. Use rates of the cumulative counters to compare incoming and
-application-visible traffic; read the observable instruments as current values. For
-matching Reader attributes, credit balances, buffer counts, and partition-session counts
-are summed while the maximum buffer age is published.
+application-visible traffic; read the observable instruments as current values.
 
 See :ref:`opentelemetry-topic-reader-metrics` for an OpenTelemetry setup example. A
 complete runnable version is available in ``examples/opentelemetry/otel_example.py``.

@@ -61,7 +61,7 @@ class PublicReaderSettings:
     """Min fraction of buffer_size_bytes to accumulate before sending a new ReadRequest (0.0 = immediately after every batch)."""
 
     reader_name: Optional[str] = None
-    """Optional reader name used to identify this logical reader in diagnostics."""
+    """Optional diagnostic name, unique among active readers when non-empty."""
 
     def __post_init__(self):
         if self.reader_name is not None and not isinstance(self.reader_name, str):

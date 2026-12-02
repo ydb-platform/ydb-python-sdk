@@ -519,7 +519,7 @@ def test_metrics_registry_is_noop_without_meter(monkeypatch):
         reader_name="reader-test",
         topics=fail_on_iteration(),
     )
-    assert noop_reader_metrics is _NOOP_TOPIC_READER_METRICS
+    assert noop_reader_metrics is not _NOOP_TOPIC_READER_METRICS
 
     noop_reader_metrics.record_received_messages(fail_on_iteration())
     assert noop_reader_metrics.capture_received_at() is None
@@ -1809,29 +1809,24 @@ def test_topic_writer_compression_duration_records_outcomes(metrics_setup, monke
         writer_metrics.close()
 
 
-def test_topic_writer_buffer_gauges_aggregate_and_unregister(metrics_setup):
+def test_topic_writer_buffer_gauges_unregister(metrics_setup):
     from ydb.observability.metrics import (
         TOPIC_WRITER_BUFFER_LIMIT_BYTES,
         TOPIC_WRITER_BUFFER_USED_BYTES,
         create_topic_writer_metrics,
     )
 
-    first = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="shared", buffer_limit_bytes=100)
-    second = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="shared", buffer_limit_bytes=200)
+    writer_metrics = create_topic_writer_metrics(
+        object(), topic="/Root/events", writer_name="payments-writer", buffer_limit_bytes=100
+    )
     try:
-        assert _single_point(metrics_setup, TOPIC_WRITER_BUFFER_LIMIT_BYTES).value == 300
+        assert _single_point(metrics_setup, TOPIC_WRITER_BUFFER_LIMIT_BYTES).value == 100
         assert _single_point(metrics_setup, TOPIC_WRITER_BUFFER_USED_BYTES).value == 0
 
-        first.set_buffer_used_bytes(74)
-        second.set_buffer_used_bytes(94)
-        assert _single_point(metrics_setup, TOPIC_WRITER_BUFFER_USED_BYTES).value == 168
-
-        first.close()
-        assert _single_point(metrics_setup, TOPIC_WRITER_BUFFER_LIMIT_BYTES).value == 200
-        assert _single_point(metrics_setup, TOPIC_WRITER_BUFFER_USED_BYTES).value == 94
+        writer_metrics.set_buffer_used_bytes(74)
+        assert _single_point(metrics_setup, TOPIC_WRITER_BUFFER_USED_BYTES).value == 74
     finally:
-        first.close()
-        second.close()
+        writer_metrics.close()
 
     assert _points(metrics_setup, TOPIC_WRITER_BUFFER_LIMIT_BYTES) == []
     assert _points(metrics_setup, TOPIC_WRITER_BUFFER_USED_BYTES) == []
@@ -1844,52 +1839,59 @@ def test_topic_writer_oldest_age_uses_oldest_pending_message_and_unregisters(met
     )
 
     monkeypatch.setattr("ydb.observability.metrics.time.monotonic", MagicMock(return_value=20.0))
-    first = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="shared")
-    second = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="shared")
+    writer_metrics = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="payments-writer")
     try:
         clock = MagicMock(side_effect=[10.0, 15.0])
         monkeypatch.setattr("ydb.observability.metrics.time.monotonic", clock)
-        first_accepted_at = first.capture_message_accepted_at()
-        second_accepted_at = second.capture_message_accepted_at()
-        first.add_pending_messages(first_accepted_at, 2)
-        second.add_pending_messages(second_accepted_at, 1)
+        first_accepted_at = writer_metrics.capture_message_accepted_at()
+        second_accepted_at = writer_metrics.capture_message_accepted_at()
+        writer_metrics.add_pending_messages(first_accepted_at, 2)
+        writer_metrics.add_pending_messages(second_accepted_at, 1)
         clock.side_effect = None
         clock.return_value = 20.0
         assert _single_point(metrics_setup, TOPIC_WRITER_SENDING_OLDEST_AGE).value == 10.0
 
-        first.complete_pending_message(first_accepted_at)
+        writer_metrics.complete_pending_message(first_accepted_at)
         assert _single_point(metrics_setup, TOPIC_WRITER_SENDING_OLDEST_AGE).value == 10.0
 
-        first.complete_pending_message(first_accepted_at)
+        writer_metrics.complete_pending_message(first_accepted_at)
         assert _single_point(metrics_setup, TOPIC_WRITER_SENDING_OLDEST_AGE).value == 5.0
 
-        second.clear_pending_messages()
+        writer_metrics.clear_pending_messages()
         assert _single_point(metrics_setup, TOPIC_WRITER_SENDING_OLDEST_AGE).value == 0.0
     finally:
-        first.close()
-        second.close()
+        writer_metrics.close()
 
     assert _points(metrics_setup, TOPIC_WRITER_SENDING_OLDEST_AGE) == []
 
 
-def test_topic_writer_buffer_limit_omits_unbounded_aggregate(metrics_setup):
+def test_topic_writer_buffer_limit_omits_unbounded_writer(metrics_setup):
     from ydb.observability.metrics import (
         TOPIC_WRITER_BUFFER_LIMIT_BYTES,
         create_topic_writer_metrics,
     )
 
-    bounded = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="shared", buffer_limit_bytes=100)
-    unbounded = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="shared")
+    unbounded = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="payments-writer")
     try:
         assert _points(metrics_setup, TOPIC_WRITER_BUFFER_LIMIT_BYTES) == []
-
-        unbounded.close()
-        assert _single_point(metrics_setup, TOPIC_WRITER_BUFFER_LIMIT_BYTES).value == 100
     finally:
-        bounded.close()
         unbounded.close()
 
     assert _points(metrics_setup, TOPIC_WRITER_BUFFER_LIMIT_BYTES) == []
+
+
+def test_topic_writer_name_must_be_unique_among_active_writers(metrics_setup):
+    from ydb.observability.metrics import create_topic_writer_metrics
+
+    first = create_topic_writer_metrics(object(), topic="/Root/first", writer_name="shared")
+    try:
+        with pytest.raises(ValueError, match="writer_name must be unique among active topic writers"):
+            create_topic_writer_metrics(object(), topic="/Root/second", writer_name="shared")
+    finally:
+        first.close()
+
+    replacement = create_topic_writer_metrics(object(), topic="/Root/second", writer_name="shared")
+    replacement.close()
 
 
 @pytest.mark.parametrize("writer_name", [None, ""])
@@ -2894,42 +2896,70 @@ async def test_topic_reader_gauges_reset_across_stream_reconnect(metrics_setup, 
     assert _points(metrics_setup, TOPIC_READER_CREDIT_BALANCE_BYTES) == []
 
 
-def test_topic_reader_gauges_aggregate_duplicate_reader_attributes(metrics_setup, monkeypatch):
-    from ydb.observability.metrics import (
-        TOPIC_READER_COMMIT_OFFSET_LAG_MAX,
-        TOPIC_READER_CREDIT_BALANCE_BYTES,
-        TOPIC_READER_LOCAL_BUFFER_MESSAGE_AGE_MAX,
-        TOPIC_READER_LOCAL_BUFFER_MESSAGES,
-        TOPIC_READER_PARTITION_SESSION_COUNT,
-        create_topic_reader_metrics,
-    )
+def test_topic_reader_name_must_be_unique_among_active_readers(metrics_setup):
+    from ydb.observability.metrics import create_topic_reader_metrics
 
-    first = create_topic_reader_metrics(object(), consumer_name=None, reader_name="shared")
-    second = create_topic_reader_metrics(object(), consumer_name=None, reader_name="shared")
-    first_partition = _topic_reader_partition_session("/Root/events", 1, 1)
-    second_partition = _topic_reader_partition_session("/Root/events", 2, 1)
-    third_partition = _topic_reader_partition_session("/Root/events", 3, 2)
+    first = create_topic_reader_metrics(object(), consumer_name="first", reader_name="shared")
     try:
-        first.record_received_messages([_topic_reader_batch(2, "/Root/events")], received_at=10.0)
-        second.record_received_messages([_topic_reader_batch(3, "/Root/events")], received_at=20.0)
-        first.reset_credit_balance_bytes(100)
-        second.reset_credit_balance_bytes(50)
-        first.add_partition_session("/Root/events", first_partition)
-        first.add_partition_session("/Root/events", second_partition)
-        second.add_partition_session("/Root/events", third_partition)
-        first.record_commit_offset_queued(first_partition, 5)
-        first.record_commit_offset_queued(second_partition, 2)
-        second.record_commit_offset_queued(third_partition, 8)
-        monkeypatch.setattr("ydb.observability.metrics.time.monotonic", MagicMock(return_value=30.0))
-
-        assert _single_point(metrics_setup, TOPIC_READER_LOCAL_BUFFER_MESSAGES).value == 5
-        assert _single_point(metrics_setup, TOPIC_READER_LOCAL_BUFFER_MESSAGE_AGE_MAX).value == 20.0
-        assert _single_point(metrics_setup, TOPIC_READER_PARTITION_SESSION_COUNT).value == 3
-        assert _single_point(metrics_setup, TOPIC_READER_CREDIT_BALANCE_BYTES).value == 150
-        assert _single_point(metrics_setup, TOPIC_READER_COMMIT_OFFSET_LAG_MAX).value == 8
+        with pytest.raises(ValueError, match="reader_name must be unique among active topic readers"):
+            create_topic_reader_metrics(object(), consumer_name="second", reader_name="shared")
     finally:
         first.close()
-        second.close()
+
+    replacement = create_topic_reader_metrics(object(), consumer_name="second", reader_name="shared")
+    replacement.close()
+
+
+def test_topic_reader_and_writer_names_are_unique_while_metrics_are_disabled():
+    from ydb.observability import disable_metrics
+    from ydb.observability.metrics import create_topic_reader_metrics, create_topic_writer_metrics
+
+    disable_metrics()
+    reader_metrics = create_topic_reader_metrics(object(), consumer_name=None, reader_name="shared")
+    writer_metrics = create_topic_writer_metrics(object(), topic="/Root/events", writer_name="shared")
+    try:
+        with pytest.raises(ValueError, match="reader_name must be unique among active topic readers"):
+            create_topic_reader_metrics(object(), consumer_name=None, reader_name="shared")
+        with pytest.raises(ValueError, match="writer_name must be unique among active topic writers"):
+            create_topic_writer_metrics(object(), topic="/Root/other", writer_name="shared")
+    finally:
+        reader_metrics.close()
+        writer_metrics.close()
+
+    replacement_reader = create_topic_reader_metrics(object(), consumer_name=None, reader_name="shared")
+    replacement_writer = create_topic_writer_metrics(object(), topic="/Root/other", writer_name="shared")
+    replacement_reader.close()
+    replacement_writer.close()
+
+
+def test_topic_name_registration_is_thread_safe():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ydb.observability import disable_metrics
+    from ydb.observability.metrics import create_topic_writer_metrics
+
+    disable_metrics()
+    attempt_count = 8
+    start = threading.Barrier(attempt_count)
+
+    def create_writer():
+        start.wait()
+        try:
+            return create_topic_writer_metrics(object(), topic="/Root/events", writer_name="concurrent-writer")
+        except ValueError as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=attempt_count) as executor:
+        results = list(executor.map(lambda _: create_writer(), range(attempt_count)))
+
+    writers = [result for result in results if not isinstance(result, ValueError)]
+    errors = [result for result in results if isinstance(result, ValueError)]
+    try:
+        assert len(writers) == 1
+        assert len(errors) == attempt_count - 1
+    finally:
+        for writer_metrics in writers:
+            writer_metrics.close()
 
 
 def test_topic_reader_metrics_omit_consumer(metrics_setup):

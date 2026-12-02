@@ -1282,6 +1282,26 @@ class TestWriterAsyncIOReconnector:
             disable_metrics()
             await reconnector.close(flush=False)
 
+    async def test_writer_name_is_reserved_until_reconnector_closes(
+        self,
+        default_driver,
+        default_settings,
+    ):
+        from ..observability import disable_metrics
+
+        disable_metrics()
+        settings = copy.copy(default_settings)
+        settings.writer_name = "shared-writer"
+        first = WriterAsyncIOReconnector(default_driver, settings)
+        try:
+            with pytest.raises(ValueError, match="writer_name must be unique among active topic writers"):
+                WriterAsyncIOReconnector(default_driver, settings)
+        finally:
+            await first.close(flush=False)
+
+        replacement = WriterAsyncIOReconnector(default_driver, settings)
+        await replacement.close(flush=False)
+
     async def test_buffer_full_timeout_raises(self, default_driver, get_stream_writer, monkeypatch):
         # Soft limit: blocking starts when buffer >= limit.
         # First message is 10 bytes data + 64 overhead = 74 bytes; set limit=74 so the
@@ -4934,13 +4954,7 @@ def test_topic_writer_metrics_unit_lifecycle(monkeypatch):
         writer_name="coverage-writer",
         buffer_limit_bytes=100,
     )
-    second = create_topic_writer_metrics(
-        object(),
-        topic="/Root/events",
-        writer_name="coverage-writer",
-        buffer_limit_bytes=200,
-    )
-    unbounded = None
+    replacement = None
     try:
         assert create_topic_writer_metrics(object(), "/Root/events", None) is _NOOP_TOPIC_WRITER_METRICS
         assert create_topic_writer_metrics(object(), "/Root/events", "") is _NOOP_TOPIC_WRITER_METRICS
@@ -4977,41 +4991,40 @@ def test_topic_writer_metrics_unit_lifecycle(monkeypatch):
         first.record_message_processing_duration(None, "gzip")
 
         first.set_buffer_used_bytes(40)
-        second.set_buffer_used_bytes(60)
-        assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_BUFFER_USED_BYTES)] == [100]
-        assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_BUFFER_LIMIT_BYTES)] == [300]
+        assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_BUFFER_USED_BYTES)] == [40]
+        assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_BUFFER_LIMIT_BYTES)] == [100]
 
         accepted_first = (provider, generation, 10.0)
+        accepted_second = (provider, generation, 15.0)
         first.add_pending_messages(None, 1)
         first.add_pending_messages(accepted_first, 0)
         first.add_pending_messages(accepted_first, 1)
         first.add_pending_messages(accepted_first, 1)
-        second.add_pending_messages((provider, generation, 15.0), 1)
+        first.add_pending_messages(accepted_second, 1)
         assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_SENDING_OLDEST_AGE)] == [10.0]
 
         first.complete_pending_message(accepted_first)
         first.complete_pending_message(accepted_first)
         assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_SENDING_OLDEST_AGE)] == [5.0]
         first.complete_pending_message(accepted_first)
-        second.clear_pending_messages()
+        first.clear_pending_messages()
         assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_SENDING_OLDEST_AGE)] == [0.0]
 
-        unbounded = create_topic_writer_metrics(
+        first.set_buffer_used_bytes(-1)
+        assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_BUFFER_USED_BYTES)] == [0]
+        first.close()
+        first.close()
+        first.set_buffer_used_bytes(99)
+        first.add_pending_messages((provider, generation, 1.0), 1)
+        assert writer_observations(provider, TOPIC_WRITER_BUFFER_USED_BYTES) == []
+
+        replacement = create_topic_writer_metrics(
             object(),
             topic="/Root/events",
             writer_name="coverage-writer",
         )
         assert writer_observations(provider, TOPIC_WRITER_BUFFER_LIMIT_BYTES) == []
-        unbounded.close()
-        assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_BUFFER_LIMIT_BYTES)] == [300]
-
-        first.set_buffer_used_bytes(-1)
-        assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_BUFFER_USED_BYTES)] == [60]
-        first.close()
-        first.close()
-        first.set_buffer_used_bytes(99)
-        first.add_pending_messages((provider, generation, 1.0), 1)
-        assert [value for value, _ in writer_observations(provider, TOPIC_WRITER_BUFFER_USED_BYTES)] == [60]
+        replacement.close()
 
         assert {name for name, _, _ in provider.adds} == {
             TOPIC_WRITER_SENDING_MESSAGES,
@@ -5036,9 +5049,8 @@ def test_topic_writer_metrics_unit_lifecycle(monkeypatch):
         assert runtime_error_attributes["status_code"] == "unknown"
     finally:
         first.close()
-        second.close()
-        if unbounded is not None:
-            unbounded.close()
+        if replacement is not None:
+            replacement.close()
         disable_metrics()
 
 
