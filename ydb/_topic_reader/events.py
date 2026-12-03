@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional, Union
 
@@ -55,6 +56,7 @@ class OnPartitionSessionStart(BaseReaderEvent):
 
     _confirm_callback: Callable[[Optional[int], Optional[int]], None] = field(repr=False, compare=False)
     _confirmed: bool = field(default=False, init=False, repr=False, compare=False)
+    _confirm_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     def confirm(self, read_offset: Optional[int] = None, commit_offset: Optional[int] = None) -> None:
         """
@@ -65,9 +67,10 @@ class OnPartitionSessionStart(BaseReaderEvent):
         :param commit_offset: all messages with offset less than commit_offset are processed by the client,
             the server commits this position if it is not committed yet.
         """
-        if self._confirmed:
-            raise ValueError("partition session start is already confirmed")
-        self._confirmed = True
+        with self._confirm_lock:
+            if self._confirmed:
+                raise ValueError("partition session start is already confirmed")
+            self._confirmed = True
         self._confirm_callback(read_offset, commit_offset)
 
 
@@ -134,12 +137,12 @@ class EventHandler:
             return offset_result  # type: ignore[return-value]
         elif isinstance(event, OnPartitionSessionStart):
             start_result = self.on_partition_session_start(event)
-            if asyncio.iscoroutine(start_result):
+            if start_result is not None:
                 await start_result
             return None
         elif isinstance(event, OnPartitionSessionStop):
             stop_result = self.on_partition_session_stop(event)
-            if asyncio.iscoroutine(stop_result):
+            if stop_result is not None:
                 await stop_result
             return None
         elif isinstance(event, OnInitPartition):

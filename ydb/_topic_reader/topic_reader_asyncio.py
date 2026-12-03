@@ -900,9 +900,13 @@ class ReaderStream:
             in_reader_loop = False
 
         if not in_reader_loop:
-            self._loop.call_soon_threadsafe(
-                self._confirm_partition_session_start, partition_session, read_offset, commit_offset
-            )
+            try:
+                self._loop.call_soon_threadsafe(
+                    self._confirm_partition_session_start, partition_session, read_offset, commit_offset
+                )
+            except RuntimeError:
+                if not self._loop.is_closed():
+                    raise
             return
 
         if self._closed or self._stream is None:
@@ -920,6 +924,8 @@ class ReaderStream:
                 )
             ),
         )
+        if commit_offset is not None:
+            partition_session._next_message_start_commit_offset = max(partition_session.committed_offset, commit_offset)
 
     async def _on_partition_session_stop(self, message: StreamReadMessage.StopPartitionSessionRequest):
         if message.partition_session_id not in self._partition_sessions:
