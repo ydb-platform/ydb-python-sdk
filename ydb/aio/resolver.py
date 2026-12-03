@@ -48,13 +48,7 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
             return None
         self.logger.debug("Resolving endpoints for database %s", self._driver_config.database)
 
-        task = None
-
-        def cancel_poll() -> None:
-            if task is not None:
-                task.cancel()
-
-        generation, sent = self._begin_request(cancel_poll)
+        generation, sent = self._generation, self.snapshot_hash
         try:
             call = connection(
                 _list_endpoints_request_factory(self._driver_config, sent),
@@ -67,6 +61,7 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
 
             if sent:
                 task = asyncio.create_task(call)
+                self._cancel_poll = task.cancel
                 resolved = await task
             else:
                 resolved = await call

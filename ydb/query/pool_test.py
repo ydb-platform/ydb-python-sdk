@@ -898,13 +898,16 @@ async def test_driver_long_polls_and_stops(asynchronous):
     import ydb
 
     api = _apis.ydb_discovery
-    started = threading.Event()
-    cancelled = threading.Event()
+    polling = [(threading.Event(), threading.Event()) for _ in range(2)]
+    polls = iter(polling)
     hashes = []
 
     def list_endpoints(request, context):
         hashes.append(request.snapshot_hash)
         if request.snapshot_hash:
+            if len(hashes) == 2:
+                context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "unchanged")
+            started, cancelled = next(polls)
             context.add_callback(cancelled.set)
             started.set()
             cancelled.wait(5)
@@ -931,14 +934,69 @@ async def test_driver_long_polls_and_stops(asynchronous):
             endpoint=f"grpc://127.0.0.1:{port}", database="/local"
         )
         try:
-            assert await asyncio.to_thread(started.wait, 5)
-            assert hashes == [b"", b"snapshot"]
+            assert await asyncio.to_thread(polling[0][0].wait, 5)
+            assert hashes == [b"", b"snapshot", b"snapshot"]
+            discovery = client._discovery if asynchronous else client._discovery_thread
+            discovery.notify_disconnected()
+            assert await asyncio.to_thread(polling[0][1].wait, 5)
+            assert await asyncio.to_thread(polling[1][0].wait, 5)
+            assert hashes == [b"", b"snapshot", b"snapshot", b"", b"snapshot"]
         finally:
             try:
                 if asynchronous:
                     await asyncio.wait_for(client.stop(), timeout=3)
                 else:
                     await asyncio.wait_for(asyncio.to_thread(client.stop), timeout=3)
-                assert await asyncio.to_thread(cancelled.wait, 1)
+                cancelled_by_driver = await asyncio.to_thread(polling[1][1].wait, 1)
             finally:
                 server.stop(0).wait()
+        assert cancelled_by_driver
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["connect", "request"])
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "connection_failure"])
+async def test_async_discovery_closes_connection_on_failure(stage, cancel):
+    from ydb.aio import resolver as aio_resolver
+
+    config = driver.DriverConfig("localhost:2135", "/local")
+    client = aio_resolver.DiscoveryEndpointsResolver(config)
+    conn = AsyncMock()
+    operation = conn.connection_ready if stage == "connect" else conn
+    started = asyncio.Event()
+
+    async def fail(*args, **kwargs):
+        started.set()
+        if cancel:
+            await asyncio.Event().wait()
+        raise issues.ConnectionLost("server disconnected")
+
+    operation.side_effect = fail
+    with patch.object(aio_resolver.conn_impl, "Connection", return_value=conn):
+        task = asyncio.create_task(client.resolve())
+        await asyncio.wait_for(started.wait(), timeout=3)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await task is None
+            assert config.endpoint in client.debug_details()
+    conn.close.assert_awaited_once()
+
+
+def test_disconnect_during_initial_discovery_discards_in_flight_hash():
+    config = driver.DriverConfig("localhost:2135", "/local")
+    client = resolver.DiscoveryEndpointsResolver(config)
+    snapshot = resolver.DiscoveryResult("dc", [])
+    snapshot.snapshot_hash = b"stale"
+
+    def disconnect_before_reply(*args, **kwargs):
+        client.interrupt()
+        return snapshot
+
+    with patch.object(
+        connection.Connection, "ready_factory", return_value=MagicMock(side_effect=disconnect_before_reply)
+    ):
+        assert client.resolve() is snapshot
+    assert client.snapshot_hash == b""
