@@ -1,3 +1,5 @@
+* Allow a pending topic writer close to be interrupted with `close(flush=False)` and preserve delivery when another close waiter times out
+* Skip disabled topic reader instrumentation during delivery and transactional commits, and isolate topic metrics provider errors
 * Reject duplicate non-empty topic reader and writer names while the original client is active
 * Preserve topic writer `ProcessPoolExecutor` support, avoid instrumentation overhead when metrics are disabled, and make topic writer close cancellation-safe
 * Add `ydb.topic.writer.sending.messages`, `ydb.topic.writer.sending.bytes`, `ydb.topic.writer.written.messages`, and `ydb.topic.writer.session.errors` counters, `ydb.topic.writer.buffer.used.bytes`, `ydb.topic.writer.buffer.limit.bytes`, and `ydb.topic.writer.sending.oldest_age` observable gauges, and `ydb.topic.writer.buffer.wait.duration`, `ydb.topic.writer.message.processing.duration`, `ydb.topic.writer.compression.duration`, and `ydb.topic.writer.message.ack.duration` histograms for explicitly named topic writers; metrics-enabled clients now advertise `ydb-sdk-metrics/0.25.0` in `x-ydb-sdk-build-info`

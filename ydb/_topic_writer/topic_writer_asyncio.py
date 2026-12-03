@@ -218,6 +218,8 @@ class WriterAsyncIO:
         try:
             await self._reconnector.close(flush)
         except asyncio.CancelledError:
+            if not first_close:
+                raise
             self._reconnector._stop(TopicWriterStopped())
             try:
                 await self._reconnector.close(flush=False)
@@ -485,14 +487,23 @@ class WriterAsyncIOReconnector:
             close_task = asyncio.create_task(self._close(flush))
             close_task.set_name("writer reconnector close")
             self._close_task = close_task
+        elif not flush and not close_task.done() and self._messages_future:
+            self._stop(TopicWriterStopped())
 
-        await asyncio.shield(close_task)
+        drained = await asyncio.shield(close_task)
+        if flush and not drained:
+            raise TopicWriterStopped()
 
     async def _close(self, flush: bool):
         logger.debug("Close writer reconnector id=%s", self._id)
         try:
             if flush:
                 await self.flush()
+                # A caller can cancel its result future before the server acknowledges the write.
+                while self._messages_future and not self._stop_reason.done():
+                    self._state_changed.clear()
+                    await self._state_changed.wait()
+            drained = not self._messages_future
         finally:
             try:
                 self._stop(TopicWriterStopped())
@@ -511,6 +522,7 @@ class WriterAsyncIOReconnector:
             pass
 
         logger.debug("Writer reconnector id=%s was closed", self._id)
+        return drained
 
     async def wait_init(self) -> PublicWriterInitInfo:
         return await self._wait_init(allow_closed=False)
@@ -969,6 +981,8 @@ class WriterAsyncIOReconnector:
             self._metrics.record_written_messages(1)
         if not message_future.done():
             message_future.set_result(result)
+        if self._closed and not self._messages_future:
+            self._state_changed.set()
 
     def _capture_first_send(self, messages: List[InternalMessage]) -> None:
         if not self._metrics.is_instrumented:

@@ -682,7 +682,7 @@ class TestWriterSyncClose:
 
         assert reconnector.close_calls == [True]
 
-    def test_close_timeout_does_not_cancel_cleanup_and_repeated_close_waits(self, background_loop, mock_reconnector):
+    def test_close_without_flush_after_timeout_interrupts_pending_drain(self, background_loop, mock_reconnector):
         close_started = threading.Event()
 
         class BlockingCloseReconnector:
@@ -702,10 +702,9 @@ class TestWriterSyncClose:
 
                     self.close_task = asyncio.create_task(finish_close())
 
+                if not flush:
+                    self.release_event.set()
                 await asyncio.shield(self.close_task)
-
-            async def release(self):
-                self.release_event.set()
 
         reconnector = BlockingCloseReconnector()
         writer = self._make_writer(background_loop, reconnector, mock_reconnector)
@@ -716,11 +715,10 @@ class TestWriterSyncClose:
         assert reconnector.close_task is not None
         assert not reconnector.close_task.done()
 
-        asyncio.run_coroutine_threadsafe(reconnector.release(), background_loop).result(timeout=1.0)
         writer.close(flush=False, timeout=1.0)
 
         assert reconnector.close_task.done()
-        assert reconnector.close_calls == [True]
+        assert reconnector.close_calls == [True, False]
 
     def test_repeated_close_succeeds_after_event_loop_is_stopped(self, mock_reconnector):
         loop = asyncio.new_event_loop()

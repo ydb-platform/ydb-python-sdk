@@ -20,6 +20,7 @@ A provider handles three instrument kinds:
 """
 
 import time
+import logging
 import threading
 import itertools
 import functools
@@ -725,6 +726,13 @@ class _NoopContext:
 _NOOP_CM = _NoopContext()
 
 
+def _emit_topic_metric(emit: Callable[..., None], name: str, value: float, attributes: Dict[str, Any]) -> None:
+    try:
+        emit(name, value, attributes)
+    except Exception:
+        logging.getLogger(__name__).debug("Failed to export topic metric %s", name, exc_info=True)
+
+
 class TopicWriterMetrics:
     """Metric context shared by every stream of one logical topic writer."""
 
@@ -773,22 +781,23 @@ class TopicWriterMetrics:
     def record_sending_messages(self, message_count: int) -> None:
         provider = _provider
         if provider is not _NOOP_PROVIDER and message_count > 0:
-            provider.add(TOPIC_WRITER_SENDING_MESSAGES, message_count, dict(self._base_attributes))
+            _emit_topic_metric(provider.add, TOPIC_WRITER_SENDING_MESSAGES, message_count, dict(self._base_attributes))
 
     def record_sending_bytes(self, bytes_size: int) -> None:
         provider = _provider
         if provider is not _NOOP_PROVIDER and bytes_size > 0:
-            provider.add(TOPIC_WRITER_SENDING_BYTES, bytes_size, dict(self._base_attributes))
+            _emit_topic_metric(provider.add, TOPIC_WRITER_SENDING_BYTES, bytes_size, dict(self._base_attributes))
 
     def record_written_messages(self, message_count: int) -> None:
         provider = _provider
         if provider is not _NOOP_PROVIDER and message_count > 0:
-            provider.add(TOPIC_WRITER_WRITTEN_MESSAGES, message_count, dict(self._base_attributes))
+            _emit_topic_metric(provider.add, TOPIC_WRITER_WRITTEN_MESSAGES, message_count, dict(self._base_attributes))
 
     def record_session_error(self, error: BaseException, is_retriable: bool, *, session_closed: bool = False) -> None:
         provider = _provider
         if provider is not _NOOP_PROVIDER:
-            provider.add(
+            _emit_topic_metric(
+                provider.add,
                 TOPIC_WRITER_SESSION_ERRORS,
                 1,
                 _session_error_attributes(self._base_attributes, error, is_retriable, session_closed),
@@ -802,7 +811,8 @@ class TopicWriterMetrics:
             provider, generation, timestamp = started_at
             if generation != _writer_metrics_state[1]:
                 return
-            provider.record(
+            _emit_topic_metric(
+                provider.record,
                 TOPIC_WRITER_BUFFER_WAIT_DURATION,
                 max(0.0, time.monotonic() - timestamp),
                 dict(self._base_attributes),
@@ -847,7 +857,8 @@ class TopicWriterMetrics:
             provider, generation, timestamp = first_sent_at
             if generation != _writer_metrics_state[1]:
                 return
-            provider.record(
+            _emit_topic_metric(
+                provider.record,
                 TOPIC_WRITER_MESSAGE_ACK_DURATION,
                 max(0.0, time.monotonic() - timestamp),
                 dict(self._base_attributes),
@@ -935,7 +946,8 @@ class TopicWriterMetrics:
         )
         if error is not None:
             attributes["error.type"] = type(error).__qualname__
-        provider.record(
+        _emit_topic_metric(
+            provider.record,
             name,
             max(0.0, duration),
             attributes,
@@ -1060,6 +1072,12 @@ def create_topic_writer_metrics(
 class TopicReaderMetrics:
     """Metric context shared by every stream of one logical topic reader."""
 
+    tracks_lifecycle = True
+
+    @property
+    def events_enabled(self) -> bool:
+        return is_metrics_enabled()
+
     __slots__ = (
         "_base_attributes",
         "_commit_offsets",
@@ -1140,7 +1158,7 @@ class TopicReaderMetrics:
         for topic, messages in messages_by_topic.items():
             attributes = dict(self._base_attributes)
             attributes["topic"] = topic
-            provider.add(TOPIC_READER_RECEIVED_MESSAGES, messages, attributes)
+            _emit_topic_metric(provider.add, TOPIC_READER_RECEIVED_MESSAGES, messages, attributes)
 
     def record_received_bytes(self, bytes_size: int) -> None:
         provider = _provider
@@ -1148,7 +1166,7 @@ class TopicReaderMetrics:
             return
 
         if bytes_size > 0:
-            provider.add(TOPIC_READER_RECEIVED_BYTES, bytes_size, dict(self._base_attributes))
+            _emit_topic_metric(provider.add, TOPIC_READER_RECEIVED_BYTES, bytes_size, dict(self._base_attributes))
 
     def record_delivered_messages(self, message_count: int, topic: str) -> None:
         provider = _provider
@@ -1158,7 +1176,7 @@ class TopicReaderMetrics:
         if message_count > 0:
             attributes = dict(self._base_attributes)
             attributes["topic"] = topic
-            provider.add(TOPIC_READER_DELIVERED_MESSAGES, message_count, attributes)
+            _emit_topic_metric(provider.add, TOPIC_READER_DELIVERED_MESSAGES, message_count, attributes)
 
     def record_compression_duration(
         self,
@@ -1200,7 +1218,7 @@ class TopicReaderMetrics:
         )
         if error is not None:
             attributes["error.type"] = type(error).__qualname__
-        provider.record(name, max(0.0, duration), attributes)
+        _emit_topic_metric(provider.record, name, max(0.0, duration), attributes)
 
     def record_commit_queued(self, message_count: int, topic: str) -> None:
         provider = _provider
@@ -1210,7 +1228,7 @@ class TopicReaderMetrics:
         if message_count > 0:
             attributes = dict(self._base_attributes)
             attributes["topic"] = topic
-            provider.add(TOPIC_READER_COMMIT_QUEUED, message_count, attributes)
+            _emit_topic_metric(provider.add, TOPIC_READER_COMMIT_QUEUED, message_count, attributes)
 
     def record_commit_acknowledged(self, message_count: int, topic: str) -> None:
         provider = _provider
@@ -1220,7 +1238,7 @@ class TopicReaderMetrics:
         if message_count > 0:
             attributes = dict(self._base_attributes)
             attributes["topic"] = topic
-            provider.add(TOPIC_READER_COMMIT_ACKNOWLEDGED, message_count, attributes)
+            _emit_topic_metric(provider.add, TOPIC_READER_COMMIT_ACKNOWLEDGED, message_count, attributes)
 
     def record_commit_offset_queued(self, partition_session: Any, end_offset: int) -> None:
         key = self._partition_session_key(partition_session)
@@ -1250,7 +1268,8 @@ class TopicReaderMetrics:
         provider = _provider
         if provider is _NOOP_PROVIDER:
             return
-        provider.add(
+        _emit_topic_metric(
+            provider.add,
             TOPIC_READER_SESSION_ERRORS,
             1,
             _session_error_attributes(self._base_attributes, error, is_retriable, session_closed),
@@ -1335,6 +1354,9 @@ class TopicReaderMetrics:
 
 
 class _NoopTopicReaderMetrics(TopicReaderMetrics):
+    tracks_lifecycle = False
+    events_enabled = False
+
     __slots__ = ()
 
     def __init__(self) -> None:

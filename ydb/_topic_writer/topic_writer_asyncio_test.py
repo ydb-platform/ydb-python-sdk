@@ -672,6 +672,57 @@ class TestWriterAsyncIOReconnector:
             await asyncio.gather(*tasks, return_exceptions=True)
             reconnector._stop_reason.exception()
 
+    async def test_second_close_timeout_preserves_first_flush(
+        self, default_driver, default_settings, get_stream_writer
+    ):
+        writer = WriterAsyncIO(default_driver, default_settings)
+        stream = get_stream_writer()
+        ack = await writer.write_with_ack_future(PublicMessage(b"pending", seqno=1))
+        await asyncio.wait_for(stream.from_client.get(), 1)
+        draining = asyncio.create_task(writer.close())
+        await asyncio.sleep(0)
+        try:
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(writer.close(), 0.01)
+            assert not ack.done()
+            stream.from_server.put_nowait(self.make_default_ack_message(seq_no=1))
+            await asyncio.wait_for(draining, 1)
+            assert isinstance(ack.result(), PublicWriteResult.Written)
+        finally:
+            await writer.close(flush=False)
+
+    async def test_close_drains_even_if_ack_future_was_cancelled(
+        self, default_driver, default_settings, get_stream_writer
+    ):
+        writer = WriterAsyncIO(default_driver, default_settings)
+        stream = get_stream_writer()
+        ack = await writer.write_with_ack_future(PublicMessage(b"pending", seqno=1))
+        await asyncio.wait_for(stream.from_client.get(), 1)
+        ack.cancel()
+        draining = asyncio.create_task(writer.close())
+        try:
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(draining), 0.01)
+            stream.from_server.put_nowait(self.make_default_ack_message(seq_no=1))
+            await asyncio.wait_for(draining, 1)
+        finally:
+            await writer.close(flush=False)
+
+    async def test_close_without_flush_interrupts_pending_drain(
+        self, default_driver, default_settings, get_stream_writer
+    ):
+        writer = WriterAsyncIO(default_driver, default_settings)
+        stream = get_stream_writer()
+        ack = await writer.write_with_ack_future(PublicMessage(b"pending", seqno=1))
+        await asyncio.wait_for(stream.from_client.get(), 1)
+        draining = asyncio.create_task(writer.close())
+        await asyncio.sleep(0)
+        await asyncio.wait_for(writer.close(flush=False), 1)
+        with pytest.raises(TopicWriterStopped):
+            await draining
+        assert isinstance(ack.exception(), TopicWriterStopped)
+        assert stream._closed
+
     async def test_close_timeout_stops_the_writer(self, default_driver, default_settings, get_stream_writer):
         writer = WriterAsyncIO(default_driver, default_settings)
         stream = get_stream_writer()
@@ -1019,6 +1070,28 @@ class TestWriterAsyncIOReconnector:
         assert sent_messages == [InternalMessage(message)]
 
         await reconnector.close(flush=False)
+
+    async def test_failing_metrics_provider_preserves_ack(self, default_driver, default_settings, get_stream_writer):
+        from ..observability import disable_metrics, enable_metrics
+
+        provider = mock.Mock()
+        provider.add.side_effect = RuntimeError("counter unavailable")
+        provider.record.side_effect = RuntimeError("histogram unavailable")
+        default_settings.writer_name = "producer"
+        enable_metrics(provider)
+        try:
+            writer = WriterAsyncIO(default_driver, default_settings)
+            try:
+                stream = get_stream_writer()
+                ack = await writer.write_with_ack_future(PublicMessage(b"pending", seqno=1))
+                await asyncio.wait_for(stream.from_client.get(), 1)
+                stream.from_server.put_nowait(self.make_default_ack_message(seq_no=1))
+                assert isinstance(await asyncio.wait_for(ack, 1), PublicWriteResult.Written)
+                assert provider.record.called
+            finally:
+                await writer.close(flush=False)
+        finally:
+            disable_metrics()
 
     async def test_message_metrics_count_acceptance_and_server_acks_once(
         self,

@@ -194,6 +194,11 @@ Writer Parameters
   not change Writer behavior, but disables its metrics. A non-empty name must be unique
   among active Writers in the process and can be reused after the original Writer closes.
 
+A synchronous ``close(flush=True, timeout=...)`` can time out while the writer continues
+waiting for acknowledgements. Call ``close()`` again to wait, or ``close(flush=False)``
+to abandon outstanding messages and release the writer. An interrupted flushing close
+raises ``TopicWriterStopped`` if any messages remain unacknowledged.
+
 
 Sending Messages
 ^^^^^^^^^^^^^^^^

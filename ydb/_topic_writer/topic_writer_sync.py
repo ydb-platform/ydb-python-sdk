@@ -54,6 +54,7 @@ class WriterSync:
 
         self._closed = False
         self._close_future = None
+        self._close_flush = False
         self._close_lock = threading.Lock()
 
         if eventloop:
@@ -90,7 +91,8 @@ class WriterSync:
     def close(self, *, flush: bool = True, timeout: TimeoutType = None):
         with self._close_lock:
             close_future = self._close_future
-            if close_future is None:
+            if close_future is None or (self._close_flush and not flush and not close_future.done()):
+                self._close_flush = flush
                 logger.debug("Close topic writer")
                 self._closed = True
                 close_coro = self._async_writer.close(flush=flush)
@@ -187,6 +189,7 @@ class TxWriterSync(WriterSync):
 
         self._closed = False
         self._close_future = None
+        self._close_flush = False
         self._close_lock = threading.Lock()
 
         if eventloop:

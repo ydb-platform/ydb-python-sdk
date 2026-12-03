@@ -4023,3 +4023,27 @@ async def test_opentelemetry_load_tank_topic_error_probe_is_strict(
     else:
         with pytest.raises(expected_error, match="unexpected failure"):
             await _topic_error_probe(config)
+
+
+def test_topic_provider_failure_is_isolated():
+    from ydb.observability import enable_metrics, disable_metrics
+    from ydb.observability.metrics import create_topic_reader_metrics
+
+    provider = MagicMock()
+    provider.add.side_effect = RuntimeError("counter unavailable")
+    provider.record.side_effect = RuntimeError("histogram unavailable")
+    enable_metrics(provider)
+    try:
+        reader = create_topic_reader_metrics(None, "consumer", "reader")
+        try:
+            reader.record_delivered_messages(1, "/topic")
+            reader.record_compression_duration(0.1, "gzip", "/topic")
+            provider.add.assert_called_once()
+            provider.record.assert_called_once()
+            disable_metrics()
+            assert not reader.events_enabled
+            assert reader.tracks_lifecycle
+        finally:
+            reader.close()
+    finally:
+        disable_metrics()
