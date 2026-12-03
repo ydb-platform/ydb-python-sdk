@@ -601,6 +601,35 @@ property:
         reader.commit(batch)
 
 
+Confirming Partition Assignment
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By default the reader confirms every assigned partition immediately and reads it from the
+committed offset. To choose the start position yourself, for example from offsets stored in
+your own database, override ``on_partition_session_start`` in an event handler. No data is read
+from the partition until ``event.confirm()`` is called. It may be called later, from any thread.
+
+.. code-block:: python
+
+    class Handler(ydb.TopicReaderEvents.EventHandler):
+        def on_partition_session_start(self, event):
+            # event.committed_offset, event.read_offset and event.end_offset come from the server
+            stored = load_offset(event.topic, event.partition_id)
+            if stored is None:
+                event.confirm()
+            else:
+                event.confirm(read_offset=stored + 1, commit_offset=stored + 1)
+
+        def on_partition_session_stop(self, event):
+            forget_partition(event.topic, event.partition_id)
+
+    reader = driver.topic_client.reader("/local/my-topic", consumer="my-consumer", event_handler=Handler())
+
+``read_offset`` must not be less than the committed offset, otherwise the server closes the read
+session. ``commit_offset`` commits all messages before it. ``on_partition_session_stop`` is a
+notification: the reader confirms the stop to the server itself.
+
+
 Transactions
 ------------
 

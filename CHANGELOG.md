@@ -1,3 +1,5 @@
+* Add `EventHandler.on_partition_session_start` to confirm topic reader partitions manually with read and commit offsets, and `EventHandler.on_partition_session_stop` to observe partition stops.
+
 ## 3.37.0 ##
 * Add `topic_client.multiwriter()` for synchronous and asynchronous writes by key across partition splits and merges.
 * Wait for session status tasks to finish when closing an async `QuerySessionPool`.
