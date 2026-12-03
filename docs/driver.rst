@@ -5,6 +5,9 @@ The driver is the entry point for all YDB operations. It manages endpoint discov
 connection pooling, and load balancing. All service clients (query, topic, table) are
 obtained through the driver.
 
+Both drivers automatically use long polling when the discovery server returns a
+snapshot hash. An empty or omitted hash switches the driver to periodic discovery.
+
 
 DriverConfig
 ------------
@@ -45,9 +48,6 @@ DriverConfig
    * - ``disable_discovery``
      - ``False``
      - If ``True``, skip endpoint discovery and use only the initial endpoint.
-   * - ``discovery_long_polling``
-     - ``False``
-     - Echo the snapshot hash offered by the server to wait for topology changes. Both drivers automatically resume periodic discovery when the server stops offering a hash. Each poll uses ``discovery_request_timeout``.
    * - ``discovery_request_timeout``
      - ``10``
      - Timeout in seconds for each discovery request.

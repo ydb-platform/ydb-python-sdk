@@ -206,7 +206,7 @@ class DiscoveryEndpointsResolver(object):
 
     def _accept_snapshot(self, generation: int, sent: bytes, received: bytes) -> None:
         with self._lock:
-            if generation == self._generation and self._driver_config.discovery_long_polling:
+            if generation == self._generation:
                 self.snapshot_hash = received if received != sent else b""
 
     def _add_debug_details(self, message: str, *args):

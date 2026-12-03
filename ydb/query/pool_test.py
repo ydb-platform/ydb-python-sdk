@@ -830,8 +830,7 @@ def test_retirement_closes_channel_if_thread_cannot_start():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_discovery_negotiates_snapshot_hash(asynchronous, enabled):
+async def test_discovery_negotiates_snapshot_hash(asynchronous):
     from ydb.aio import resolver as aio_resolver
 
     discovery_api = _apis.ydb_discovery
@@ -866,7 +865,7 @@ async def test_discovery_negotiates_snapshot_hash(asynchronous, enabled):
         )
         port = server.add_insecure_port("127.0.0.1:0")
         server.start()
-        config = driver.DriverConfig(f"127.0.0.1:{port}", "/local", discovery_long_polling=enabled)
+        config = driver.DriverConfig(f"127.0.0.1:{port}", "/local")
         client = (aio_resolver if asynchronous else resolver).DiscoveryEndpointsResolver(config)
 
         async def resolve():
@@ -877,22 +876,18 @@ async def test_discovery_negotiates_snapshot_hash(asynchronous, enabled):
         try:
             assert (await resolve()).snapshot_hash == b""
             assert (await resolve()).snapshot_hash == b"first"
-            if enabled:
-                with pytest.raises(resolver.DiscoveryUnchanged):
-                    await resolve()
-            else:
-                assert await resolve() is None
+            with pytest.raises(resolver.DiscoveryUnchanged):
+                await resolve()
             assert (await resolve()).snapshot_hash == b"next"
             assert (await resolve()).snapshot_hash == b""
             assert (await resolve()).snapshot_hash == b"again"
-            assert requests == ([b"", b"", b"first", b"first", b"next", b""] if enabled else [b""] * 6)
-            if enabled:
-                pending = asyncio.create_task(resolve())
-                assert await asyncio.to_thread(poll_started.wait, 5)
-                client.interrupt()
-                assert await asyncio.wait_for(pending, timeout=3) is None
-                assert (await resolve()).snapshot_hash == b"recovered"
-                assert requests[-2:] == [b"again", b""]
+            assert requests == [b"", b"", b"first", b"first", b"next", b""]
+            pending = asyncio.create_task(resolve())
+            assert await asyncio.to_thread(poll_started.wait, 5)
+            client.interrupt()
+            assert await asyncio.wait_for(pending, timeout=3) is None
+            assert (await resolve()).snapshot_hash == b"recovered"
+            assert requests[-2:] == [b"again", b""]
         finally:
             server.stop(0).wait()
 
@@ -933,7 +928,7 @@ async def test_driver_long_polls_and_stops(asynchronous):
         port = server.add_insecure_port("127.0.0.1:0")
         server.start()
         client = (ydb.aio.Driver if asynchronous else ydb.Driver)(
-            endpoint=f"grpc://127.0.0.1:{port}", database="/local", discovery_long_polling=True
+            endpoint=f"grpc://127.0.0.1:{port}", database="/local"
         )
         try:
             assert await asyncio.to_thread(started.wait, 5)
