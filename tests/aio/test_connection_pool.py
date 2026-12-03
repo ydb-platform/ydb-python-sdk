@@ -139,7 +139,7 @@ async def test_disconnect_by_call(endpoint, database, docker_project):
 async def test_good_discovery_interval(driver):
     await driver.wait(timeout=10)
     mock = MagicMock(return_value=0.1)
-    driver._discovery._discovery_interval = mock
-    driver._discovery._wake_up_event.set()
+    driver._discovery._resolver.discovery_interval = mock
+    driver._discovery.notify_disconnected()
     await asyncio.sleep(1)
     assert mock.called
