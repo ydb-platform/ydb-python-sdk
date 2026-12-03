@@ -138,6 +138,10 @@ class PrimaryConnection:
         for callback in self.callbacks:
             callback(self)
 
+    def begin_retirement(self):
+        self.close()
+        return False
+
 
 def primary_response(states, nodes):
     message = _apis.ydb_discovery.ListEndpointsResult(self_location="local")
@@ -379,7 +383,7 @@ def test_primary_connection_retirement_preserves_other_address_node_affinity():
     assert cache.get(connection.EndpointKey(None, 1)) is new
 
 
-def test_driver_uses_primary_pile_preference_from_config(monkeypatch):
+def test_driver_applies_config_and_shutdown_timeout_keyword(monkeypatch):
     from ydb import topic, table, scheme, coordination
 
     seen = []
@@ -394,3 +398,15 @@ def test_driver_uses_primary_pile_preference_from_config(monkeypatch):
     config = driver.DriverConfig("grpc://test:2135", "/local", prefer_primary_pile=True)
     driver.Driver(config)
     assert seen[-1].prefer_primary_pile
+    assert seen[-1].grpc_channel_shutdown_timeout == 60
+
+    driver.Driver(endpoint="grpc://test:2135", database="/local", grpc_channel_shutdown_timeout=1)
+    assert seen[-1].grpc_channel_shutdown_timeout == 1
+
+    driver.Driver(config, database="/override", grpc_channel_shutdown_timeout=0)
+    assert seen[-1].grpc_channel_shutdown_timeout == 0
+    assert seen[-1].database == "/override"
+
+    with pytest.raises(ValueError, match="grpc_channel_shutdown_timeout"):
+        driver.Driver(config, grpc_channel_shutdown_timeout=-1)
+    assert config.grpc_channel_shutdown_timeout == 0
