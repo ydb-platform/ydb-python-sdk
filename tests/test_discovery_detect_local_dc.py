@@ -427,6 +427,7 @@ async def test_long_poll_against_ydb(endpoint, database, asynchronous):
         async def resolve():
             return await asyncio.to_thread(client.resolve)
 
+    client._base_discovery_interval = 1
     snapshot = await resolve()
     assert snapshot.endpoints
     assert snapshot.snapshot_hash

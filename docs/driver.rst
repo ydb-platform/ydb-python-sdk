@@ -5,9 +5,6 @@ The driver is the entry point for all YDB operations. It manages endpoint discov
 connection pooling, and load balancing. All service clients (query, topic, table) are
 obtained through the driver.
 
-Both drivers automatically use long polling when the discovery server returns a
-snapshot hash. An empty or omitted hash switches the driver to periodic discovery.
-
 
 DriverConfig
 ------------

@@ -788,7 +788,7 @@ def test_discovery_can_stop_after_recovering_from_a_failed_round():
     cache = pool.ConnectionsCache()
     discovery = pool.Discovery(cache, config)
     discovery._base_emergency_retry_interval = 0
-    discovery._base_discovery_interval = 0
+    discovery._resolver._base_discovery_interval = 0
     conn = connection.Connection(config.endpoint, config)
     cache.add(conn)
 
@@ -901,9 +901,11 @@ async def test_driver_long_polls_and_stops(asynchronous):
     polling = [(threading.Event(), threading.Event()) for _ in range(2)]
     polls = iter(polling)
     hashes = []
+    deadlines = []
 
     def list_endpoints(request, context):
         hashes.append(request.snapshot_hash)
+        deadlines.append(context.time_remaining())
         if request.snapshot_hash:
             if len(hashes) == 2:
                 context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "unchanged")
@@ -936,6 +938,8 @@ async def test_driver_long_polls_and_stops(asynchronous):
         try:
             assert await asyncio.to_thread(polling[0][0].wait, 5)
             assert hashes == [b"", b"snapshot", b"snapshot"]
+            assert 0 < deadlines[0] <= 11
+            assert all(59 <= timeout <= 121 for timeout in deadlines[1:])
             discovery = client._discovery if asynchronous else client._discovery_thread
             discovery.notify_disconnected()
             assert await asyncio.to_thread(polling[0][1].wait, 5)

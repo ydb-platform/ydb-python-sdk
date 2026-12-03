@@ -177,6 +177,7 @@ class DiscoveryEndpointsResolver(object):
         self.logger = logger.getChild(self.__class__.__name__)
         self._driver_config = driver_config
         self.snapshot_hash = b""
+        self._base_discovery_interval = 60
         self._generation = 0
         self._cancel_poll: Optional[Callable[[], Any]] = None
         self._ready_timeout = getattr(self._driver_config, "discovery_request_timeout", 10)
@@ -188,6 +189,13 @@ class DiscoveryEndpointsResolver(object):
         self._endpoints.extend(driver_config.endpoints)
         random.shuffle(self._endpoints)
         self._endpoints_iter = itertools.cycle(self._endpoints)
+
+    def discovery_interval(self) -> float:
+        return (1 + random.random()) * self._base_discovery_interval
+
+    def _request_settings(self, snapshot_hash: bytes) -> settings_impl.BaseRequestSettings:
+        timeout = self.discovery_interval() if snapshot_hash else self._ready_timeout
+        return settings_impl.BaseRequestSettings().with_timeout(timeout)
 
     def interrupt(self) -> None:
         with self._lock:
@@ -248,7 +256,7 @@ class DiscoveryEndpointsResolver(object):
                 _apis.DiscoveryService.Stub,
                 _apis.DiscoveryService.ListEndpoints,
                 DiscoveryResult.from_response,
-                settings=settings_impl.BaseRequestSettings().with_timeout(self._ready_timeout),
+                settings=self._request_settings(sent),
                 wrap_args=(self._driver_config.use_all_nodes, self._driver_config.prefer_primary_pile),
             )
 

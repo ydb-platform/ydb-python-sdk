@@ -257,7 +257,6 @@ class Discovery(threading.Thread):
         self._cache = store
         self._driver_config = driver_config
         self._resolver = resolver.DiscoveryEndpointsResolver(self._driver_config)
-        self._base_discovery_interval = 60
         self._ready_timeout = 4
         self._discovery_request_timeout = 2
         self._should_stop = threading.Event()
@@ -272,9 +271,6 @@ class Discovery(threading.Thread):
 
     def _emergency_retry_interval(self) -> float:
         return (1 + random.random()) * self._base_emergency_retry_interval
-
-    def _discovery_interval(self) -> float:
-        return (1 + random.random()) * self._base_discovery_interval
 
     def notify_disconnected(self) -> None:
         self._resolver.interrupt()
@@ -416,7 +412,7 @@ class Discovery(threading.Thread):
 
                 if self._resolver.snapshot_hash:
                     continue
-                interval = self._discovery_interval() if successful else self._emergency_retry_interval()
+                interval = self._resolver.discovery_interval() if successful else self._emergency_retry_interval()
                 self._wake_up_event.wait(interval)
         finally:
             self._cache.cleanup()

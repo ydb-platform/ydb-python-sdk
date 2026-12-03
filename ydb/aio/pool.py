@@ -123,7 +123,6 @@ class Discovery:
         self._cache = store
         self._driver_config = driver_config
         self._resolver = resolver.DiscoveryEndpointsResolver(self._driver_config)
-        self._base_discovery_interval = 60
         self._ready_timeout = 4
         self._discovery_request_timeout = 2
         self._should_stop = False
@@ -143,9 +142,6 @@ class Discovery:
 
     def _emergency_retry_interval(self) -> float:
         return (1 + random.random()) * self._base_emergency_retry_interval
-
-    def _discovery_interval(self) -> float:
-        return (1 + random.random()) * self._base_discovery_interval
 
     async def execute_discovery(self) -> bool:
         resolve_details = await self._resolver.resolve()
@@ -260,7 +256,7 @@ class Discovery:
 
                 if self._resolver.snapshot_hash:
                     continue
-                interval = self._discovery_interval() if successful else self._emergency_retry_interval()
+                interval = self._resolver.discovery_interval() if successful else self._emergency_retry_interval()
                 try:
                     await asyncio.wait_for(self._wake_up_event.wait(), timeout=interval)
                 except asyncio.TimeoutError:

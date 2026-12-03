@@ -3,7 +3,7 @@ from typing import Any, Optional
 
 from . import connection as conn_impl
 
-from ydb import issues, _apis, settings as settings_impl
+from ydb import issues, _apis
 from ydb.driver import DriverConfig
 from ydb.resolver import (
     DiscoveryUnchanged as DiscoveryUnchanged,
@@ -55,7 +55,7 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
                 _apis.DiscoveryService.Stub,
                 _apis.DiscoveryService.ListEndpoints,
                 DiscoveryResult.from_response,
-                settings=settings_impl.BaseRequestSettings().with_timeout(self._ready_timeout),
+                settings=self._request_settings(sent),
                 wrap_args=(self._driver_config.use_all_nodes, self._driver_config.prefer_primary_pile),
             )
 
