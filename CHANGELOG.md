@@ -1,6 +1,18 @@
 * Skip disabled topic reader instrumentation during delivery and transactional commits, and isolate topic metrics provider errors
 * Add `ydb.topic.reader.received.messages`, reader-level `ydb.topic.reader.received.bytes`, `ydb.topic.reader.delivered.messages`, `ydb.topic.reader.commit.queued`, `ydb.topic.reader.commit.acknowledged`, and `ydb.topic.reader.session.errors` counters, `ydb.topic.reader.compression.duration` and `ydb.topic.reader.message.processing.duration` histograms, plus `ydb.topic.reader.commit_offset.lag.max`, `ydb.topic.reader.credit_balance_bytes`, `ydb.topic.reader.local_buffer.messages`, `ydb.topic.reader.local_buffer.message_age.max`, and `ydb.topic.reader.partition_session.count` observable metrics for explicitly named topic readers; metrics-enabled clients now advertise `ydb-sdk-metrics/0.14.0` in `x-ydb-sdk-build-info`
 * Add optional topic reader names for identifying logical readers in server diagnostics and SDK logs
+
+## 3.37.0 ##
+* Add `topic_client.multiwriter()` for synchronous and asynchronous writes by key across partition splits and merges.
+* Wait for session status tasks to finish when closing an async `QuerySessionPool`.
+
+## 3.36.0 ##
+* Honor `use_all_nodes=True` when ordering discovered endpoints in the async driver
+* Add opt-in PRIMARY/PROMOTED Bridge pile preference with synchronized-pile fallback for sync and async drivers
+* Fix automatic refresh of short-lived login tokens by using their JWT expiration time.
+
+## 3.35.0 ##
+* Include streaming queries in scheme directory listings and path descriptions
 * Add timeout to the token exchange request so a stalled token endpoint cannot hang credential refresh
 * Fix topic reader `close()` hanging forever when the stream is broken with uncommitted offsets pending: the commit flush now stops as soon as the stream reports an error instead of waiting for acks that can never arrive
 * Fix async table session pool capacity leaking when keeping an idle session alive fails or is cancelled

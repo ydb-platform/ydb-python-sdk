@@ -6,8 +6,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  checks: write
 
 jobs:
   ydb-slo-action:
@@ -39,6 +37,10 @@ jobs:
             thresholds_yaml_path: sdk-current/tests/slo/thresholds-topic.yaml
           - name: async-topic
             command: "--write-rps 200 --write-threads 8 --read-threads 8"
+            metrics_yaml_path: sdk-current/tests/slo/metrics-topic.yaml
+            thresholds_yaml_path: sdk-current/tests/slo/thresholds-topic.yaml
+          - name: sync-topic-multiwriter
+            command: "--write-rps 200 --write-threads 2 --keys-per-writer 16 --read-threads 8"
             metrics_yaml_path: sdk-current/tests/slo/metrics-topic.yaml
             thresholds_yaml_path: sdk-current/tests/slo/thresholds-topic.yaml
 
@@ -78,16 +80,31 @@ jobs:
         with:
           path: sdk-current
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Determine baseline commit
         id: baseline
         working-directory: sdk-current
+        env:
+          SLO_SCENARIO: ${{ matrix.sdk.name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           BASELINE=$(git merge-base HEAD origin/main)
-          echo "sha=${BASELINE}" >> "$GITHUB_OUTPUT"
 
-          if git merge-base --is-ancestor "${BASELINE}" origin/main && \
+          if [ "${SLO_SCENARIO}" = "sync-topic-multiwriter" ] && \
+             ! git grep -q -F 'def multiwriter(' "${BASELINE}" -- ydb/topic.py; then
+            # Before the API reaches main, compare against the preceding SDK implementation.
+            # Harness-only commits must not turn this into a comparison with identical SDK code.
+            LAST_IMPLEMENTATION=$(git log -1 --format=%H "${PR_HEAD_SHA}" -- \
+              ydb/_topic_writer ydb/topic.py ':(exclude)**/*_test.py')
+            BASELINE=$(git rev-parse "${LAST_IMPLEMENTATION}^")
+            if ! git grep -q -F 'def multiwriter(' "${BASELINE}" -- ydb/topic.py; then
+              echo "No earlier multiwriter implementation is available for comparison." >&2
+              exit 1
+            fi
+            BASELINE_REF="previous-multiwriter@${BASELINE:0:7}"
+          elif git merge-base --is-ancestor "${BASELINE}" origin/main && \
              [ "$(git rev-parse origin/main)" = "${BASELINE}" ]; then
             BASELINE_REF="main"
           else
@@ -98,14 +115,8 @@ jobs:
               BASELINE_REF="${BASELINE:0:7}"
             fi
           fi
+          git worktree add --detach "$GITHUB_WORKSPACE/sdk-baseline" "$BASELINE"
           echo "ref=${BASELINE_REF}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout baseline SDK version
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ steps.baseline.outputs.sha }}
-          path: sdk-baseline
-          fetch-depth: 1
 
       - name: Build workload images (current + baseline)
         run: |
@@ -129,13 +140,13 @@ jobs:
             "$GITHUB_WORKSPACE/sdk-baseline"
 
       - name: Run SLO Tests
-        uses: ydb-platform/ydb-slo-action/init@v2
+        uses: ydb-platform/ydb-slo-action/init@54c3c03de1ce8c6a2d8b0828b328bd5db82ef2bb # v2
         timeout-minutes: 30
         with:
           github_issue: ${{ github.event.pull_request.number }}
-          github_token: ${{ secrets.GITHUB_TOKEN }}
           workload_name: ${{ matrix.sdk.name }}
           workload_duration: "600"
+          fail_on_workload_error: "true"
           workload_current_ref: ${{ github.head_ref || github.ref_name }}
           workload_current_image: ydb-app-current
           workload_current_command: ${{ matrix.sdk.command }}
@@ -146,6 +157,11 @@ jobs:
           # action defaults; empty for workloads that don't set it.
           metrics_yaml_path: ${{ matrix.sdk.metrics_yaml_path }}
           # Per-scenario threshold overrides (topics make read_latency neutral).
-          # Ignored by action versions without ydb-slo-action#57; self-activates
-          # once per-scenario thresholds land in the consumed tag.
           thresholds_yaml_path: ${{ matrix.sdk.thresholds_yaml_path }}
+
+      - name: Inspect workload exit status
+        if: always()
+        run: |
+          docker inspect --format \
+            '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} oom_killed={{.State.OOMKilled}} memory_limit={{.HostConfig.Memory}} error={{.State.Error}}' \
+            ydb-workload-current ydb-workload-baseline
