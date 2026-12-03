@@ -10,6 +10,26 @@ DEFAULT_RETRY_SETTINGS = ydb.RetrySettings(max_retries=1)
 
 @pytest.mark.asyncio
 class TestTopicTransactionalReader:
+    async def test_commit_after_manual_partition_start(self, driver, topic_with_messages, topic_consumer):
+        class Handler(ydb.TopicReaderEvents.EventHandler):
+            def on_partition_session_start(self, event):
+                event.confirm(read_offset=1, commit_offset=1)
+
+        async with ydb.aio.QuerySessionPool(driver) as pool:
+            async with driver.topic_client.reader(
+                topic_with_messages, topic_consumer, event_handler=Handler()
+            ) as reader:
+
+                async def read_one(tx):
+                    batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
+                    assert batch.messages[0].offset == 1
+
+                await pool.retry_tx_async(read_one, retry_settings=DEFAULT_RETRY_SETTINGS)
+
+        async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:
+            message = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
+            assert message.offset == 2
+
     async def test_commit(self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer):
         async with ydb.aio.QuerySessionPool(driver) as pool:
             async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:

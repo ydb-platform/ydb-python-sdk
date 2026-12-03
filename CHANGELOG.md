@@ -1,3 +1,4 @@
+* Add `EventHandler.on_partition_session_start` to confirm topic reader partitions manually with read and commit offsets, and `EventHandler.on_partition_session_stop` to observe partition stops.
 * Add `grpc_channel_shutdown_timeout` for graceful shutdown of channels removed by discovery in both drivers.
 
 ## 3.37.0 ##
