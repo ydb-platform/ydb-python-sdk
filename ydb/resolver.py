@@ -83,13 +83,12 @@ class EndpointInfo(object):
         return self.__str__()
 
     def __hash__(self):
-        return hash(self.endpoint)
+        return hash((self.endpoint, self.node_id))
 
     def __eq__(self, other):
-        if not hasattr(other, "endpoint"):
-            return False
-
-        return self.endpoint == other.endpoint
+        if not isinstance(other, EndpointInfo):
+            return NotImplemented
+        return (self.endpoint, self.node_id) == (other.endpoint, other.node_id)
 
 
 def _list_endpoints_request_factory(connection_params: driver.DriverConfig) -> _apis.ydb_discovery.ListEndpointsRequest:

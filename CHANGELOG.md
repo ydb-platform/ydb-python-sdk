@@ -1,6 +1,7 @@
 * Skip disabled topic reader instrumentation during delivery and transactional commits, and isolate topic metrics provider errors
 * Add `ydb.topic.reader.received.messages`, reader-level `ydb.topic.reader.received.bytes`, `ydb.topic.reader.delivered.messages`, `ydb.topic.reader.commit.queued`, `ydb.topic.reader.commit.acknowledged`, and `ydb.topic.reader.session.errors` counters, `ydb.topic.reader.compression.duration` and `ydb.topic.reader.message.processing.duration` histograms, plus `ydb.topic.reader.commit_offset.lag.max`, `ydb.topic.reader.credit_balance_bytes`, `ydb.topic.reader.local_buffer.messages`, `ydb.topic.reader.local_buffer.message_age.max`, and `ydb.topic.reader.partition_session.count` observable metrics for explicitly named topic readers; metrics-enabled clients now advertise `ydb-sdk-metrics/0.14.0` in `x-ydb-sdk-build-info`
 * Add optional topic reader names for identifying logical readers in server diagnostics and SDK logs
+* Add `grpc_channel_shutdown_timeout` for graceful shutdown of channels removed by discovery in both drivers.
 
 ## 3.37.0 ##
 * Add `topic_client.multiwriter()` for synchronous and asynchronous writes by key across partition splits and merges.
