@@ -138,6 +138,7 @@ class Discovery:
         return self._resolver.debug_details()
 
     def notify_disconnected(self) -> None:
+        self._resolver.interrupt()
         self._wake_up_event.set()
 
     def _emergency_retry_interval(self) -> float:
@@ -238,6 +239,7 @@ class Discovery:
         return self._cache.size > 0
 
     def stop(self) -> None:
+        self._resolver.interrupt()
         self._should_stop = True
         self._wake_up_event.set()
 
@@ -246,13 +248,18 @@ class Discovery:
             while not self._should_stop:
                 try:
                     successful = await self.execute_discovery()
+                except resolver.DiscoveryUnchanged:
+                    successful = self._cache.size > 0
                 except Exception:
                     successful = False
                 if successful:
                     self._cache.complete_discovery(None)
                 else:
+                    self._resolver.interrupt()
                     self._cache.complete_discovery(issues.ConnectionFailure(str(self.discovery_debug_details())))
 
+                if self._resolver.snapshot_hash:
+                    continue
                 interval = self._discovery_interval() if successful else self._emergency_retry_interval()
                 try:
                     await asyncio.wait_for(self._wake_up_event.wait(), timeout=interval)

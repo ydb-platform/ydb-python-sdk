@@ -9,12 +9,14 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 DESCRIPTOR: _descriptor.FileDescriptor
 
 class ListEndpointsRequest(_message.Message):
-    __slots__ = ("database", "service")
+    __slots__ = ("database", "service", "snapshot_hash")
     DATABASE_FIELD_NUMBER: _ClassVar[int]
     SERVICE_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_HASH_FIELD_NUMBER: _ClassVar[int]
     database: str
     service: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, database: _Optional[str] = ..., service: _Optional[_Iterable[str]] = ...) -> None: ...
+    snapshot_hash: bytes
+    def __init__(self, database: _Optional[str] = ..., service: _Optional[_Iterable[str]] = ..., snapshot_hash: _Optional[bytes] = ...) -> None: ...
 
 class EndpointInfo(_message.Message):
     __slots__ = ("address", "port", "load_factor", "ssl", "service", "location", "node_id", "ip_v4", "ip_v6", "ssl_target_name_override", "bridge_pile_name")
@@ -43,14 +45,16 @@ class EndpointInfo(_message.Message):
     def __init__(self, address: _Optional[str] = ..., port: _Optional[int] = ..., load_factor: _Optional[float] = ..., ssl: bool = ..., service: _Optional[_Iterable[str]] = ..., location: _Optional[str] = ..., node_id: _Optional[int] = ..., ip_v4: _Optional[_Iterable[str]] = ..., ip_v6: _Optional[_Iterable[str]] = ..., ssl_target_name_override: _Optional[str] = ..., bridge_pile_name: _Optional[str] = ...) -> None: ...
 
 class ListEndpointsResult(_message.Message):
-    __slots__ = ("endpoints", "self_location", "pile_states")
+    __slots__ = ("endpoints", "self_location", "pile_states", "snapshot_hash")
     ENDPOINTS_FIELD_NUMBER: _ClassVar[int]
     SELF_LOCATION_FIELD_NUMBER: _ClassVar[int]
     PILE_STATES_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_HASH_FIELD_NUMBER: _ClassVar[int]
     endpoints: _containers.RepeatedCompositeFieldContainer[EndpointInfo]
     self_location: str
     pile_states: _containers.RepeatedCompositeFieldContainer[_ydb_bridge_common_pb2.PileState]
-    def __init__(self, endpoints: _Optional[_Iterable[_Union[EndpointInfo, _Mapping]]] = ..., self_location: _Optional[str] = ..., pile_states: _Optional[_Iterable[_Union[_ydb_bridge_common_pb2.PileState, _Mapping]]] = ...) -> None: ...
+    snapshot_hash: bytes
+    def __init__(self, endpoints: _Optional[_Iterable[_Union[EndpointInfo, _Mapping]]] = ..., self_location: _Optional[str] = ..., pile_states: _Optional[_Iterable[_Union[_ydb_bridge_common_pb2.PileState, _Mapping]]] = ..., snapshot_hash: _Optional[bytes] = ...) -> None: ...
 
 class ListEndpointsResponse(_message.Message):
     __slots__ = ("operation",)

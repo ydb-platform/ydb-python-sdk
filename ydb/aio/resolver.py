@@ -1,10 +1,12 @@
+import asyncio
 from typing import Any, Optional
 
 from . import connection as conn_impl
 
-from ydb import _apis, settings as settings_impl
+from ydb import issues, _apis, settings as settings_impl
 from ydb.driver import DriverConfig
 from ydb.resolver import (
+    DiscoveryUnchanged as DiscoveryUnchanged,
     DiscoveryResult,
     DiscoveryEndpointsResolver as _DiscoveryEndpointsResolver,
     _list_endpoints_request_factory,
@@ -35,16 +37,27 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
         connection = conn_impl.Connection(endpoint, self._driver_config)
         try:
             await connection.connection_ready()
-        except BaseException:
+        except asyncio.CancelledError:
+            await connection.close()
+            raise
+        except Exception:
+            await connection.close()
             self._add_debug_details(
                 'Failed to establish connection to YDB discovery endpoint: "%s". Check endpoint correctness.' % endpoint
             )
             return None
         self.logger.debug("Resolving endpoints for database %s", self._driver_config.database)
 
+        task = None
+
+        def cancel_poll() -> None:
+            if task is not None:
+                task.cancel()
+
+        generation, sent = self._begin_request(cancel_poll)
         try:
-            resolved = await connection(
-                _list_endpoints_request_factory(self._driver_config),
+            call = connection(
+                _list_endpoints_request_factory(self._driver_config, sent),
                 _apis.DiscoveryService.Stub,
                 _apis.DiscoveryService.ListEndpoints,
                 DiscoveryResult.from_response,
@@ -52,6 +65,12 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
                 wrap_args=(self._driver_config.use_all_nodes, self._driver_config.prefer_primary_pile),
             )
 
+            if sent:
+                task = asyncio.create_task(call)
+                resolved = await task
+            else:
+                resolved = await call
+            self._accept_snapshot(generation, sent, resolved.snapshot_hash)
             self._add_debug_details(
                 "Resolved endpoints for database %s: %s",
                 self._driver_config.database,
@@ -59,7 +78,13 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
             )
 
             return resolved
-        except BaseException as e:
+        except asyncio.CancelledError:
+            if generation == self._generation:
+                raise
+            return None
+        except Exception as e:
+            if sent and isinstance(e, issues.DeadlineExceed):
+                raise DiscoveryUnchanged from e
 
             self._add_debug_details(
                 'Failed to resolve endpoints for database %s. Endpoint: "%s". Error details:\n %s',
@@ -69,6 +94,7 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
             )
 
         finally:
+            self._cancel_poll = None
             await connection.close()
 
         return None

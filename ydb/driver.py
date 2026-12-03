@@ -120,6 +120,7 @@ class DriverConfig(object):
         "compression",
         "disable_discovery",
         "detect_local_dc",
+        "discovery_long_polling",
         "prefer_primary_pile",
         "_additional_sdk_headers",
     )
@@ -149,6 +150,7 @@ class DriverConfig(object):
         disable_discovery: bool = False,
         detect_local_dc: bool = False,
         *,
+        discovery_long_polling: bool = False,
         prefer_primary_pile: bool = False,
         grpc_channel_shutdown_timeout: float = 60,
         _additional_sdk_headers: Tuple[str, ...] = (),
@@ -179,6 +181,7 @@ class DriverConfig(object):
         server-provided self_location. **Note**: This option only affects endpoint selection when use_all_nodes=False.\
         When use_all_nodes=True (default), all endpoints are used regardless of detected location.
         :param _additional_sdk_headers: Reserved for SDK integrations (e.g. dbapi, sqlalchemy). Do not use in application code.
+        :param discovery_long_polling: Enable long polling when the discovery server offers it.
         :param prefer_primary_pile: Prefer PRIMARY/PROMOTED Bridge endpoints, with synchronized-pile fallback.\
         Disabled by default and has no effect without Bridge metadata. Overrides locality while in Bridge mode;\
         admitting the first preferred connection to a full cache can interrupt sessions on the evicted connection.
@@ -213,6 +216,7 @@ class DriverConfig(object):
         self.compression = compression
         self.disable_discovery = disable_discovery
         self.detect_local_dc = detect_local_dc
+        self.discovery_long_polling = discovery_long_polling
         self.prefer_primary_pile = prefer_primary_pile
         self._additional_sdk_headers = _additional_sdk_headers
 
@@ -282,9 +286,12 @@ def get_config(
     credentials: Optional["Credentials"] = None,
     config_class: Type[DriverConfig] = DriverConfig,
     *,
+    discovery_long_polling: Optional[bool] = None,
     grpc_channel_shutdown_timeout: Optional[float] = None,
     **kwargs: Any,
 ) -> DriverConfig:
+    if discovery_long_polling is not None:
+        kwargs["discovery_long_polling"] = discovery_long_polling
     if grpc_channel_shutdown_timeout is not None:
         kwargs["grpc_channel_shutdown_timeout"] = grpc_channel_shutdown_timeout
 
@@ -327,6 +334,7 @@ class Driver(pool.ConnectionPool):
         root_certificates: Optional[bytes] = None,
         credentials: Optional["Credentials"] = None,
         *,
+        discovery_long_polling: Optional[bool] = None,
         grpc_channel_shutdown_timeout: Optional[float] = None,
         **kwargs: Any,
     ) -> None:
@@ -352,6 +360,7 @@ class Driver(pool.ConnectionPool):
             database,
             root_certificates,
             credentials,
+            discovery_long_polling=discovery_long_polling,
             grpc_channel_shutdown_timeout=grpc_channel_shutdown_timeout,
         )
 

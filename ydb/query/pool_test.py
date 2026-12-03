@@ -826,3 +826,124 @@ def test_retirement_closes_channel_if_thread_cannot_start():
     assert cache.size == 0
     assert not cache._retiring
     assert conn._channel is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_discovery_negotiates_snapshot_hash(asynchronous, enabled):
+    from ydb.aio import resolver as aio_resolver
+
+    discovery_api = _apis.ydb_discovery
+    poll_started = threading.Event()
+    requests = []
+    replies = iter([b"", b"first", None, b"next", b"", b"again", b"blocked", b"recovered"])
+
+    def list_endpoints(request, context):
+        requests.append(request.snapshot_hash)
+        snapshot = next(replies)
+        if snapshot is None:
+            context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "no topology change")
+        if snapshot == b"blocked":
+            cancelled = threading.Event()
+            assert context.add_callback(cancelled.set)
+            poll_started.set()
+            assert cancelled.wait(5)
+        response = discovery_api.ListEndpointsResponse()
+        response.operation.status = _apis.StatusIds.SUCCESS
+        response.operation.result.Pack(discovery_api.ListEndpointsResult(snapshot_hash=snapshot))
+        return response
+
+    handler = grpc.unary_unary_rpc_method_handler(
+        list_endpoints,
+        request_deserializer=discovery_api.ListEndpointsRequest.FromString,
+        response_serializer=discovery_api.ListEndpointsResponse.SerializeToString,
+    )
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        server = grpc.server(executor)
+        server.add_generic_rpc_handlers(
+            (grpc.method_handlers_generic_handler("Ydb.Discovery.V1.DiscoveryService", {"ListEndpoints": handler}),)
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        config = driver.DriverConfig(f"127.0.0.1:{port}", "/local", discovery_long_polling=enabled)
+        client = (aio_resolver if asynchronous else resolver).DiscoveryEndpointsResolver(config)
+
+        async def resolve():
+            if asynchronous:
+                return await client.resolve()
+            return await asyncio.to_thread(client.resolve)
+
+        try:
+            assert (await resolve()).snapshot_hash == b""
+            assert (await resolve()).snapshot_hash == b"first"
+            if enabled:
+                with pytest.raises(resolver.DiscoveryUnchanged):
+                    await resolve()
+            else:
+                assert await resolve() is None
+            assert (await resolve()).snapshot_hash == b"next"
+            assert (await resolve()).snapshot_hash == b""
+            assert (await resolve()).snapshot_hash == b"again"
+            assert requests == ([b"", b"", b"first", b"first", b"next", b""] if enabled else [b""] * 6)
+            if enabled:
+                pending = asyncio.create_task(resolve())
+                assert await asyncio.to_thread(poll_started.wait, 5)
+                client.interrupt()
+                assert await asyncio.wait_for(pending, timeout=3) is None
+                assert (await resolve()).snapshot_hash == b"recovered"
+                assert requests[-2:] == [b"again", b""]
+        finally:
+            server.stop(0).wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_driver_long_polls_and_stops(asynchronous):
+    import ydb
+
+    api = _apis.ydb_discovery
+    started = threading.Event()
+    cancelled = threading.Event()
+    hashes = []
+
+    def list_endpoints(request, context):
+        hashes.append(request.snapshot_hash)
+        if request.snapshot_hash:
+            context.add_callback(cancelled.set)
+            started.set()
+            cancelled.wait(5)
+        result = api.ListEndpointsResult(snapshot_hash=b"snapshot")
+        result.endpoints.add(address="127.0.0.1", port=port, node_id=1)
+        response = api.ListEndpointsResponse()
+        response.operation.status = _apis.StatusIds.SUCCESS
+        response.operation.result.Pack(result)
+        return response
+
+    handler = grpc.unary_unary_rpc_method_handler(
+        list_endpoints,
+        request_deserializer=api.ListEndpointsRequest.FromString,
+        response_serializer=api.ListEndpointsResponse.SerializeToString,
+    )
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        server = grpc.server(executor)
+        server.add_generic_rpc_handlers(
+            (grpc.method_handlers_generic_handler("Ydb.Discovery.V1.DiscoveryService", {"ListEndpoints": handler}),)
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        client = (ydb.aio.Driver if asynchronous else ydb.Driver)(
+            endpoint=f"grpc://127.0.0.1:{port}", database="/local", discovery_long_polling=True
+        )
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            assert hashes == [b"", b"snapshot"]
+        finally:
+            try:
+                if asynchronous:
+                    await asyncio.wait_for(client.stop(), timeout=3)
+                else:
+                    await asyncio.wait_for(asyncio.to_thread(client.stop), timeout=3)
+                assert await asyncio.to_thread(cancelled.wait, 1)
+            finally:
+                server.stop(0).wait()

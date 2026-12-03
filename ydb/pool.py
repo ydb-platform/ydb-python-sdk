@@ -252,7 +252,7 @@ class Discovery(threading.Thread):
         """
         super(Discovery, self).__init__()
         self.logger = logger.getChild(self.__class__.__name__)
-        self.condition = threading.Condition()
+        self._wake_up_event = threading.Event()
         self.daemon = True
         self._cache = store
         self._driver_config = driver_config
@@ -277,16 +277,11 @@ class Discovery(threading.Thread):
         return (1 + random.random()) * self._base_discovery_interval
 
     def notify_disconnected(self) -> None:
+        self._resolver.interrupt()
         self._send_wake_up()
 
     def _send_wake_up(self) -> None:
-        acquired = self.condition.acquire(blocking=False)
-
-        if not acquired:
-            return
-
-        self.condition.notify_all()
-        self.condition.release()
+        self._wake_up_event.set()
 
     def _handle_empty_database(self) -> bool:
         if self._cache.size > 0:
@@ -395,28 +390,34 @@ class Discovery(threading.Thread):
         return self._cache.size > 0
 
     def stop(self) -> None:
+        self._resolver.interrupt()
         self._should_stop.set()
         self._send_wake_up()
 
     def run(self) -> None:
         try:
-            with self.condition:
-                while not self._should_stop.is_set():
-                    try:
-                        successful = self.execute_discovery()
-                    except Exception:
-                        self.logger.exception("Endpoint discovery failed")
-                        successful = False
-                    if successful:
-                        self._cache.complete_discovery(None)
-                    else:
-                        self._cache.complete_discovery(issues.ConnectionFailure(str(self.discovery_debug_details())))
+            while not self._should_stop.is_set():
+                self._wake_up_event.clear()
+                try:
+                    successful = self.execute_discovery()
+                except resolver.DiscoveryUnchanged:
+                    successful = self._cache.size > 0
+                except Exception:
+                    self.logger.exception("Endpoint discovery failed")
+                    successful = False
+                if successful:
+                    self._cache.complete_discovery(None)
+                else:
+                    self._resolver.interrupt()
+                    self._cache.complete_discovery(issues.ConnectionFailure(str(self.discovery_debug_details())))
 
-                    if self._should_stop.is_set():
-                        break
+                if self._should_stop.is_set():
+                    break
 
-                    interval = self._discovery_interval() if successful else self._emergency_retry_interval()
-                    self.condition.wait(interval)
+                if self._resolver.snapshot_hash:
+                    continue
+                interval = self._discovery_interval() if successful else self._emergency_retry_interval()
+                self._wake_up_event.wait(interval)
         finally:
             self._cache.cleanup()
         self.logger.info("Successfully terminated discovery process")
