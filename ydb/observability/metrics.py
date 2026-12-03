@@ -18,6 +18,7 @@ A provider handles three instrument kinds:
 """
 
 import time
+import logging
 import threading
 import itertools
 import functools
@@ -595,8 +596,21 @@ class _NoopContext:
 _NOOP_CM = _NoopContext()
 
 
+def _emit_topic_metric(emit: Callable[..., None], name: str, value: float, attributes: Dict[str, Any]) -> None:
+    try:
+        emit(name, value, attributes)
+    except Exception:
+        logging.getLogger(__name__).debug("Failed to export topic metric %s", name, exc_info=True)
+
+
 class TopicReaderMetrics:
     """Metric context shared by every stream of one logical topic reader."""
+
+    tracks_lifecycle = True
+
+    @property
+    def events_enabled(self) -> bool:
+        return is_metrics_enabled()
 
     __slots__ = (
         "_base_attributes",
@@ -671,7 +685,7 @@ class TopicReaderMetrics:
         for topic, messages in messages_by_topic.items():
             attributes = dict(self._base_attributes)
             attributes["topic"] = topic
-            provider.add(TOPIC_READER_RECEIVED_MESSAGES, messages, attributes)
+            _emit_topic_metric(provider.add, TOPIC_READER_RECEIVED_MESSAGES, messages, attributes)
 
     def record_received_bytes(self, bytes_size: int) -> None:
         provider = _provider
@@ -679,7 +693,7 @@ class TopicReaderMetrics:
             return
 
         if bytes_size > 0:
-            provider.add(TOPIC_READER_RECEIVED_BYTES, bytes_size, dict(self._base_attributes))
+            _emit_topic_metric(provider.add, TOPIC_READER_RECEIVED_BYTES, bytes_size, dict(self._base_attributes))
 
     def record_delivered_messages(self, message_count: int, topic: str) -> None:
         provider = _provider
@@ -689,7 +703,7 @@ class TopicReaderMetrics:
         if message_count > 0:
             attributes = dict(self._base_attributes)
             attributes["topic"] = topic
-            provider.add(TOPIC_READER_DELIVERED_MESSAGES, message_count, attributes)
+            _emit_topic_metric(provider.add, TOPIC_READER_DELIVERED_MESSAGES, message_count, attributes)
 
     def record_compression_duration(
         self,
@@ -731,7 +745,7 @@ class TopicReaderMetrics:
         )
         if error is not None:
             attributes["error.type"] = type(error).__qualname__
-        provider.record(name, max(0.0, duration), attributes)
+        _emit_topic_metric(provider.record, name, max(0.0, duration), attributes)
 
     def record_commit_queued(self, message_count: int, topic: str) -> None:
         provider = _provider
@@ -741,7 +755,7 @@ class TopicReaderMetrics:
         if message_count > 0:
             attributes = dict(self._base_attributes)
             attributes["topic"] = topic
-            provider.add(TOPIC_READER_COMMIT_QUEUED, message_count, attributes)
+            _emit_topic_metric(provider.add, TOPIC_READER_COMMIT_QUEUED, message_count, attributes)
 
     def record_commit_acknowledged(self, message_count: int, topic: str) -> None:
         provider = _provider
@@ -751,7 +765,7 @@ class TopicReaderMetrics:
         if message_count > 0:
             attributes = dict(self._base_attributes)
             attributes["topic"] = topic
-            provider.add(TOPIC_READER_COMMIT_ACKNOWLEDGED, message_count, attributes)
+            _emit_topic_metric(provider.add, TOPIC_READER_COMMIT_ACKNOWLEDGED, message_count, attributes)
 
     def record_commit_offset_queued(self, partition_session: Any, end_offset: int) -> None:
         key = self._partition_session_key(partition_session)
@@ -790,7 +804,7 @@ class TopicReaderMetrics:
                 "error.type": _error_type(error),
             }
         )
-        provider.add(TOPIC_READER_SESSION_ERRORS, 1, attributes)
+        _emit_topic_metric(provider.add, TOPIC_READER_SESSION_ERRORS, 1, attributes)
 
     def add_credit_balance_bytes(self, bytes_size: int) -> None:
         with _gauge_lock:
@@ -870,6 +884,9 @@ class TopicReaderMetrics:
 
 
 class _NoopTopicReaderMetrics(TopicReaderMetrics):
+    tracks_lifecycle = False
+    events_enabled = False
+
     __slots__ = ()
 
     def __init__(self) -> None:

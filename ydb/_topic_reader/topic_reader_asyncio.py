@@ -380,7 +380,7 @@ class ReaderReconnector:
             max_messages=max_messages,
             max_bytes=max_bytes,
         )
-        if batch is not None:
+        if self._metrics.events_enabled and batch is not None:
             self._metrics.record_delivered_messages(
                 len(batch.messages),
                 batch._partition_session.topic_path,
@@ -406,16 +406,17 @@ class ReaderReconnector:
 
         tx._add_callback(TxEvent.AFTER_COMMIT, batch._update_partition_offsets, self._loop)
 
-        self._metrics.record_delivered_messages(
-            len(batch.messages),
-            batch._partition_session.topic_path,
-        )
+        if self._metrics.events_enabled:
+            self._metrics.record_delivered_messages(
+                len(batch.messages),
+                batch._partition_session.topic_path,
+            )
 
         return batch
 
     def receive_message_nowait(self):
         message = self._stream_reader.receive_message_nowait()
-        if message is not None:
+        if self._metrics.events_enabled and message is not None:
             self._metrics.record_delivered_messages(
                 1,
                 message._partition_session.topic_path,
@@ -488,10 +489,11 @@ class ReaderReconnector:
                 topic_offsets.partitions.append(partition_offsets)
             request.topics.append(topic_offsets)
 
-        for topic_offsets in request.topics:
-            for partition_offsets in topic_offsets.partitions:
-                for offsets in partition_offsets.partition_offsets:
-                    self._metrics.record_commit_queued(offsets.end - offsets.start, topic_offsets.path)
+        if self._metrics.events_enabled:
+            for topic_offsets in request.topics:
+                for partition_offsets in topic_offsets.partitions:
+                    for offsets in partition_offsets.partition_offsets:
+                        self._metrics.record_commit_queued(offsets.end - offsets.start, topic_offsets.path)
 
         try:
             result = await self._do_commit_batches_with_tx_call(request)
@@ -533,7 +535,7 @@ class ReaderReconnector:
         tx_id = tx.tx_id
         batches = self._tx_to_batches_map.pop(tx_id, []) if tx_id is not None else []
 
-        if exc is None:
+        if exc is None and self._metrics.events_enabled:
             for batch in batches:
                 offsets = batch._commit_get_offsets_range()
                 self._metrics.record_commit_acknowledged(
@@ -796,10 +798,11 @@ class ReaderStream:
         part_sess_id, batch = self._get_first_batch()
 
         cutted_batch = batch._pop_batch(max_messages=max_messages, max_bytes=max_bytes)
-        self._metrics.remove_local_buffer_messages(
-            len(cutted_batch.messages),
-            cutted_batch._partition_session,
-        )
+        if self._metrics.tracks_lifecycle:
+            self._metrics.remove_local_buffer_messages(
+                len(cutted_batch.messages),
+                cutted_batch._partition_session,
+            )
 
         if not batch.empty():
             self._return_batch_to_queue(part_sess_id, batch)
@@ -819,7 +822,8 @@ class ReaderStream:
         part_sess_id, batch = self._get_first_batch()
 
         message, msgs_left = batch._pop()
-        self._metrics.remove_local_buffer_messages(1, message._partition_session)
+        if self._metrics.tracks_lifecycle:
+            self._metrics.remove_local_buffer_messages(1, message._partition_session)
 
         if not msgs_left:
             self._buffer_release_bytes(batch._bytes_size)
@@ -1044,16 +1048,19 @@ class ReaderStream:
             self._partition_sessions[message.partition_session_id].end()
 
     def _on_read_response(self, message: StreamReadMessage.ReadResponse):
-        received_at = self._metrics.capture_received_at()
+        received_at = self._metrics.capture_received_at() if self._metrics.events_enabled else None
         self._buffer_consume_bytes(message.bytes_size)
-        self._metrics.record_received_bytes(message.bytes_size)
+        if self._metrics.events_enabled:
+            self._metrics.record_received_bytes(message.bytes_size)
 
         batches = self._read_response_to_batches(message)
         for batch in batches:
-            batch._received_at = received_at
+            if received_at is not None:
+                batch._received_at = received_at
             self._batches_to_decode.put_nowait(batch)
 
-        self._metrics.record_received_messages(batches, received_at=received_at)
+        if self._metrics.tracks_lifecycle:
+            self._metrics.record_received_messages(batches, received_at=received_at)
 
     def _on_commit_response(self, message: StreamReadMessage.CommitOffsetResponse):
         for partition_offset in message.partitions_committed_offsets:
@@ -1170,7 +1177,7 @@ class ReaderStream:
             decode_func = self._decoders[batch._codec]
         except KeyError:
             error = PublicTopicReaderUnexpectedCodecError("Receive message with unexpected codec: %s" % batch._codec)
-            if batch._received_at is not None:
+            if batch._received_at is not None and self._metrics.events_enabled:
                 processing_duration = monotonic() - batch._received_at
                 codec = _codec_name(batch._codec)
                 for _ in batch.messages:
@@ -1184,7 +1191,7 @@ class ReaderStream:
             raise error
 
         decode_data_futures = []
-        if batch._received_at is None:
+        if batch._received_at is None or not self._metrics.events_enabled:
             for message in batch.messages:
                 future = self._loop.run_in_executor(self._decode_executor, decode_func, message.data)
                 decode_data_futures.append(future)

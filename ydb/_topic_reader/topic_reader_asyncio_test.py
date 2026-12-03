@@ -882,6 +882,16 @@ class TestReaderStream:
 
         assert batch == expected
 
+    async def test_disabling_metrics_before_decode_skips_timing(self, stream_reader):
+        stream_reader._metrics = mock.Mock(spec=TopicReaderMetrics, events_enabled=False)
+        message = stub_message(1)
+        message.data = gzip.compress(b"payload")
+        batch = PublicBatch([message], message._partition_session, len(message.data), Codec.CODEC_GZIP, 10.0)
+        with mock.patch.object(topic_reader_asyncio, "monotonic", side_effect=AssertionError("unexpected timer")):
+            await stream_reader._decode_batch_inplace(batch)
+        assert message.data == b"payload"
+        stream_reader._metrics.record_compression_duration.assert_not_called()
+
     async def test_decode_records_compression_and_processing_duration(self, stream_reader):
         metrics = mock.Mock(spec=TopicReaderMetrics)
         stream_reader._metrics = metrics
@@ -2225,6 +2235,19 @@ class TestReaderReconnector:
         assert reconnector.receive_message_nowait() is None
 
         metrics.record_delivered_messages.assert_called_once_with(1, "/Root/orders")
+
+    async def test_disabled_delivery_skips_metric_arguments(self):
+        message = object()
+        batch = object()
+        stream = mock.Mock(spec=ReaderStream)
+        stream.receive_message_nowait.return_value = message
+        stream.receive_batch_nowait.return_value = batch
+        reconnector = object.__new__(ReaderReconnector)
+        reconnector._stream_reader = stream
+        reconnector._metrics = mock.Mock(spec=TopicReaderMetrics, events_enabled=False)
+        assert reconnector.receive_message_nowait() is message
+        assert reconnector.receive_batch_nowait() is batch
+        reconnector._metrics.record_delivered_messages.assert_not_called()
 
     async def test_receive_batch_with_tx_records_after_successful_delivery(self):
         partition_session = stub_partition_session()
