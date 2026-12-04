@@ -7,6 +7,26 @@ import ydb
 
 
 @pytest.mark.asyncio
+async def test_stop_twice_after_discovery_timeout(monkeypatch):
+    connecting = asyncio.Event()
+    connection_ready = asyncio.get_running_loop().create_future()
+
+    async def wait_for_connection(self):
+        connecting.set()
+        await connection_ready
+
+    monkeypatch.setattr("ydb.aio.connection.Connection.connection_ready", wait_for_connection)
+    driver = Driver(endpoint="localhost:2135", database="/local")
+    try:
+        await asyncio.wait_for(connecting.wait(), timeout=5)
+    finally:
+        await driver.stop(timeout=0)
+
+    assert connection_ready.cancelled()
+    await driver.stop(timeout=0)
+
+
+@pytest.mark.asyncio
 async def test_async_call(endpoint, database):
     driver_config = ydb.DriverConfig(
         endpoint,

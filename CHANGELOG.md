@@ -1,3 +1,5 @@
+* Fix repeated `ydb.aio.Driver.stop()` raising `CancelledError` after discovery was cancelled during shutdown.
+
 ## 3.38.0 ##
 * Add automatic long polling for endpoint discovery in sync and asyncio drivers
 * Add `EventHandler.on_partition_session_start` to confirm topic reader partitions manually with read and commit offsets, and `EventHandler.on_partition_session_stop` to observe partition stops.

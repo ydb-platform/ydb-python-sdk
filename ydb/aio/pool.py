@@ -312,6 +312,8 @@ class ConnectionPool(IConnectionPool):
             self._discovery_task = asyncio.get_event_loop().create_task(self._discovery.run())
 
     async def stop(self, timeout: int = 10) -> None:  # type: ignore[override]  # async override of sync method
+        if self._stopped:
+            return
         self._stopping = True
         if self._discovery:
             self._discovery.stop()
