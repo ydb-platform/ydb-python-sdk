@@ -7,11 +7,11 @@ import ydb
 
 
 @pytest.mark.asyncio
-async def test_stop_twice_after_discovery_timeout(monkeypatch):
+async def test_repeated_stop_during_discovery(monkeypatch):
     connecting = asyncio.Event()
     connection_ready = asyncio.get_running_loop().create_future()
 
-    async def wait_for_connection(self):
+    async def wait_for_connection(self, ready_timeout=10):
         connecting.set()
         await connection_ready
 
@@ -20,7 +20,7 @@ async def test_stop_twice_after_discovery_timeout(monkeypatch):
     try:
         await asyncio.wait_for(connecting.wait(), timeout=5)
     finally:
-        await driver.stop(timeout=0)
+        await asyncio.gather(driver.stop(timeout=0), driver.stop())
 
     assert connection_ready.cancelled()
     await driver.stop(timeout=0)
