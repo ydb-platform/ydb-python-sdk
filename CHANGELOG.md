@@ -1,3 +1,4 @@
+## 3.38.1 ##
 * Fix repeated `ydb.aio.Driver.stop()` raising `CancelledError` after discovery was cancelled during shutdown.
 
 ## 3.38.0 ##
