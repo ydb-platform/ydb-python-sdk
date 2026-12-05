@@ -7,6 +7,26 @@ import ydb
 
 
 @pytest.mark.asyncio
+async def test_repeated_stop_during_discovery(monkeypatch):
+    connecting = asyncio.Event()
+    connection_ready = asyncio.get_running_loop().create_future()
+
+    async def wait_for_connection(self, ready_timeout=10):
+        connecting.set()
+        await connection_ready
+
+    monkeypatch.setattr("ydb.aio.connection.Connection.connection_ready", wait_for_connection)
+    driver = Driver(endpoint="localhost:2135", database="/local")
+    try:
+        await asyncio.wait_for(connecting.wait(), timeout=5)
+    finally:
+        await asyncio.gather(driver.stop(timeout=0), driver.stop())
+
+    assert connection_ready.cancelled()
+    await driver.stop(timeout=0)
+
+
+@pytest.mark.asyncio
 async def test_async_call(endpoint, database):
     driver_config = ydb.DriverConfig(
         endpoint,
@@ -139,7 +159,7 @@ async def test_disconnect_by_call(endpoint, database, docker_project):
 async def test_good_discovery_interval(driver):
     await driver.wait(timeout=10)
     mock = MagicMock(return_value=0.1)
-    driver._discovery._discovery_interval = mock
-    driver._discovery._wake_up_event.set()
+    driver._discovery._resolver.discovery_interval = mock
+    driver._discovery.notify_disconnected()
     await asyncio.sleep(1)
     assert mock.called

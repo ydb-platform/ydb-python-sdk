@@ -1,6 +1,12 @@
 * Skip disabled topic reader instrumentation during delivery and transactional commits, and isolate topic metrics provider errors
 * Add `ydb.topic.reader.received.messages`, reader-level `ydb.topic.reader.received.bytes`, `ydb.topic.reader.delivered.messages`, `ydb.topic.reader.commit.queued`, `ydb.topic.reader.commit.acknowledged`, and `ydb.topic.reader.session.errors` counters, `ydb.topic.reader.compression.duration` and `ydb.topic.reader.message.processing.duration` histograms, plus `ydb.topic.reader.commit_offset.lag.max`, `ydb.topic.reader.credit_balance_bytes`, `ydb.topic.reader.local_buffer.messages`, `ydb.topic.reader.local_buffer.message_age.max`, and `ydb.topic.reader.partition_session.count` observable metrics for explicitly named topic readers; metrics-enabled clients now advertise `ydb-sdk-metrics/0.14.0` in `x-ydb-sdk-build-info`
 * Add optional topic reader names for identifying logical readers in server diagnostics and SDK logs
+## 3.38.1 ##
+* Fix repeated `ydb.aio.Driver.stop()` raising `CancelledError` after discovery was cancelled during shutdown.
+
+## 3.38.0 ##
+* Add automatic long polling for endpoint discovery in sync and asyncio drivers
+* Add `EventHandler.on_partition_session_start` to confirm topic reader partitions manually with read and commit offsets, and `EventHandler.on_partition_session_stop` to observe partition stops.
 * Add `grpc_channel_shutdown_timeout` for graceful shutdown of channels removed by discovery in both drivers.
 
 ## 3.37.0 ##

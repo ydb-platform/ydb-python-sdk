@@ -3,6 +3,7 @@ import concurrent.futures
 import copy
 import datetime
 import gzip
+import threading
 import typing
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -1111,6 +1112,203 @@ class TestReaderStream:
             test_topic_path,
             stream_reader._partition_sessions[test_partition_session_id],
         )
+
+    @staticmethod
+    def start_partition_message(partition_session_id=30, partition_id=7, committed_offset=18, start=18, end=40):
+        return StreamReadMessage.FromServer(
+            server_status=ServerStatus(ydb_status_codes_pb2.StatusIds.SUCCESS, []),
+            server_message=StreamReadMessage.StartPartitionSessionRequest(
+                partition_session=StreamReadMessage.PartitionSession(
+                    partition_session_id=partition_session_id,
+                    path="test-topic",
+                    partition_id=partition_id,
+                ),
+                committed_offset=committed_offset,
+                partition_offsets=OffsetsRange(start=start, end=end),
+            ),
+        )
+
+    @staticmethod
+    def start_partition_response(partition_session_id=30, read_offset=None, commit_offset=None):
+        return StreamReadMessage.FromClient(
+            client_message=StreamReadMessage.StartPartitionSessionResponse(
+                partition_session_id=partition_session_id,
+                read_offset=read_offset,
+                commit_offset=commit_offset,
+            )
+        )
+
+    async def get_reader_with_handler(self, stream, default_reader_settings, handler) -> ReaderStream:
+        settings = copy.copy(default_reader_settings)
+        settings.event_handler = handler
+        return await self.get_started_reader(stream, settings)
+
+    async def test_start_partition_default_event_handler_confirms(self, stream, default_reader_settings):
+        reader = await self.get_reader_with_handler(
+            stream, default_reader_settings, topic_reader_asyncio.events.EventHandler()
+        )
+
+        stream.from_server.put_nowait(self.start_partition_message())
+
+        assert await wait_for_fast(stream.from_client.get()) == self.start_partition_response()
+        await reader.close(False)
+
+    async def test_start_partition_uses_get_start_offset(self, stream, default_reader_settings):
+        events = topic_reader_asyncio.events
+
+        class Handler(events.EventHandler):
+            async def on_partition_get_start_offset(self, event):
+                assert (event.topic, event.partition_id) == ("test-topic", 7)
+                return events.OnPartitionGetStartOffsetResponse(start_offset=25)
+
+        reader = await self.get_reader_with_handler(stream, default_reader_settings, Handler())
+
+        stream.from_server.put_nowait(self.start_partition_message())
+
+        assert await wait_for_fast(stream.from_client.get()) == self.start_partition_response(read_offset=25)
+        await reader.close(False)
+
+    @pytest.mark.parametrize(("commit_offset", "expected_start"), [(20, 20), (17, 18), (None, 18)])
+    async def test_start_partition_manual_confirm(self, stream, default_reader_settings, commit_offset, expected_start):
+        events = topic_reader_asyncio.events
+        received: asyncio.Queue = asyncio.Queue()
+
+        class Handler(events.EventHandler):
+            def on_partition_session_start(self, event):
+                received.put_nowait(event)
+
+        reader = await self.get_reader_with_handler(stream, default_reader_settings, Handler())
+
+        stream.from_server.put_nowait(self.start_partition_message())
+        event = await wait_for_fast(received.get())
+
+        assert (event.topic, event.partition_id) == ("test-topic", 7)
+        assert (event.committed_offset, event.read_offset, event.end_offset) == (18, 18, 40)
+        assert 30 in reader._partition_sessions
+        await asyncio.sleep(0)
+        with pytest.raises(asyncio.QueueEmpty):
+            stream.from_client.get_nowait()
+
+        event.confirm(read_offset=21, commit_offset=commit_offset)
+
+        assert await wait_for_fast(stream.from_client.get()) == self.start_partition_response(
+            read_offset=21, commit_offset=commit_offset
+        )
+        message = self.create_message(reader._partition_sessions[30], seqno=1, offset_delta=1)
+        message.offset = 21
+        await self.send_message(reader, message)
+        assert reader.receive_batch_nowait()._commit_get_offsets_range() == OffsetsRange(expected_start, 22)
+        with pytest.raises(ValueError):
+            event.confirm()
+        await reader.close(False)
+
+    async def test_start_partition_confirm_from_other_thread(self, stream, default_reader_settings):
+        events = topic_reader_asyncio.events
+        received: asyncio.Queue = asyncio.Queue()
+
+        class Handler(events.EventHandler):
+            def on_partition_session_start(self, event):
+                received.put_nowait(event)
+
+        reader = await self.get_reader_with_handler(stream, default_reader_settings, Handler())
+
+        stream.from_server.put_nowait(self.start_partition_message())
+        event = await wait_for_fast(received.get())
+
+        barrier = threading.Barrier(2)
+
+        def confirm():
+            barrier.wait(timeout=5)
+            event.confirm(read_offset=19)
+
+        loop = asyncio.get_running_loop()
+        results = await asyncio.gather(*(loop.run_in_executor(None, confirm) for _ in range(2)), return_exceptions=True)
+        assert results.count(None) == 1
+        assert sum(isinstance(result, ValueError) for result in results) == 1
+
+        assert await wait_for_fast(stream.from_client.get()) == self.start_partition_response(read_offset=19)
+        assert stream.from_client.empty()
+        await reader.close(False)
+
+    async def test_confirm_after_reader_loop_closed(self, default_reader_settings):
+        events = topic_reader_asyncio.events
+        received = []
+
+        class Handler(events.EventHandler):
+            def on_partition_session_start(self, event):
+                received.append(event)
+
+        async def run_reader():
+            default_reader_settings.event_handler = Handler()
+            reader = ReaderStream(self.default_reader_reconnector_id, default_reader_settings)
+            await reader._on_start_partition_session(self.start_partition_message().server_message)
+            await reader.close(False)
+
+        await asyncio.to_thread(asyncio.run, run_reader())
+        received[0].confirm()
+
+    async def test_partition_handlers_await_future(self):
+        events = topic_reader_asyncio.events
+        loop = asyncio.get_running_loop()
+        start = loop.create_future()
+        stop = loop.create_future()
+
+        class Handler(events.EventHandler):
+            def on_partition_session_start(self, event):
+                return start
+
+            def on_partition_session_stop(self, event):
+                return stop
+
+        handler = Handler()
+        for event, future in (
+            (events.OnPartitionSessionStart("topic", 0, 0, 0, 0, mock.Mock()), start),
+            (events.OnPartitionSessionStop("topic", 0, 0, False), stop),
+        ):
+            dispatch = asyncio.create_task(handler._dispatch(event))
+            await asyncio.sleep(0)
+            assert not dispatch.done()
+            future.set_result(None)
+            await wait_for_fast(dispatch)
+
+    async def test_start_partition_confirm_after_stop_is_ignored(self, stream, default_reader_settings):
+        events = topic_reader_asyncio.events
+        received: asyncio.Queue = asyncio.Queue()
+        stopped: asyncio.Queue = asyncio.Queue()
+
+        class Handler(events.EventHandler):
+            def on_partition_session_start(self, event):
+                received.put_nowait(event)
+
+            async def on_partition_session_stop(self, event):
+                stopped.put_nowait(event)
+
+        reader = await self.get_reader_with_handler(stream, default_reader_settings, Handler())
+
+        stream.from_server.put_nowait(self.start_partition_message())
+        event = await wait_for_fast(received.get())
+
+        stream.from_server.put_nowait(
+            StreamReadMessage.FromServer(
+                server_status=ServerStatus(ydb_status_codes_pb2.StatusIds.SUCCESS, []),
+                server_message=StreamReadMessage.StopPartitionSessionRequest(
+                    partition_session_id=30,
+                    graceful=False,
+                    committed_offset=18,
+                ),
+            )
+        )
+        stop_event = await wait_for_fast(stopped.get())
+        assert stop_event == events.OnPartitionSessionStop(
+            topic="test-topic", partition_id=7, committed_offset=18, graceful=False
+        )
+
+        event.confirm(read_offset=21)
+
+        await asyncio.sleep(0)
+        with pytest.raises(asyncio.QueueEmpty):
+            stream.from_client.get_nowait()
+        await reader.close(False)
 
     async def test_partition_stop_force(self, stream, stream_reader, partition_session):
         metrics = mock.Mock(spec=TopicReaderMetrics)

@@ -123,7 +123,6 @@ class Discovery:
         self._cache = store
         self._driver_config = driver_config
         self._resolver = resolver.DiscoveryEndpointsResolver(self._driver_config)
-        self._base_discovery_interval = 60
         self._ready_timeout = 4
         self._discovery_request_timeout = 2
         self._should_stop = False
@@ -138,13 +137,11 @@ class Discovery:
         return self._resolver.debug_details()
 
     def notify_disconnected(self) -> None:
+        self._resolver.interrupt()
         self._wake_up_event.set()
 
     def _emergency_retry_interval(self) -> float:
         return (1 + random.random()) * self._base_emergency_retry_interval
-
-    def _discovery_interval(self) -> float:
-        return (1 + random.random()) * self._base_discovery_interval
 
     async def execute_discovery(self) -> bool:
         resolve_details = await self._resolver.resolve()
@@ -238,6 +235,7 @@ class Discovery:
         return self._cache.size > 0
 
     def stop(self) -> None:
+        self._resolver.interrupt()
         self._should_stop = True
         self._wake_up_event.set()
 
@@ -246,14 +244,19 @@ class Discovery:
             while not self._should_stop:
                 try:
                     successful = await self.execute_discovery()
+                except resolver.DiscoveryUnchanged:
+                    successful = self._cache.size > 0
                 except Exception:
                     successful = False
                 if successful:
                     self._cache.complete_discovery(None)
                 else:
+                    self._resolver.interrupt()
                     self._cache.complete_discovery(issues.ConnectionFailure(str(self.discovery_debug_details())))
 
-                interval = self._discovery_interval() if successful else self._emergency_retry_interval()
+                if self._resolver.snapshot_hash:
+                    continue
+                interval = self._resolver.discovery_interval() if successful else self._emergency_retry_interval()
                 try:
                     await asyncio.wait_for(self._wake_up_event.wait(), timeout=interval)
                 except asyncio.TimeoutError:

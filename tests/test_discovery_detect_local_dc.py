@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import asyncio
+
 from unittest.mock import AsyncMock, Mock, MagicMock, patch
 
 import pytest
@@ -410,3 +412,34 @@ def test_driver_applies_config_and_shutdown_timeout_keyword(monkeypatch):
     with pytest.raises(ValueError, match="grpc_channel_shutdown_timeout"):
         driver.Driver(config, grpc_channel_shutdown_timeout=-1)
     assert config.grpc_channel_shutdown_timeout == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "asyncio"])
+async def test_long_poll_against_ydb(endpoint, database, asynchronous):
+    config = driver.DriverConfig(endpoint, database, discovery_request_timeout=2)
+    if asynchronous:
+        client = aio_resolver.DiscoveryEndpointsResolver(config)
+        resolve = client.resolve
+    else:
+        client = resolver.DiscoveryEndpointsResolver(config)
+
+        async def resolve():
+            return await asyncio.to_thread(client.resolve)
+
+    client._base_discovery_interval = 1
+    snapshot = await resolve()
+    assert snapshot.endpoints
+    assert snapshot.snapshot_hash
+    assert client.snapshot_hash == snapshot.snapshot_hash
+
+    # A matching hash waits for the real server's gRPC deadline.
+    with pytest.raises(resolver.DiscoveryUnchanged):
+        await resolve()
+    assert client.snapshot_hash == snapshot.snapshot_hash
+
+    # An out-of-date hash returns the live topology instead of timing out.
+    client.snapshot_hash = snapshot.snapshot_hash + b"stale"
+    refreshed = await resolve()
+    assert refreshed.snapshot_hash == snapshot.snapshot_hash
+    assert set(refreshed.endpoints) == set(snapshot.endpoints)

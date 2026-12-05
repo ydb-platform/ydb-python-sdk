@@ -337,7 +337,7 @@ class TopicClientAsyncIO:
             if event_handler is None:
                 raise issues.Error(
                     "To use reader without consumer it is required to specify event_handler with "
-                    "on_partition_get_start_offset method."
+                    "on_partition_get_start_offset or on_partition_session_start method."
                 )
 
         settings = TopicReaderSettings(**args)
@@ -702,7 +702,7 @@ class TopicClient:
             if event_handler is None:
                 raise issues.Error(
                     "To use reader without consumer it is required to specify event_handler with "
-                    "on_partition_get_start_offset method."
+                    "on_partition_get_start_offset or on_partition_session_start method."
                 )
 
         settings = TopicReaderSettings(**args)
