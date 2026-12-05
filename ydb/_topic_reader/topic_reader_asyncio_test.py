@@ -1240,7 +1240,11 @@ class TestReaderStream:
 
         async def run_reader():
             default_reader_settings.event_handler = Handler()
-            reader = ReaderStream(self.default_reader_reconnector_id, default_reader_settings)
+            reader = ReaderStream(
+                self.default_reader_reconnector_id,
+                default_reader_settings,
+                reader_name="reader-%d" % self.default_reader_reconnector_id,
+            )
             await reader._on_start_partition_session(self.start_partition_message().server_message)
             await reader.close(False)
 
