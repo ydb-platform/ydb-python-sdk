@@ -16,4 +16,5 @@ services:
     - ./ydb_certs:/ydb_certs
     environment:
       - YDB_ENABLE_COLUMN_TABLES=true
+      - YDB_ENABLE_STRICT_SERIALIZABLE_ISOLATION=true
       - YDB_USE_IN_MEMORY_PDISKS=true
