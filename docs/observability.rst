@@ -464,7 +464,10 @@ total retained by the logical Reader, while a session error belongs to the whole
 Each response increments the byte counter once by ``ReadResponse.bytes_size``.
 Metrics are published only when the application passes a non-empty ``reader_name`` to
 ``TopicClient.reader``. The name and metric context belong to the logical Reader and
-remain stable across stream reconnects. The byte counter is updated as soon as the
+remain stable across stream reconnects. A non-empty name must be unique among active
+Readers in the process, regardless of topics, consumer, or whether metrics are enabled.
+Creating another active Reader with the same name raises ``ValueError``; the name becomes
+reusable after the first Reader finishes closing. The byte counter is updated as soon as the
 transport delivers a ``ReadResponse`` to the SDK, before the response is converted to
 batches; it is therefore counted even if conversion later fails. The message counter is
 updated after the batches are created and queued, but before their payloads are decoded.
@@ -512,10 +515,11 @@ with no active partition sessions has no observation.
 Each failed session or connection attempt increments ``ydb.topic.reader.session.errors``
 once after the retry policy classifies it. The ``retry_decision`` attribute is ``retry``
 when the Reader will reconnect and ``stop`` when the error terminates the Reader.
-``status_code`` contains the YDB status name when available and otherwise the exception
-class name. ``error.type`` is ``transport_error`` for transport failures, ``ydb_error``
-for other YDB errors, and the exception class name for other failures. Closing a Reader
-normally does not increment the counter.
+``status_code`` contains the SDK/YDB status name when available and otherwise
+``unknown``. ``error.type`` is one of ``session_closed``, ``transport_error``, or
+``ydb_error``. Unexpected failures in the connection or background read path are
+classified as ``transport_error``. Closing a Reader normally does not increment the
+counter.
 ``credit_balance_bytes`` is set to the configured buffer size after the initial
 ``ReadRequest`` is sent, decreases by ``ReadResponse.bytes_size``, and increases only
 when the Reader sends another ``ReadRequest`` after its release threshold is reached.
@@ -529,9 +533,7 @@ carry a ``partition`` attribute. Each configured topic is observable with value 
 even before its first partition session starts. Remaining messages and partition
 sessions are reset when a stream closes or reconnects, and closing the logical Reader
 removes its observations. Use rates of the cumulative counters to compare incoming and
-application-visible traffic; read the observable instruments as current values. For
-matching Reader attributes, credit balances, buffer counts, and partition-session counts
-are summed while the maximum buffer age is published.
+application-visible traffic; read the observable instruments as current values.
 
 See :ref:`opentelemetry-topic-reader-metrics` for an OpenTelemetry setup example. A
 complete runnable version is available in ``examples/opentelemetry/otel_example.py``.

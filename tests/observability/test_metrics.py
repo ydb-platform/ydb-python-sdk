@@ -442,7 +442,8 @@ def test_metrics_registry_is_noop_without_meter(monkeypatch):
         reader_name="reader-test",
         topics=fail_on_iteration(),
     )
-    assert noop_reader_metrics is _NOOP_TOPIC_READER_METRICS
+    assert not noop_reader_metrics.events_enabled
+    assert create_topic_reader_metrics(object(), None, None) is _NOOP_TOPIC_READER_METRICS
 
     noop_reader_metrics.record_received_messages(fail_on_iteration())
     assert noop_reader_metrics.capture_received_at() is None
@@ -1731,15 +1732,16 @@ def test_topic_reader_session_errors_are_split_by_retry_decision(metrics_setup):
 
 
 @pytest.mark.parametrize(
-    ("error", "status_code", "error_type"),
+    ("error", "status_code", "error_type", "session_closed"),
     [
-        (issues.ConnectionLost("lost"), "CONNECTION_LOST", "transport_error"),
-        (issues.ConnectionError("connection"), "ConnectionError", "transport_error"),
-        (issues.BadRequest("bad request"), "BAD_REQUEST", "ydb_error"),
-        (RuntimeError("unexpected"), "RuntimeError", "RuntimeError"),
+        (issues.ConnectionLost("lost"), "CONNECTION_LOST", "transport_error", False),
+        (issues.ConnectionError("connection"), "unknown", "transport_error", False),
+        (issues.BadRequest("bad request"), "BAD_REQUEST", "ydb_error", False),
+        (RuntimeError("unexpected"), "unknown", "transport_error", False),
+        (StopAsyncIteration(), "unknown", "session_closed", True),
     ],
 )
-def test_topic_reader_session_errors_classify_failure(metrics_setup, error, status_code, error_type):
+def test_topic_reader_session_errors_classify_failure(metrics_setup, error, status_code, error_type, session_closed):
     from ydb.observability.metrics import (
         TOPIC_READER_SESSION_ERRORS,
         create_topic_reader_metrics,
@@ -1750,7 +1752,7 @@ def test_topic_reader_session_errors_classify_failure(metrics_setup, error, stat
         consumer_name="analytics",
         reader_name="payments-worker",
     )
-    reader_metrics.record_session_error(error, True)
+    reader_metrics.record_session_error(error, True, session_closed=session_closed)
 
     point = _single_point(metrics_setup, TOPIC_READER_SESSION_ERRORS)
     assert point.attributes["status_code"] == status_code
@@ -2171,42 +2173,18 @@ async def test_topic_reader_gauges_reset_across_stream_reconnect(metrics_setup, 
     assert _points(metrics_setup, TOPIC_READER_CREDIT_BALANCE_BYTES) == []
 
 
-def test_topic_reader_gauges_aggregate_duplicate_reader_attributes(metrics_setup, monkeypatch):
-    from ydb.observability.metrics import (
-        TOPIC_READER_COMMIT_OFFSET_LAG_MAX,
-        TOPIC_READER_CREDIT_BALANCE_BYTES,
-        TOPIC_READER_LOCAL_BUFFER_MESSAGE_AGE_MAX,
-        TOPIC_READER_LOCAL_BUFFER_MESSAGES,
-        TOPIC_READER_PARTITION_SESSION_COUNT,
-        create_topic_reader_metrics,
-    )
+def test_topic_reader_name_must_be_unique_among_active_readers(metrics_setup):
+    from ydb.observability.metrics import create_topic_reader_metrics
 
-    first = create_topic_reader_metrics(object(), consumer_name=None, reader_name="shared")
-    second = create_topic_reader_metrics(object(), consumer_name=None, reader_name="shared")
-    first_partition = _topic_reader_partition_session("/Root/events", 1, 1)
-    second_partition = _topic_reader_partition_session("/Root/events", 2, 1)
-    third_partition = _topic_reader_partition_session("/Root/events", 3, 2)
+    first = create_topic_reader_metrics(object(), consumer_name="first", reader_name="shared")
     try:
-        first.record_received_messages([_topic_reader_batch(2, "/Root/events")], received_at=10.0)
-        second.record_received_messages([_topic_reader_batch(3, "/Root/events")], received_at=20.0)
-        first.reset_credit_balance_bytes(100)
-        second.reset_credit_balance_bytes(50)
-        first.add_partition_session("/Root/events", first_partition)
-        first.add_partition_session("/Root/events", second_partition)
-        second.add_partition_session("/Root/events", third_partition)
-        first.record_commit_offset_queued(first_partition, 5)
-        first.record_commit_offset_queued(second_partition, 2)
-        second.record_commit_offset_queued(third_partition, 8)
-        monkeypatch.setattr("ydb.observability.metrics.time.monotonic", MagicMock(return_value=30.0))
-
-        assert _single_point(metrics_setup, TOPIC_READER_LOCAL_BUFFER_MESSAGES).value == 5
-        assert _single_point(metrics_setup, TOPIC_READER_LOCAL_BUFFER_MESSAGE_AGE_MAX).value == 20.0
-        assert _single_point(metrics_setup, TOPIC_READER_PARTITION_SESSION_COUNT).value == 3
-        assert _single_point(metrics_setup, TOPIC_READER_CREDIT_BALANCE_BYTES).value == 150
-        assert _single_point(metrics_setup, TOPIC_READER_COMMIT_OFFSET_LAG_MAX).value == 8
+        with pytest.raises(ValueError, match="reader_name must be unique among active topic readers"):
+            create_topic_reader_metrics(object(), consumer_name="second", reader_name="shared")
     finally:
         first.close()
-        second.close()
+
+    replacement = create_topic_reader_metrics(object(), consumer_name="second", reader_name="shared")
+    replacement.close()
 
 
 def test_topic_reader_metrics_omit_consumer(metrics_setup):

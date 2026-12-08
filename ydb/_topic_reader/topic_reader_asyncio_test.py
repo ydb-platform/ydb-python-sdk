@@ -2357,6 +2357,27 @@ class TestReaderReconnector:
         metrics.record_session_error.assert_called_once_with(test_error, False)
         assert reconnector._first_error.result() is test_error
 
+    async def test_stream_end_records_session_closed(self):
+        test_error = TopicReaderStreamClosedError()
+        metrics = mock.Mock(spec=TopicReaderMetrics)
+        reconnector = object.__new__(ReaderReconnector)
+        reconnector._id = 1
+        reconnector._driver = mock.Mock()
+        reconnector._settings = PublicReaderSettings("", "", reader_name="reader")
+        reconnector._reader_name = "reader"
+        reconnector._metrics = metrics
+        reconnector._log_prefix = "test-reader"
+        reconnector._closed = False
+        reconnector._stream_reader = None
+        reconnector._first_error = asyncio.get_running_loop().create_future()
+        reconnector._state_changed = asyncio.Event()
+
+        with mock.patch.object(ReaderStream, "create", mock.AsyncMock(side_effect=test_error)):
+            await reconnector._connection_loop()
+
+        metrics.record_session_error.assert_called_once_with(test_error, False, session_closed=True)
+        assert reconnector._first_error.result() is test_error
+
     async def test_connection_error_during_close_is_not_recorded(self):
         metrics = mock.Mock(spec=TopicReaderMetrics)
         reconnector = object.__new__(ReaderReconnector)
@@ -2573,6 +2594,21 @@ class TestReaderReconnector:
         metrics.record_commit_offset_queued.assert_not_called()
         reconnector._do_commit_batches_with_tx_call.assert_not_awaited()
 
+    async def test_failed_rollback_releases_batches_after_transaction_id_is_reset(self):
+        reader = object.__new__(ReaderReconnector)
+        reader._loop = asyncio.get_running_loop()
+        reader._stream_reader = None
+        reader._tx_to_batches_map = {}
+        tx = mock.Mock(tx_id="tx-1")
+        reader._init_tx(tx)
+        reader._tx_to_batches_map["tx-1"].append(mock.Mock(spec=PublicBatch))
+        callbacks = {event: callback for (event, callback, _loop), _ in tx._add_callback.call_args_list}
+
+        tx.tx_id = None
+        await callbacks[topic_reader_asyncio.TxEvent.AFTER_ROLLBACK](tx, exc=RuntimeError("rollback failed"))
+
+        assert not reader._tx_to_batches_map
+
     @pytest.mark.parametrize("commit_error", [None, RuntimeError("commit failed")], ids=["success", "failure"])
     async def test_transaction_commit_records_acknowledged_ranges_only_on_success(self, commit_error):
         metrics = mock.Mock(spec=TopicReaderMetrics)
@@ -2592,13 +2628,19 @@ class TestReaderReconnector:
             batch("/Root/refunds", 20, 24),
         ]
         reconnector = object.__new__(ReaderReconnector)
-        reconnector._tx_to_batches_map = {tx.tx_id: batches}
+        reconnector._tx_to_batches_map = {}
+        reconnector._loop = asyncio.get_running_loop()
+        reconnector._init_tx(tx)
+        reconnector._tx_to_batches_map[tx.tx_id].extend(batches)
+        callbacks = {event: callback for (event, callback, _loop), _ in tx._add_callback.call_args_list}
         reconnector._metrics = metrics
         reconnector._stream_reader = mock.Mock(spec=ReaderStream)
 
-        await reconnector._handle_after_tx_commit(tx, commit_error)
+        if commit_error:
+            tx.tx_id = None
+        await callbacks[topic_reader_asyncio.TxEvent.AFTER_COMMIT](tx, exc=commit_error)
 
-        assert tx.tx_id not in reconnector._tx_to_batches_map
+        assert not reconnector._tx_to_batches_map
         if commit_error is None:
             assert metrics.record_commit_acknowledged.call_args_list == [
                 mock.call(2, "/Root/orders"),
@@ -3022,6 +3064,27 @@ async def test_reader_reconnector_uses_configured_or_process_local_reader_name()
             generated_from_empty.close(flush=False),
             configured.close(flush=False),
         )
+
+
+@pytest.mark.asyncio
+async def test_reader_name_is_reserved_until_reconnector_closes():
+    from ..observability import disable_metrics
+
+    async def wait_forever(self):
+        await asyncio.Future()
+
+    disable_metrics()
+    settings = PublicReaderSettings("analytics", "/Root/events", reader_name="shared-reader")
+    with mock.patch.object(ReaderReconnector, "_connection_loop", wait_forever):
+        first = ReaderReconnector(mock.Mock(), settings)
+        try:
+            with pytest.raises(ValueError, match="reader_name must be unique among active topic readers"):
+                ReaderReconnector(mock.Mock(), settings)
+        finally:
+            await first.close(flush=False)
+
+        replacement = ReaderReconnector(mock.Mock(), settings)
+        await replacement.close(flush=False)
 
 
 @pytest.mark.parametrize(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import functools
 import gzip
 import math
 from time import monotonic
@@ -330,7 +331,10 @@ class ReaderReconnector:
                 if self._closed:
                     return
                 retry_info = check_retriable_error(err, self._settings._retry_settings(), attempt)
-                self._metrics.record_session_error(err, retry_info.is_retriable)
+                if isinstance(err, (StopAsyncIteration, TopicReaderStreamClosedError)):
+                    self._metrics.record_session_error(err, retry_info.is_retriable, session_closed=True)
+                else:
+                    self._metrics.record_session_error(err, retry_info.is_retriable)
                 if not retry_info.is_retriable:
                     logger.debug("%s stop connection loop: %s", self._log_prefix, err)
                     self._set_first_error(err)
@@ -430,8 +434,10 @@ class ReaderReconnector:
         if tx_id not in self._tx_to_batches_map:  # Init tx callbacks
             self._tx_to_batches_map[tx_id] = []
             tx._add_callback(TxEvent.BEFORE_COMMIT, self._commit_batches_with_tx, self._loop)
-            tx._add_callback(TxEvent.AFTER_COMMIT, self._handle_after_tx_commit, self._loop)
-            tx._add_callback(TxEvent.AFTER_ROLLBACK, self._handle_after_tx_rollback, self._loop)
+            tx._add_callback(TxEvent.AFTER_COMMIT, functools.partial(self._handle_after_tx_commit, tx_id), self._loop)
+            tx._add_callback(
+                TxEvent.AFTER_ROLLBACK, functools.partial(self._handle_after_tx_rollback, tx_id), self._loop
+            )
 
     def _batch_partition_session_expired(self, batch: datatypes.PublicBatch) -> bool:
         # A batch is expired if the reader reconnected after it was received: its partition
@@ -523,17 +529,16 @@ class ReaderReconnector:
 
         return res
 
-    async def _handle_after_tx_rollback(self, tx: "BaseQueryTxContext", exc: Optional[BaseException]) -> None:
-        tx_id = tx.tx_id
-        if tx_id is not None and tx_id in self._tx_to_batches_map:
-            del self._tx_to_batches_map[tx_id]
+    async def _handle_after_tx_rollback(
+        self, tx_id: str, tx: "BaseQueryTxContext", exc: Optional[BaseException]
+    ) -> None:
+        self._tx_to_batches_map.pop(tx_id, None)
         err = issues.ClientInternalError("Reconnect due to transaction rollback")
         if self._stream_reader is not None:
             self._stream_reader._set_first_error(err)
 
-    async def _handle_after_tx_commit(self, tx: "BaseQueryTxContext", exc: Optional[BaseException]) -> None:
-        tx_id = tx.tx_id
-        batches = self._tx_to_batches_map.pop(tx_id, []) if tx_id is not None else []
+    async def _handle_after_tx_commit(self, tx_id: str, tx: "BaseQueryTxContext", exc: Optional[BaseException]) -> None:
+        batches = self._tx_to_batches_map.pop(tx_id, [])
 
         if exc is None and self._metrics.events_enabled:
             for batch in batches:

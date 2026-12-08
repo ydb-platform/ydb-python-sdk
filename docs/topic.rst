@@ -452,8 +452,9 @@ Reader Parameters
 
 ``reader_name`` identifies a logical reader in server-side diagnostics and SDK logs. If it is
 omitted or empty, the SDK generates a process-local name in the form ``reader-N``. The name
-remains unchanged when the reader reconnects. Explicit names do not have to be unique. Topic
-Reader metrics are published only when the application supplies a
+remains unchanged when the reader reconnects. A non-empty explicit name must be unique among
+active Readers in the process and can be reused after the original Reader closes. Topic Reader
+metrics are published only when the application supplies a
 non-empty ``reader_name``. See :ref:`topic-reader-receive-metrics` for their semantics
 and attributes.
 
