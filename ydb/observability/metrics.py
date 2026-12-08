@@ -170,7 +170,8 @@ _provider: MetricsProvider = _NOOP_PROVIDER
 _provider_generation = 0
 _writer_metrics_generation = 0
 _provider_lock = threading.Lock()
-_topic_client_name_lock = threading.Lock()
+# Garbage collection during registration can finalize another name on the same thread.
+_topic_client_name_lock = threading.RLock()
 _active_topic_reader_names: set[str] = set()
 _active_topic_writer_names: set[str] = set()
 _MetricProviderContext = Tuple[MetricsProvider, int]

@@ -3,6 +3,8 @@ import concurrent.futures
 import copy
 import datetime
 import gzip
+import gc
+import multiprocessing
 import threading
 import typing
 from collections import OrderedDict
@@ -3064,6 +3066,39 @@ async def test_reader_reconnector_uses_configured_or_process_local_reader_name()
             generated_from_empty.close(flush=False),
             configured.close(flush=False),
         )
+
+
+def _collect_reader_name_during_registration():
+    from ..observability.metrics import create_topic_reader_metrics
+
+    class CollectOnHash(str):
+        def __hash__(self):
+            gc.collect()
+            return super().__hash__()
+
+    # Leave an active name owned only by an unreachable cycle.
+    gc.disable()
+    cycle = [create_topic_reader_metrics(None, None, "old")]
+    cycle.append(cycle)
+    del cycle
+
+    current = create_topic_reader_metrics(None, None, CollectOnHash("new"))
+    replacement = create_topic_reader_metrics(None, None, "old")
+    replacement.close()
+    current.close()
+
+
+def test_reader_name_registration_allows_reentrant_finalization():
+    process = multiprocessing.get_context("spawn").Process(target=_collect_reader_name_during_registration)
+    process.start()
+    try:
+        process.join(timeout=10)
+        assert process.exitcode == 0, "name registration did not finish successfully"
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join()
+        process.close()
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+* Fix a deadlock when garbage collection releases a topic client name during registration
 * Allow a pending topic writer close to be interrupted with `close(flush=False)` and preserve delivery when another close waiter times out
 * Release transactional reader batches after failed commits, skip disabled delivery instrumentation, and isolate topic metrics provider errors
 * Reject duplicate non-empty topic reader and writer names while the original client is active
