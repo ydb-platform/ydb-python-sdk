@@ -17,6 +17,11 @@ that cannot be merged.
 To make a contribution you should submit a pull request. There will probably be discussion about the pull request and,
 if any changes are needed, we would love to work with you to get your pull request merged.
 
+For a user-visible change, add a short Markdown entry under `changelog.d/`, such as
+`123.feature.md` or `123.bugfix.md`, using the issue or PR number. Write the text as it should
+appear in the release notes, without a heading or bullet. If there is no number yet,
+`towncrier create +.feature.md` creates a uniquely named fragment. Internal-only changes can skip this step.
+
 ## Other questions
 
 If you have any questions, please mail us at info@ydb.tech.

@@ -85,3 +85,17 @@ exclude_also = [
 
 [tool.coverage.html]
 directory = "cov_html"
+
+[tool.towncrier]
+directory = "changelog.d"
+filename = "changelog/{version}.md"
+single_file = false
+title_format = "## {version} ##"
+template = "changelog.d/template.md"
+ignore = []
+
+[tool.towncrier.fragment.feature]
+name = "Features"
+
+[tool.towncrier.fragment.bugfix]
+name = "Bug fixes"
