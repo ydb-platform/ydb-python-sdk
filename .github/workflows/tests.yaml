@@ -46,6 +46,7 @@ jobs:
 
   unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     concurrency:
       group: unit-${{ github.ref }}-${{ matrix.python-version }}
@@ -69,7 +70,7 @@ jobs:
         pip install tox==4.2.6
 
     - name: Run unit tests
-      run: tox -e py -- ydb
+      run: tox -e py -- ydb -o faulthandler_timeout=60
 
   coverage:
     runs-on: ubuntu-latest
