@@ -2,12 +2,13 @@
 
 The SDK records metrics only after :func:`ydb.observability.enable_metrics` installs a
 concrete :class:`MetricsProvider` (OpenTelemetry in :mod:`ydb.opentelemetry`, or any
-custom one). Until then operations, query sessions, pools and unnamed topic Readers share
-no-op instrumentation without metric allocations, timers, locks or state tracking.
-Explicitly named Readers reserve their names until closed.
-Metrics stay independent from tracing, and the SDK never depends on ``opentelemetry``
-being importable. Enable metrics before creating query sessions, pools or topic Readers
-whose lifecycle should be instrumented.
+custom one). Until then operations, query sessions, pools and unnamed topic clients
+share no-op instrumentation without metric allocations, timers, locks or state
+tracking. Explicitly named topic Readers and Writers retain a lightweight identity;
+Writers can also follow later provider changes without instrumenting the disabled hot
+path. Metrics stay independent from tracing, and the SDK never depends on
+``opentelemetry`` being importable. Enable metrics before creating query sessions,
+pools or topic Readers whose lifecycle should be instrumented.
 
 A provider handles three instrument kinds:
 
@@ -26,10 +27,14 @@ import functools
 import inspect
 import weakref
 from collections import deque
-from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Protocol, Tuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, Iterable, List, Optional, Protocol, Tuple, TypeVar, cast
 
 from ydb import issues
 from ydb.observability._endpoint import split_endpoint
+
+if TYPE_CHECKING:
+    from ydb._topic_writer.topic_writer_asyncio import WriterBuffer
+
 
 CLIENT_OPERATION_DURATION = "ydb.client.operation.duration"
 CLIENT_OPERATION_FAILED = "ydb.client.operation.failed"
@@ -55,8 +60,19 @@ TOPIC_READER_CREDIT_BALANCE_BYTES = "ydb.topic.reader.credit_balance_bytes"
 TOPIC_READER_LOCAL_BUFFER_MESSAGES = "ydb.topic.reader.local_buffer.messages"
 TOPIC_READER_LOCAL_BUFFER_MESSAGE_AGE_MAX = "ydb.topic.reader.local_buffer.message_age.max"
 TOPIC_READER_PARTITION_SESSION_COUNT = "ydb.topic.reader.partition_session.count"
+TOPIC_WRITER_SENDING_MESSAGES = "ydb.topic.writer.sending.messages"
+TOPIC_WRITER_SENDING_BYTES = "ydb.topic.writer.sending.bytes"
+TOPIC_WRITER_WRITTEN_MESSAGES = "ydb.topic.writer.written.messages"
+TOPIC_WRITER_SESSION_ERRORS = "ydb.topic.writer.session.errors"
+TOPIC_WRITER_BUFFER_USED_BYTES = "ydb.topic.writer.buffer.used.bytes"
+TOPIC_WRITER_BUFFER_LIMIT_BYTES = "ydb.topic.writer.buffer.limit.bytes"
+TOPIC_WRITER_BUFFER_WAIT_DURATION = "ydb.topic.writer.buffer.wait.duration"
+TOPIC_WRITER_MESSAGE_PROCESSING_DURATION = "ydb.topic.writer.message.processing.duration"
+TOPIC_WRITER_COMPRESSION_DURATION = "ydb.topic.writer.compression.duration"
+TOPIC_WRITER_MESSAGE_ACK_DURATION = "ydb.topic.writer.message.ack.duration"
+TOPIC_WRITER_SENDING_OLDEST_AGE = "ydb.topic.writer.sending.oldest_age"
 
-METRICS_SDK_BUILD_INFO = "ydb-sdk-metrics/0.14.0"
+METRICS_SDK_BUILD_INFO = "ydb-sdk-metrics/0.25.0"
 
 DURATION_BUCKETS_SECONDS = (
     0.001,
@@ -152,20 +168,28 @@ class NoopMetricsProvider:
 _NOOP_PROVIDER = NoopMetricsProvider()
 _provider: MetricsProvider = _NOOP_PROVIDER
 _provider_generation = 0
+_writer_metrics_generation = 0
 _provider_lock = threading.Lock()
 _topic_client_name_lock = threading.Lock()
 _active_topic_reader_names: set[str] = set()
+_active_topic_writer_names: set[str] = set()
+_MetricProviderContext = Tuple[MetricsProvider, int]
+_TimedMetricStart = Tuple[MetricsProvider, int, float]
+_writer_metrics_state: _MetricProviderContext = (_NOOP_PROVIDER, _writer_metrics_generation)
 
 # Trackers created while metrics are active live independently from the current
 # provider. This lets a replacement provider observe their current state and prevents
-# a disable/re-enable cycle from manufacturing negative counts. Objects created while
-# metrics are disabled use shared no-op trackers and never enter these registries.
+# a disable/re-enable cycle from manufacturing negative counts. Explicitly named topic
+# clients also reserve their names while metrics are disabled. Writers keep dynamic
+# trackers so their hot path can follow later provider changes; Readers keep lightweight
+# per-instance no-op trackers, and other disabled objects use shared no-op trackers.
 _gauge_lock = threading.Lock()
 _session_count_state: Dict[Tuple, int] = {}
 _session_max_state: Dict[Tuple, int] = {}
 _live_session_metrics: "weakref.WeakSet[SessionMetrics]" = weakref.WeakSet()
 _live_pool_metrics: "weakref.WeakSet[QuerySessionPoolMetrics]" = weakref.WeakSet()
 _live_topic_reader_metrics: "weakref.WeakSet[TopicReaderMetrics]" = weakref.WeakSet()
+_live_topic_writer_metrics: "weakref.WeakSet[TopicWriterMetrics]" = weakref.WeakSet()
 
 
 class _TopicClientNameRegistration:
@@ -199,8 +223,19 @@ def _register_topic_reader_name(reader_name: str) -> _TopicClientNameRegistratio
     return _TopicClientNameRegistration(_active_topic_reader_names, reader_name, "reader_name", "topic readers")
 
 
+def _register_topic_writer_name(writer_name: str) -> _TopicClientNameRegistration:
+    return _TopicClientNameRegistration(_active_topic_writer_names, writer_name, "writer_name", "topic writers")
+
+
 def is_metrics_enabled() -> bool:
     return _provider is not _NOOP_PROVIDER
+
+
+def _capture_timed_metric_start() -> Optional[_TimedMetricStart]:
+    provider, generation = _writer_metrics_state
+    if provider is _NOOP_PROVIDER:
+        return None
+    return provider, generation, time.monotonic()
 
 
 def _observe_session_count() -> List[Tuple[float, Dict[str, Any]]]:
@@ -288,6 +323,41 @@ def _observe_topic_reader_commit_offset_lag_max() -> List[Tuple[float, Dict[str,
         return values
 
 
+def _observe_topic_writer_buffer_used_bytes() -> List[Tuple[float, Dict[str, Any]]]:
+    with _gauge_lock:
+        return [
+            (
+                writer_metrics._buffer.bytes if writer_metrics._buffer is not None else 0,
+                dict(writer_metrics._base_attributes),
+            )
+            for writer_metrics in _live_topic_writer_metrics
+        ]
+
+
+def _observe_topic_writer_buffer_limit_bytes() -> List[Tuple[float, Dict[str, Any]]]:
+    with _gauge_lock:
+        return [
+            (writer_metrics._buffer.max_bytes, dict(writer_metrics._base_attributes))
+            for writer_metrics in _live_topic_writer_metrics
+            if writer_metrics._buffer is not None and writer_metrics._buffer.max_bytes is not None
+        ]
+
+
+def _observe_topic_writer_sending_oldest_age() -> List[Tuple[float, Dict[str, Any]]]:
+    with _gauge_lock:
+        now: Optional[float] = None
+        values: List[Tuple[float, Dict[str, Any]]] = []
+        for writer_metrics in _live_topic_writer_metrics:
+            if writer_metrics._pending_messages_accepted_at:
+                if now is None:
+                    now = time.monotonic()
+                age = max(0.0, now - writer_metrics._pending_messages_accepted_at[0][0])
+            else:
+                age = 0.0
+            values.append((age, dict(writer_metrics._base_attributes)))
+        return values
+
+
 _OBSERVABLE_GAUGES = (
     (QUERY_SESSION_COUNT, _observe_session_count),
     (QUERY_SESSION_MAX, _observe_session_max),
@@ -297,6 +367,9 @@ _OBSERVABLE_GAUGES = (
     (TOPIC_READER_LOCAL_BUFFER_MESSAGES, _observe_topic_reader_local_buffer_messages),
     (TOPIC_READER_LOCAL_BUFFER_MESSAGE_AGE_MAX, _observe_topic_reader_local_buffer_message_age_max),
     (TOPIC_READER_PARTITION_SESSION_COUNT, _observe_topic_reader_partition_session_count),
+    (TOPIC_WRITER_BUFFER_USED_BYTES, _observe_topic_writer_buffer_used_bytes),
+    (TOPIC_WRITER_BUFFER_LIMIT_BYTES, _observe_topic_writer_buffer_limit_bytes),
+    (TOPIC_WRITER_SENDING_OLDEST_AGE, _observe_topic_writer_sending_oldest_age),
 )
 
 _TRANSPORT_STATUS_CODES = frozenset(
@@ -323,7 +396,7 @@ def _guard_gauge_callback(provider: MetricsProvider, generation: int, callback: 
 
 
 def _set_metrics_provider(provider: Optional[MetricsProvider]) -> None:
-    global _provider, _provider_generation
+    global _provider, _provider_generation, _writer_metrics_state
 
     new_provider = provider if provider is not None else _NOOP_PROVIDER
     with _provider_lock:
@@ -333,16 +406,25 @@ def _set_metrics_provider(provider: Optional[MetricsProvider]) -> None:
                 new_provider.observe_gauge(name, _guard_gauge_callback(new_provider, generation, callback))
         _provider = new_provider
         _provider_generation = generation
+        _writer_metrics_state = (new_provider, _writer_metrics_generation)
 
 
 def _reset_metrics_provider() -> None:
-    _set_metrics_provider(None)
+    global _provider, _provider_generation, _writer_metrics_generation, _writer_metrics_state
 
-    # The dictionaries support the low-level record_* helpers. Live pool and session
-    # state is intentionally retained by the weak tracker registries.
-    with _gauge_lock:
-        _session_count_state.clear()
-        _session_max_state.clear()
+    with _provider_lock:
+        _provider = _NOOP_PROVIDER
+        _provider_generation += 1
+        _writer_metrics_generation += 1
+        _writer_metrics_state = (_NOOP_PROVIDER, _writer_metrics_generation)
+
+        # The dictionaries support the low-level record_* helpers. Live pool and session
+        # state is intentionally retained by the weak tracker registries.
+        with _gauge_lock:
+            _session_count_state.clear()
+            _session_max_state.clear()
+            for writer_metrics in _live_topic_writer_metrics:
+                writer_metrics._pending_messages_accepted_at.clear()
 
 
 def _get_metrics_provider() -> MetricsProvider:
@@ -387,7 +469,7 @@ def query_session_pool_name(
 def _metrics_build_info_tokens() -> List[str]:
     """Metrics' contribution to the ``x-ydb-sdk-build-info`` header.
 
-    Returns ``["ydb-sdk-metrics/0.14.0"]`` once a metrics backend is installed,
+    Returns ``["ydb-sdk-metrics/0.25.0"]`` once a metrics backend is installed,
     otherwise an empty list. Aggregated with other features by
     :func:`ydb.observability.sdk_build_info_tokens`.
     """
@@ -655,6 +737,331 @@ def _emit_topic_metric(emit: Callable[..., None], name: str, value: float, attri
         emit(name, value, attributes)
     except Exception:
         logging.getLogger(__name__).debug("Failed to export topic metric %s", name, exc_info=True)
+
+
+class TopicWriterMetrics:
+    """Metric context shared by every stream of one logical topic writer."""
+
+    __slots__ = (
+        "_base_attributes",
+        "_buffer",
+        "_closed",
+        "_name_registration",
+        "_pending_messages_accepted_at",
+        "__weakref__",
+    )
+
+    def __init__(
+        self,
+        driver,
+        topic: str,
+        writer_name: str,
+        buffer: Optional["WriterBuffer"] = None,
+    ) -> None:
+        name_registration = _register_topic_writer_name(writer_name)
+        try:
+            driver_config = getattr(driver, "_driver_config", None)
+            self._base_attributes = _build_ydb_metrics_attrs(driver_config)
+            self._base_attributes.update(
+                {
+                    "topic": topic,
+                    "writer.name": writer_name,
+                }
+            )
+            self._buffer = buffer
+            self._pending_messages_accepted_at: Deque[Tuple[float, int]] = deque()
+            self._closed = False
+            with _gauge_lock:
+                _live_topic_writer_metrics.add(self)
+        except BaseException:
+            name_registration.close()
+            raise
+        self._name_registration = name_registration
+
+    @property
+    def is_instrumented(self) -> bool:
+        return _writer_metrics_state[0] is not _NOOP_PROVIDER
+
+    def record_sending_messages(self, message_count: int) -> None:
+        provider = _provider
+        if provider is not _NOOP_PROVIDER and message_count > 0:
+            _emit_topic_metric(provider.add, TOPIC_WRITER_SENDING_MESSAGES, message_count, dict(self._base_attributes))
+
+    def record_sending_bytes(self, bytes_size: int) -> None:
+        provider = _provider
+        if provider is not _NOOP_PROVIDER and bytes_size > 0:
+            _emit_topic_metric(provider.add, TOPIC_WRITER_SENDING_BYTES, bytes_size, dict(self._base_attributes))
+
+    def record_written_messages(self, message_count: int) -> None:
+        provider = _provider
+        if provider is not _NOOP_PROVIDER and message_count > 0:
+            _emit_topic_metric(provider.add, TOPIC_WRITER_WRITTEN_MESSAGES, message_count, dict(self._base_attributes))
+
+    def record_session_error(self, error: BaseException, is_retriable: bool, *, session_closed: bool = False) -> None:
+        provider = _provider
+        if provider is not _NOOP_PROVIDER:
+            _emit_topic_metric(
+                provider.add,
+                TOPIC_WRITER_SESSION_ERRORS,
+                1,
+                _session_error_attributes(self._base_attributes, error, is_retriable, session_closed),
+            )
+
+    def capture_buffer_wait_started_at(self) -> Optional[_TimedMetricStart]:
+        return _capture_timed_metric_start()
+
+    def record_buffer_wait_duration(self, started_at: Optional[_TimedMetricStart]) -> None:
+        if started_at is not None:
+            provider, generation, timestamp = started_at
+            if generation != _writer_metrics_state[1]:
+                return
+            _emit_topic_metric(
+                provider.record,
+                TOPIC_WRITER_BUFFER_WAIT_DURATION,
+                max(0.0, time.monotonic() - timestamp),
+                dict(self._base_attributes),
+            )
+
+    def capture_message_accepted_at(self) -> Optional[_TimedMetricStart]:
+        return _capture_timed_metric_start()
+
+    def add_pending_messages(self, accepted_at: Optional[_TimedMetricStart], message_count: int) -> None:
+        if accepted_at is None or message_count <= 0:
+            return
+        _, generation, timestamp = accepted_at
+        with _gauge_lock:
+            if self._closed or generation != _writer_metrics_state[1]:
+                return
+            if self._pending_messages_accepted_at and self._pending_messages_accepted_at[-1][0] == timestamp:
+                cohort_accepted_at, cohort_count = self._pending_messages_accepted_at.pop()
+                self._pending_messages_accepted_at.append((cohort_accepted_at, cohort_count + message_count))
+            else:
+                self._pending_messages_accepted_at.append((timestamp, message_count))
+
+    def complete_pending_message(self, accepted_at: Optional[_TimedMetricStart]) -> None:
+        if accepted_at is None:
+            return
+        _, generation, _ = accepted_at
+        with _gauge_lock:
+            if generation != _writer_metrics_state[1] or not self._pending_messages_accepted_at:
+                return
+            cohort_accepted_at, message_count = self._pending_messages_accepted_at.popleft()
+            if message_count > 1:
+                self._pending_messages_accepted_at.appendleft((cohort_accepted_at, message_count - 1))
+
+    def clear_pending_messages(self) -> None:
+        with _gauge_lock:
+            self._pending_messages_accepted_at.clear()
+
+    def capture_message_first_sent_at(self) -> Optional[_TimedMetricStart]:
+        return _capture_timed_metric_start()
+
+    def record_message_ack_duration(self, first_sent_at: Optional[_TimedMetricStart]) -> None:
+        if first_sent_at is not None:
+            provider, generation, timestamp = first_sent_at
+            if generation != _writer_metrics_state[1]:
+                return
+            _emit_topic_metric(
+                provider.record,
+                TOPIC_WRITER_MESSAGE_ACK_DURATION,
+                max(0.0, time.monotonic() - timestamp),
+                dict(self._base_attributes),
+            )
+
+    def capture_compression_started_at(self) -> Optional[_TimedMetricStart]:
+        return _capture_timed_metric_start()
+
+    def capture_compression_provider(self) -> Optional[_MetricProviderContext]:
+        provider, generation = _writer_metrics_state
+        return None if provider is _NOOP_PROVIDER else (provider, generation)
+
+    def record_compression_duration(
+        self,
+        started_at: Optional[_TimedMetricStart],
+        codec: str,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        self._record_message_duration(TOPIC_WRITER_COMPRESSION_DURATION, started_at, codec, error)
+
+    def record_compression_duration_value(
+        self,
+        provider_context: Optional[_MetricProviderContext],
+        duration: float,
+        codec: str,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        if provider_context is None:
+            return
+        provider, generation = provider_context
+        if generation != _writer_metrics_state[1]:
+            return
+        self._record_message_duration_value(
+            TOPIC_WRITER_COMPRESSION_DURATION,
+            provider,
+            duration,
+            codec,
+            error,
+        )
+
+    def record_message_processing_duration(
+        self,
+        accepted_at: Optional[_TimedMetricStart],
+        codec: str,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        self._record_message_duration(TOPIC_WRITER_MESSAGE_PROCESSING_DURATION, accepted_at, codec, error)
+
+    def _record_message_duration(
+        self,
+        name: str,
+        started_at: Optional[_TimedMetricStart],
+        codec: str,
+        error: Optional[BaseException],
+    ) -> None:
+        if started_at is None:
+            return
+        provider, generation, timestamp = started_at
+        if generation != _writer_metrics_state[1]:
+            return
+
+        self._record_message_duration_value(
+            name,
+            provider,
+            max(0.0, time.monotonic() - timestamp),
+            codec,
+            error,
+        )
+
+    def _record_message_duration_value(
+        self,
+        name: str,
+        provider: MetricsProvider,
+        duration: float,
+        codec: str,
+        error: Optional[BaseException],
+    ) -> None:
+
+        attributes = dict(self._base_attributes)
+        attributes.update(
+            {
+                "codec": codec,
+                "outcome": "error" if error is not None else "ok",
+            }
+        )
+        if error is not None:
+            attributes["error.type"] = type(error).__qualname__
+        _emit_topic_metric(
+            provider.record,
+            name,
+            max(0.0, duration),
+            attributes,
+        )
+
+    def close(self) -> None:
+        with _gauge_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._pending_messages_accepted_at.clear()
+            _live_topic_writer_metrics.discard(self)
+        self._name_registration.close()
+
+
+class _NoopTopicWriterMetrics(TopicWriterMetrics):
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        pass
+
+    @property
+    def is_instrumented(self) -> bool:
+        return False
+
+    def record_sending_messages(self, message_count: int) -> None:
+        pass
+
+    def record_sending_bytes(self, bytes_size: int) -> None:
+        pass
+
+    def record_written_messages(self, message_count: int) -> None:
+        pass
+
+    def record_session_error(self, error: BaseException, is_retriable: bool, *, session_closed: bool = False) -> None:
+        pass
+
+    def capture_buffer_wait_started_at(self) -> Optional[_TimedMetricStart]:
+        return None
+
+    def record_buffer_wait_duration(self, started_at: Optional[_TimedMetricStart]) -> None:
+        pass
+
+    def capture_message_accepted_at(self) -> Optional[_TimedMetricStart]:
+        return None
+
+    def add_pending_messages(self, accepted_at: Optional[_TimedMetricStart], message_count: int) -> None:
+        pass
+
+    def complete_pending_message(self, accepted_at: Optional[_TimedMetricStart]) -> None:
+        pass
+
+    def clear_pending_messages(self) -> None:
+        pass
+
+    def capture_message_first_sent_at(self) -> Optional[_TimedMetricStart]:
+        return None
+
+    def record_message_ack_duration(self, first_sent_at: Optional[_TimedMetricStart]) -> None:
+        pass
+
+    def capture_compression_started_at(self) -> Optional[_TimedMetricStart]:
+        return None
+
+    def capture_compression_provider(self) -> Optional[_MetricProviderContext]:
+        return None
+
+    def record_compression_duration(
+        self,
+        started_at: Optional[_TimedMetricStart],
+        codec: str,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        pass
+
+    def record_compression_duration_value(
+        self,
+        provider_context: Optional[_MetricProviderContext],
+        duration: float,
+        codec: str,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        pass
+
+    def record_message_processing_duration(
+        self,
+        accepted_at: Optional[_TimedMetricStart],
+        codec: str,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+_NOOP_TOPIC_WRITER_METRICS = _NoopTopicWriterMetrics()
+
+
+def create_topic_writer_metrics(
+    driver,
+    topic: str,
+    writer_name: Optional[str],
+    buffer: Optional["WriterBuffer"] = None,
+) -> TopicWriterMetrics:
+    """Reserve an explicit writer name and create its dynamic instrumentation."""
+    if not writer_name:
+        return _NOOP_TOPIC_WRITER_METRICS
+
+    return TopicWriterMetrics(driver, topic, writer_name, buffer)
 
 
 class TopicReaderMetrics:

@@ -183,12 +183,21 @@ Writer Parameters
         codec=ydb.TopicCodec.GZIP,       # Compress messages. Default: RAW (no compression).
         auto_seqno=True,                 # Auto-increment sequence numbers (default: True).
         auto_created_at=True,            # Auto-set message timestamps (default: True).
+        writer_name="payments-writer",  # Stable name that enables Writer metrics.
     )
 
 * ``producer_id`` is used for deduplication: if the same ``(producer_id, seqno)`` pair is
   received again, YDB silently skips it.
 * When ``auto_seqno=True`` the SDK assigns monotonically increasing sequence numbers.
   Set ``auto_seqno=False`` and provide ``seqno`` manually when you need deterministic IDs.
+* Pass a stable, non-empty ``writer_name`` to publish Writer metrics. Omitting it does
+  not change Writer behavior, but disables its metrics. A non-empty name must be unique
+  among active Writers in the process and can be reused after the original Writer closes.
+
+A synchronous ``close(flush=True, timeout=...)`` can time out while the writer continues
+waiting for acknowledgements. Call ``close()`` again to wait, or ``close(flush=False)``
+to abandon outstanding messages and release the writer. An interrupted flushing close
+raises ``TopicWriterStopped`` if any messages remain unacknowledged.
 
 
 Sending Messages

@@ -271,15 +271,20 @@ Operation and retry metrics follow the currently active provider immediately. Ca
 ``enable_metrics`` before creating query sessions, a ``QuerySessionPool``, or a topic
 Reader whose lifecycle should be instrumented. Session, pool, and Reader lifecycle
 trackers created while metrics are disabled keep shared no-op instrumentation and are
-not retrofitted later.
+not retrofitted later. Explicitly named topic Writers follow the active provider
+dynamically, including Writers created while metrics are disabled.
 
 Calling ``enable_metrics`` again replaces the active backend. New events go to the new
 backend, while operations and wait timers already in flight finish on the backend on
 which they started. Observable callbacks registered by an old backend become inactive.
 Pools and topic Readers that were created while metrics were active retain their
 lightweight lifecycle state across ``disable_metrics`` / re-enable, so a replacement
-backend observes their current values. Pools and Readers created while metrics were
-disabled retain no-op lifecycle instrumentation.
+backend observes their current values. Writer buffer gauges always read the current limiter.
+Pending-message timing state is cleared by
+``disable_metrics`` and starts collecting again when metrics are re-enabled. Writers
+do not create new per-message timing state while metrics are disabled; tokens captured
+before disabling are invalidated and ignored if their messages complete after metrics
+are re-enabled.
 
 For OpenTelemetry the built-in convenience is ``ydb.opentelemetry.enable_metrics``,
 which builds an OTel-backed provider from a meter provider and installs it here — see
@@ -353,6 +358,39 @@ adapter maps them to instruments on the ``"ydb.sdk"`` meter):
    * - ``ydb.client.retry.attempts``
      - Histogram
      - Number of attempts performed for one logical retried operation.
+   * - ``ydb.topic.writer.sending.messages``
+     - Counter (``{message}``)
+     - Messages accepted by the SDK from the application for sending.
+   * - ``ydb.topic.writer.sending.bytes``
+     - Counter (``By``)
+     - Uncompressed message body bytes accepted by the SDK, excluding metadata and envelope overhead.
+   * - ``ydb.topic.writer.written.messages``
+     - Counter (``{message}``)
+     - Messages confirmed by the server, including already-written and transactional messages.
+   * - ``ydb.topic.writer.session.errors``
+     - Counter (``{error}``)
+     - Writer session errors by retry decision, status code, and error type.
+   * - ``ydb.topic.writer.buffer.used.bytes``
+     - ObservableGauge (``By``)
+     - Current occupied budget of the Writer buffer limiter.
+   * - ``ydb.topic.writer.buffer.limit.bytes``
+     - ObservableGauge (``By``)
+     - Configured byte limit of the Writer buffer limiter.
+   * - ``ydb.topic.writer.buffer.wait.duration``
+     - Histogram (``s``)
+     - Time spent waiting for buffer capacity before a Write batch is accepted.
+   * - ``ydb.topic.writer.message.processing.duration``
+     - Histogram (``s``)
+     - Time from buffer acceptance until a message is ready for sending.
+   * - ``ydb.topic.writer.compression.duration``
+     - Histogram (``s``)
+     - Time spent in one Writer compressor invocation, excluding queueing.
+   * - ``ydb.topic.writer.message.ack.duration``
+     - Histogram (``s``)
+     - Time from the first transport send until the server acknowledges a message.
+   * - ``ydb.topic.writer.sending.oldest_age``
+     - ObservableGauge (``s``)
+     - Age of the oldest accepted message that has not completed.
    * - ``ydb.topic.reader.received.messages``
      - Counter (``{message}``)
      - Messages received by the SDK topic Reader before decoding.
@@ -442,6 +480,95 @@ initial attach handshake does not count as closing an active session, and standa
 ``QuerySession`` instances do not publish pool metrics. A session publishes at most one
 closure event; the first terminal reason wins.
 
+Topic Writer Metrics
+~~~~~~~~~~~~~~~~~~~~
+
+Writer metrics carry ``endpoint``, ``database``, ``topic``, and ``writer.name``. They are published only
+when the application passes a non-empty ``writer_name`` to ``TopicClient.writer`` or
+``TopicClient.tx_writer``. A non-empty name must be unique among active Writers in the
+process, regardless of topic or whether metrics are enabled. Creating another active
+Writer with the same name raises ``ValueError``; the name becomes reusable after the
+first Writer finishes closing. Reader and Writer names use separate namespaces.
+``ydb.topic.writer.sending.messages`` and
+``ydb.topic.writer.sending.bytes`` are updated after a Write call passes
+validation and any buffer wait, once the messages are accepted into the SDK's
+processing buffer. The byte counter uses the uncompressed body size and excludes
+metadata and envelope overhead. Failures before acceptance do not count; retries and
+stream reconnects do not increment either counter again.
+
+``ydb.topic.writer.written.messages`` is updated once for each message acknowledged
+by the server. Written, already-written/skipped, and transactional acknowledgements
+all count; a transactional acknowledgement does not imply that the transaction was
+committed. The counter has no ``status`` attribute. Retries and reconnects do not
+count an acknowledgement twice.
+
+``ydb.topic.writer.message.ack.duration`` records one measurement for each server
+acknowledgement. Its monotonic timer starts immediately before the message's first
+transport send. Reconnects and resends keep the original start time; a message that
+ends with an error or Writer shutdown without an acknowledgement produces no sample.
+The histogram carries only the common Writer attributes.
+
+``ydb.topic.writer.sending.oldest_age`` reports the monotonic age of the oldest
+accepted message that has not yet completed. The lifetime starts after validation and
+buffer admission, includes processing, stream waits, retries, and reconnect backoff,
+and ends on server acknowledgement or terminal Writer failure. A live Writer with no
+unfinished messages reports ``0``, and closing a Writer removes its observation.
+
+Each failed session or connection attempt increments ``ydb.topic.writer.session.errors``
+once, regardless of how many messages are affected. The ``retry_decision`` attribute is
+``retry`` only when the Writer will reconnect and ``stop`` when it terminates; a
+transactional Writer therefore reports ``stop`` even for an otherwise retriable error.
+``status_code`` contains the SDK/YDB status name when available and otherwise
+``unknown``. ``error.type`` is one of ``session_closed``, ``transport_error``, or
+``ydb_error``. Unexpected failures in the connection, send, or receive path are
+classified as ``transport_error``. Validation and encoding failures are not session
+errors, and closing a Writer normally does not increment the counter.
+
+``ydb.topic.writer.buffer.used.bytes`` reports the current buffer-limiter budget
+reserved by accepted messages. It uses the same accounting as Writer backpressure:
+uncompressed body bytes, metadata, and per-message envelope overhead. The value is
+reserved only after any buffer wait succeeds and is released after the corresponding
+server acknowledgement. A soft limit can therefore be exceeded temporarily when a
+whole batch or one oversized message is admitted. Reconnecting does not reserve the
+same messages again or reset the value, and closing a Writer removes its observation.
+When neither byte nor message
+backpressure is configured, there is no active limiter and the value remains ``0``.
+
+``ydb.topic.writer.buffer.limit.bytes`` reports ``max_buffer_size_bytes`` from the
+same limiter. The value is stable for the Writer lifetime and may be lower than
+``buffer.used.bytes`` temporarily because the Python Writer uses soft-limit admission.
+When ``max_buffer_size_bytes`` is ``None`` (including a Writer limited only by message
+count), the byte-limit series is absent rather than reporting a misleading ``0``.
+Closing a Writer removes its current limit observation.
+
+``ydb.topic.writer.buffer.wait.duration`` records one measurement when a Write batch
+that was blocked by byte or message backpressure is successfully admitted. The
+monotonic timer starts on the first full-buffer observation and spans repeated wakeups
+until the same batch is accepted. Immediate admission produces no sample, and a wait
+ending in timeout, cancellation, or Writer shutdown remains incomplete and produces no
+sample. Python admits a Write batch atomically, so one admitted batch produces one
+measurement regardless of its message count. The wait ends before the ``sending``
+counters and message-processing lifetime begin.
+
+``ydb.topic.writer.message.processing.duration`` records one measurement per accepted
+non-RAW message, from successful buffer admission until its body is ready for transport.
+It includes the Python encoding-queue delay, codec selection, and compression, but
+excludes the preceding buffer wait, later stream-readiness waits, transport, retries,
+and server acknowledgement. RAW messages do not create a processing measurement.
+``codec`` identifies the selected codec, ``outcome`` is ``ok`` or ``error``, and
+failures also carry ``error.type``. A processing failure completes the measurement for
+every message the Python batch fails; cancellation or shutdown before readiness leaves
+it incomplete and produces no sample. Reconnect and resend do not repeat processing
+measurements for already prepared messages.
+
+``ydb.topic.writer.compression.duration`` records one measurement for every non-RAW
+encoder invocation. The monotonic timer runs inside the encoder worker and therefore
+excludes time waiting in the encoding executor queue. Trial compression used by
+adaptive codec selection is not measured. ``codec`` identifies the invoked encoder,
+``outcome`` is ``ok`` or ``error``, and failures also carry ``error.type``. RAW
+handling, reuse or resend of already encoded bytes, and cancellation before an encoder
+starts produce no measurement.
+
 .. _topic-reader-receive-metrics:
 
 Topic Reader Metrics
@@ -467,7 +594,8 @@ Metrics are published only when the application passes a non-empty ``reader_name
 remain stable across stream reconnects. A non-empty name must be unique among active
 Readers in the process, regardless of topics, consumer, or whether metrics are enabled.
 Creating another active Reader with the same name raises ``ValueError``; the name becomes
-reusable after the first Reader finishes closing. The byte counter is updated as soon as the
+reusable after the first Reader finishes closing. Reader and Writer names use separate
+namespaces. The byte counter is updated as soon as the
 transport delivers a ``ReadResponse`` to the SDK, before the response is converted to
 batches; it is therefore counted even if conversion later fails. The message counter is
 updated after the batches are created and queued, but before their payloads are decoded.
@@ -579,15 +707,17 @@ subclass; just match the signatures:
 
 The instrument kind for each metric is implied by which method the SDK calls: names in
 the *Histogram* rows above arrive through ``record``, *Counter* / *UpDownCounter* names
-through ``add``, and the eight observable instruments (the three query-session gauges,
+through ``add``, and the eleven observable instruments (the three query-session gauges,
 ``ydb.topic.reader.commit_offset.lag.max``,
 ``ydb.topic.reader.credit_balance_bytes``, ``ydb.topic.reader.local_buffer.messages``,
 ``ydb.topic.reader.local_buffer.message_age.max``, and
-``ydb.topic.reader.partition_session.count``) through ``observe_gauge``. A backend
+``ydb.topic.reader.partition_session.count``, plus
+``ydb.topic.writer.buffer.used.bytes``, ``ydb.topic.writer.buffer.limit.bytes``, and
+``ydb.topic.writer.sending.oldest_age``) through ``observe_gauge``. A backend
 that has no notion of asynchronous gauges can simply store the callbacks (or ignore
 them); the SDK never pushes those values, so nothing is lost elsewhere.
 
 ``disable_metrics()`` reverts event recording to the no-op default and deactivates the
-current backend's gauge callbacks. Trackers belonging to already instrumented pools and
-topic Readers remain available so a replacement backend starts with an accurate
-snapshot; lifecycle trackers that started on the no-op path remain no-ops.
+current backend's gauge callbacks. Trackers belonging to already instrumented pools,
+topic Readers, and topic Writers remain available so a replacement backend starts with
+an accurate snapshot; lifecycle trackers that started on the no-op path remain no-ops.
