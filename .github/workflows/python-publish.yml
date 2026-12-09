@@ -64,9 +64,13 @@ jobs:
       env:
         TAG: ${{ steps.increment-version.outputs.NEW_VERSION }}
       run: |
-        python .github/scripts/build_release_notes.py "$TAG"
-        cat "changelog/$TAG.md" >> "$GITHUB_STEP_SUMMARY"
-        cp "changelog/$TAG.md" "$RUNNER_TEMP/release-notes.md"
+        towncrier build --draft --version "$TAG" > "$RUNNER_TEMP/release-notes.md"
+        if ! grep -Eq '^\* [^[:space:]]' "$RUNNER_TEMP/release-notes.md"; then
+          echo "No pending changelog entries" >&2
+          exit 1
+        fi
+        towncrier build --yes --version "$TAG"
+        cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
         echo >> "$RUNNER_TEMP/release-notes.md"
         echo "Full Changelog: [$PREVIOUS_VERSION...$TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREVIOUS_VERSION...$TAG)" >> "$RUNNER_TEMP/release-notes.md"
 

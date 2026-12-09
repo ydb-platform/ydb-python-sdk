@@ -77,7 +77,7 @@ source .venv/bin/activate && tox -e py -- tests/path/to/test_file.py -v
 - For each user-visible feature, fix, performance or compatibility change, add an English Markdown fragment in `changelog.d/`. Skip fragments for internal-only changes such as tests, CI, refactors and documentation.
 - Use `<pr-or-issue>.feature.md` or `<pr-or-issue>.bugfix.md`. For another entry of the same type use e.g. `123.bugfix.1.md`. Without a number, run `towncrier create +.bugfix.md` or `towncrier create +.feature.md`.
 - Describe the change from the user's perspective, without a heading or leading bullet. For example, `changelog.d/123.bugfix.md` could contain “Fix topic writer reconnect after the server closes the stream.”
-- The release workflow consumes the fragments, writes `changelog/<version>.md` and updates the index in `CHANGELOG.md`. Leave these generated files to the release workflow.
+- The release workflow consumes the fragments, prepends a version section to `CHANGELOG.md` and publishes that section as the GitHub release notes.
 
 ## Documentation & Examples
 

@@ -1,6 +1,9 @@
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
 
-from .build_release_notes import write_index
 from .increment_version import VersionLine
 
 @pytest.mark.parametrize(
@@ -28,19 +31,24 @@ def test_increment_version(source, inc_type, with_beta, result):
     assert incremented == result
 
 
+@pytest.mark.skipif(shutil.which("towncrier") is None, reason="requires the release toolchain")
+def test_towncrier_prepends_only_pending_notes(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    fragments = tmp_path / "changelog.d"
+    fragments.mkdir()
+    shutil.copy(root / "pyproject.toml", tmp_path)
+    shutil.copy(root / "changelog.d/template.md", fragments)
+    fragment = fragments / "123.bugfix.md"
+    fragment.write_text("Fix topic reconnect.\n")
+    history = "## 1.0.0 ##\n* Initial release.\n"
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(history)
 
-def test_release_index_orders_versions_and_links_to_notes(tmp_path):
-    releases = tmp_path / "changelog"
-    releases.mkdir()
-    for version in ("3.9.9", "3.10.0b1", "3.10.0"):
-        (releases / f"{version}.md").touch()
-
-    index = tmp_path / "CHANGELOG.md"
-    write_index(releases, index)
-    assert index.read_text().splitlines() == [
-        "# Changelog",
-        "",
-        "* [3.10.0](changelog/3.10.0.md)",
-        "* [3.10.0b1](changelog/3.10.0b1.md)",
-        "* [3.9.9](changelog/3.9.9.md)",
-    ]
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    command = ["towncrier", "build", "--version", "1.0.1"]
+    draft = subprocess.check_output([*command, "--draft"], cwd=tmp_path, text=True)
+    assert draft.strip() == "## 1.0.1 ##\n* Fix topic reconnect."
+    subprocess.run([*command, "--yes"], cwd=tmp_path, check=True)
+    assert changelog.read_text() == draft.rstrip() + "\n\n" + history
+    assert not fragment.exists()
