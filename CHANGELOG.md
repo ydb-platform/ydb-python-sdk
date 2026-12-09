@@ -1,3 +1,11 @@
+## 3.39.0 ##
+
+### Features
+
+* Add StrictSerializableRW Query transactions and optional commit timestamps for successful writes
+* Add metrics for explicitly named topic readers covering message delivery, commits, consumer lag, buffer usage, and session errors.
+* Add metrics for explicitly named topic writers covering message throughput, buffer usage, compression time, acknowledgement latency, and session errors.
+
 ## 3.38.1 ##
 * Fix repeated `ydb.aio.Driver.stop()` raising `CancelledError` after discovery was cancelled during shutdown.
 
