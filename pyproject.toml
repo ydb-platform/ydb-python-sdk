@@ -93,8 +93,10 @@ title_format = "## {version} ##"
 template = "changelog.d/template.md"
 ignore = []
 
-[tool.towncrier.fragment.feature]
+[[tool.towncrier.type]]
+directory = "feature"
 name = "Features"
 
-[tool.towncrier.fragment.bugfix]
+[[tool.towncrier.type]]
+directory = "bugfix"
 name = "Bug fixes"
