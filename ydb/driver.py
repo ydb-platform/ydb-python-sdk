@@ -3,7 +3,6 @@ import grpc
 import logging
 import threading
 import os
-from types import MappingProxyType
 from typing import Any, List, Mapping, Optional, Tuple, Type, TYPE_CHECKING
 
 from . import credentials as credentials_impl, table, scheme, pool
@@ -18,6 +17,25 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+class _TypeMapping(Mapping):
+    __slots__ = ("_values",)
+
+    def __init__(self, values: Optional[Mapping] = None) -> None:
+        self._values = dict(values or {})
+
+    def __getitem__(self, key: type) -> Any:
+        return self._values[key]
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __deepcopy__(self, memo):
+        return self
 
 
 def _validate_grpc_channel_shutdown_timeout(timeout: float) -> None:
@@ -222,7 +240,7 @@ class DriverConfig(object):
         from .models import validate_type_mapping
 
         validate_type_mapping(type_mapping)
-        self.type_mapping = MappingProxyType(dict(type_mapping or {}))
+        self.type_mapping = _TypeMapping(type_mapping)
         self._additional_sdk_headers = _additional_sdk_headers
 
     def set_database(self, database: str) -> "DriverConfig":
@@ -280,7 +298,7 @@ class DriverConfig(object):
                     from .models import validate_type_mapping
 
                     validate_type_mapping(value)
-                    value = MappingProxyType(dict(value))
+                    value = _TypeMapping(value)
                 setattr(self, key, value)
 
 
@@ -342,6 +360,7 @@ class Driver(pool.ConnectionPool):
         credentials: Optional["Credentials"] = None,
         *,
         grpc_channel_shutdown_timeout: Optional[float] = None,
+        type_mapping: Optional[Mapping[type, "YdbType"]] = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -367,6 +386,7 @@ class Driver(pool.ConnectionPool):
             root_certificates,
             credentials,
             grpc_channel_shutdown_timeout=grpc_channel_shutdown_timeout,
+            type_mapping=type_mapping,
         )
 
         super(Driver, self).__init__(driver_config)

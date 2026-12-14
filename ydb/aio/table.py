@@ -68,7 +68,6 @@ class Session(BaseSession):
             stream_it,
             lambda response: _session_impl.wrap_read_table_response(
                 response,
-                self._state.table_client_settings,
                 self._state.type_mapping,
             ),
         )
@@ -211,7 +210,7 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         )
         return _utilities.AsyncResponseIterator(
             response,
-            lambda resp: _wrap_scan_query_response(resp, self._table_client_settings),
+            lambda resp: _wrap_scan_query_response(resp, self._table_client_settings, self._type_mapping),
         )
 
     def _init_pool_if_needed(self) -> None:

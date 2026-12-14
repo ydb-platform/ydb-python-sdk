@@ -117,6 +117,8 @@ class _PydanticV1Provider(_ModelProvider):
         result = []
         for name, field in self._model_type.__fields__.items():
             annotation = hints.get(name, field.outer_type_)
+            if getattr(field, "allow_none", False) and _optional_item(annotation) is None:
+                annotation = typing.Optional[annotation]
             result.append(_ProviderField(name, annotation, field.required))
         return result
 
@@ -234,26 +236,37 @@ class _ValueAdapter:
     def nullable(self) -> bool:
         return self.kind == "optional"
 
-    def from_db(self, value: typing.Any, path: str) -> typing.Any:
+    def from_db(self, value: typing.Any, path: str, actual_type: typing.Any = None) -> typing.Any:
         if value is None:
             if self.nullable:
                 return None
             raise ModelConversionError(f"Column {path!r} is NULL, but the model field is not optional")
         try:
             if self.kind == "optional":
-                return typing.cast(_ValueAdapter, self.item).from_db(value, path)
+                return typing.cast(_ValueAdapter, self.item).from_db(value, path, _unwrap_optional_proto(actual_type))
             if self.kind == "list":
-                return [typing.cast(_ValueAdapter, self.item).from_db(item, f"{path}[]") for item in value]
+                item_type = _nested_type_proto(actual_type, "list_type", "item")
+                return [typing.cast(_ValueAdapter, self.item).from_db(item, f"{path}[]", item_type) for item in value]
             if self.kind == "dict":
                 key_adapter = typing.cast(_ValueAdapter, self.key)
                 value_adapter = typing.cast(_ValueAdapter, self.payload)
+                key_type = _nested_type_proto(actual_type, "dict_type", "key")
+                payload_type = _nested_type_proto(actual_type, "dict_type", "payload")
                 return {
-                    key_adapter.from_db(key, f"{path}.key"): value_adapter.from_db(payload, f"{path}.value")
+                    key_adapter.from_db(key, f"{path}.key", key_type): value_adapter.from_db(
+                        payload, f"{path}.value", payload_type
+                    )
                     for key, payload in value.items()
                 }
             if self.kind == "model":
-                return typing.cast(_ModelAdapter, self.model).from_row(value, strict_columns=False, path=path)
-            return _coerce_primitive(value, self.annotation, self.ydb_type)
+                return typing.cast(_ModelAdapter, self.model).from_row(
+                    value,
+                    strict_columns=False,
+                    path=path,
+                    column_types=_struct_member_types(actual_type),
+                )
+            resolved_type = self.ydb_type if actual_type is None else actual_type
+            return _coerce_primitive(value, self.annotation, resolved_type)
         except ModelConversionError:
             raise
         except Exception as error:
@@ -302,6 +315,7 @@ class _ModelAdapter:
         *,
         strict_columns: bool,
         path: typing.Optional[str] = None,
+        column_types: typing.Optional[typing.Mapping[str, typing.Any]] = None,
     ) -> typing.Any:
         if not isinstance(row, typing.Mapping):
             raise ModelConversionError(f"Expected a mapping for {self.model_type.__name__}, got {type(row).__name__}")
@@ -324,7 +338,8 @@ class _ModelAdapter:
                     )
                 continue
             field_path = f"{path}.{field.column_name}" if path else field.column_name
-            values[field.attribute_name] = field.value_adapter.from_db(row[field.column_name], field_path)
+            actual_type = column_types.get(field.column_name) if column_types is not None else None
+            values[field.attribute_name] = field.value_adapter.from_db(row[field.column_name], field_path, actual_type)
         try:
             return self.provider.construct(values)
         except Exception as error:
@@ -371,6 +386,25 @@ def try_get_model_adapter(
     if _model_provider(model_type) is None:
         return None
     return get_model_adapter(model_type, type_mapping)
+
+
+def get_model_field_names(model_type: type) -> typing.Mapping[str, str]:
+    provider: _ModelProvider
+    if dataclasses.is_dataclass(model_type):
+        provider = _DataclassProvider(model_type)
+    elif hasattr(model_type, "model_fields") and hasattr(model_type, "model_validate"):
+        provider = _PydanticV2Provider(model_type)
+    elif hasattr(model_type, "__fields__") and hasattr(model_type, "parse_obj"):
+        provider = _PydanticV1Provider(model_type)
+    else:
+        return {}
+
+    result = {}
+    for field in provider.fields():
+        _, metadata = _unwrap_annotated(field.annotation)
+        column_name = metadata.column_name if metadata is not None and metadata.column_name else field.name
+        result[column_name] = field.name
+    return result
 
 
 def get_value_adapter(
@@ -425,32 +459,42 @@ def _compile_value_adapter(
 
     optional_item = _optional_item(annotation)
     if optional_item is not None:
-        explicit_item_type = explicit_type.item if isinstance(explicit_type, types.OptionalType) else None
+        if isinstance(explicit_type, types.OptionalType):
+            explicit_item_type: typing.Optional[YdbType] = explicit_type.item
+        else:
+            explicit_item_type = explicit_type
         item_adapter = _compile_value_adapter(optional_item, type_mapping, stack, explicit_item_type)
-        ydb_type = explicit_type or types.OptionalType(item_adapter.ydb_type)
-        return _ValueAdapter(annotation, ydb_type, "optional", item=item_adapter)
+        optional_ydb_type: YdbType = (
+            explicit_type
+            if isinstance(explicit_type, types.OptionalType)
+            else types.OptionalType(item_adapter.ydb_type)
+        )
+        return _ValueAdapter(annotation, optional_ydb_type, "optional", item=item_adapter)
 
     origin = typing.get_origin(annotation)
     arguments = typing.get_args(annotation)
     if origin is list:
         if len(arguments) != 1:
             raise ModelDefinitionError(f"List field {annotation!r} must have exactly one item type")
-        item_adapter = _compile_value_adapter(arguments[0], type_mapping, stack)
-        ydb_type = explicit_type or types.ListType(item_adapter.ydb_type)
-        return _ValueAdapter(annotation, ydb_type, "list", item=item_adapter)
+        explicit_item_type = explicit_type.item if isinstance(explicit_type, types.ListType) else None
+        item_adapter = _compile_value_adapter(arguments[0], type_mapping, stack, explicit_item_type)
+        list_ydb_type: YdbType = explicit_type or types.ListType(item_adapter.ydb_type)
+        return _ValueAdapter(annotation, list_ydb_type, "list", item=item_adapter)
     if origin is dict:
         if len(arguments) != 2:
             raise ModelDefinitionError(f"Dict field {annotation!r} must have key and value types")
-        key_adapter = _compile_value_adapter(arguments[0], type_mapping, stack)
-        payload_adapter = _compile_value_adapter(arguments[1], type_mapping, stack)
-        ydb_type = explicit_type or types.DictType(key_adapter.ydb_type, payload_adapter.ydb_type)
-        return _ValueAdapter(annotation, ydb_type, "dict", key=key_adapter, payload=payload_adapter)
+        explicit_key_type = explicit_type.key if isinstance(explicit_type, types.DictType) else None
+        explicit_payload_type = explicit_type.payload if isinstance(explicit_type, types.DictType) else None
+        key_adapter = _compile_value_adapter(arguments[0], type_mapping, stack, explicit_key_type)
+        payload_adapter = _compile_value_adapter(arguments[1], type_mapping, stack, explicit_payload_type)
+        dict_ydb_type: YdbType = explicit_type or types.DictType(key_adapter.ydb_type, payload_adapter.ydb_type)
+        return _ValueAdapter(annotation, dict_ydb_type, "dict", key=key_adapter, payload=payload_adapter)
 
     provider = _model_provider(annotation)
     if provider is not None:
         model_adapter = _compile_model_adapter(annotation, type_mapping, stack)
-        ydb_type = explicit_type or type_mapping.get(annotation) or model_adapter.struct_type
-        return _ValueAdapter(annotation, ydb_type, "model", model=model_adapter)
+        model_ydb_type: YdbType = explicit_type or type_mapping.get(annotation) or model_adapter.struct_type
+        return _ValueAdapter(annotation, model_ydb_type, "model", model=model_adapter)
 
     primitive_ydb_type = explicit_type or type_mapping.get(annotation) or _DEFAULT_TYPE_MAPPING.get(annotation)
     if primitive_ydb_type is None:
@@ -462,11 +506,52 @@ def _compile_value_adapter(
     return _ValueAdapter(annotation, primitive_ydb_type, "primitive")
 
 
-def _coerce_primitive(value: typing.Any, annotation: typing.Any, ydb_type: YdbType) -> typing.Any:
+def _type_proto(ydb_type: typing.Any) -> typing.Any:
+    if isinstance(ydb_type, (types.PrimitiveType, types.AbstractTypeBuilder)):
+        return ydb_type.proto
+    return ydb_type
+
+
+def _unwrap_optional_proto(ydb_type: typing.Any) -> typing.Any:
+    type_proto = _type_proto(ydb_type)
+    while type_proto is not None and type_proto.WhichOneof("type") == "optional_type":
+        type_proto = type_proto.optional_type.item
+    return type_proto
+
+
+def _nested_type_proto(ydb_type: typing.Any, container: str, member: str) -> typing.Any:
+    type_proto = _unwrap_optional_proto(ydb_type)
+    if type_proto is None or type_proto.WhichOneof("type") != container:
+        return None
+    return getattr(getattr(type_proto, container), member)
+
+
+def _struct_member_types(ydb_type: typing.Any) -> typing.Optional[typing.Mapping[str, typing.Any]]:
+    type_proto = _unwrap_optional_proto(ydb_type)
+    if type_proto is None or type_proto.WhichOneof("type") != "struct_type":
+        return None
+    return {member.name: member.type for member in type_proto.struct_type.members}
+
+
+def _primitive_type_id(ydb_type: typing.Any) -> typing.Optional[int]:
+    type_proto = _unwrap_optional_proto(ydb_type)
+    if type_proto is None or type_proto.WhichOneof("type") != "type_id":
+        return None
+    return type_proto.type_id
+
+
+def _coerce_primitive(value: typing.Any, annotation: typing.Any, ydb_type: typing.Any) -> typing.Any:
     if annotation is datetime.datetime and not isinstance(value, datetime.datetime):
-        if ydb_type in (types.PrimitiveType.Timestamp, types.PrimitiveType.Timestamp64):
+        type_id = _primitive_type_id(ydb_type)
+        if type_id in (
+            types.PrimitiveType.Timestamp.proto.type_id,
+            types.PrimitiveType.Timestamp64.proto.type_id,
+        ):
             return datetime.datetime(1970, 1, 1) + datetime.timedelta(microseconds=value)
-        if ydb_type in (types.PrimitiveType.Datetime, types.PrimitiveType.Datetime64):
+        if type_id in (
+            types.PrimitiveType.Datetime.proto.type_id,
+            types.PrimitiveType.Datetime64.proto.type_id,
+        ):
             return datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=value)
     if annotation is datetime.date and not isinstance(value, datetime.date):
         return datetime.date(1970, 1, 1) + datetime.timedelta(days=value)

@@ -3,6 +3,7 @@ import datetime
 import typing
 import uuid
 from dataclasses import dataclass, field
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Annotated
 
@@ -12,8 +13,8 @@ from unittest import mock
 from . import issues, convert, models, types, _apis, scheme, _session_impl, _utilities
 from .aio import _utilities as _aio_utilities
 from .aio.table import TableClient as AioTableClient
-from .driver import DriverConfig
-from .table import SystemViewSchemeEntry, TableClient, TableClientSettings
+from .driver import Driver, DriverConfig
+from .table import ScanQueryResult, SystemViewSchemeEntry, TableClient, TableClientSettings
 
 from .retries import (
     retry_operation_impl,
@@ -197,6 +198,24 @@ def test_result_set_rows_as_dataclass():
     ]
 
 
+def test_result_set_rows_as_uses_actual_datetime_column_type():
+    @dataclass
+    class Event:
+        created_at: datetime.datetime
+
+    message = _apis.ydb_value.ResultSet()
+    column = message.columns.add()
+    column.name = "created_at"
+    column.type.MergeFrom(types.PrimitiveType.Datetime.proto)
+    expected = datetime.datetime(2025, 6, 15, 1, 2, 3)
+    row = message.rows.add()
+    row.items.add().uint32_value = int((expected - datetime.datetime(1970, 1, 1)).total_seconds())
+
+    result_set = convert.ResultSet.from_message(message)
+
+    assert result_set.rows_as(Event) == [Event(expected)]
+
+
 def test_result_set_iter_rows_as_validates_strict_columns():
     result_set = convert.ResultSet.from_message(_build_model_result_set())
 
@@ -370,6 +389,27 @@ def test_model_definition_validation():
     assert models.try_get_model_adapter(int) is None
 
 
+def test_explicit_types_are_propagated_into_optional_and_container_adapters():
+    optional_adapter = models.get_value_adapter(
+        Annotated[typing.Optional[int], models.ModelField(ydb_type=types.PrimitiveType.Uint64)]
+    )
+    decimal_type = types.DecimalType(22, 2)
+    list_adapter = models.get_value_adapter(
+        Annotated[list[Decimal], models.ModelField(ydb_type=types.ListType(decimal_type))]
+    )
+    dict_adapter = models.get_value_adapter(
+        Annotated[
+            dict[str, Decimal],
+            models.ModelField(ydb_type=types.DictType(types.PrimitiveType.Utf8, decimal_type)),
+        ]
+    )
+
+    assert isinstance(optional_adapter.ydb_type, types.OptionalType)
+    assert optional_adapter.ydb_type.item == types.PrimitiveType.Uint64
+    assert list_adapter.item.ydb_type is decimal_type
+    assert dict_adapter.payload.ydb_type is decimal_type
+
+
 def test_dataclass_provider_skips_non_init_fields_and_falls_back_to_raw_hints():
     @dataclass
     class WithComputedField:
@@ -416,6 +456,7 @@ def test_pydantic_providers_without_optional_dependency():
         outer_type_ = int
         required = True
         alias = "identifier"
+        allow_none = False
 
     class V1Model:
         __annotations__ = {"value": int}
@@ -429,6 +470,35 @@ def test_pydantic_providers_without_optional_dependency():
     assert provider_v1.fields() == [models._ProviderField("value", int, True)]
     assert provider_v1.construct({"value": 5}) == {"identifier": 5}
     assert provider_v1.construct({}) == {}
+
+
+def test_pydantic_v1_provider_respects_allow_none(monkeypatch):
+    class V1Field:
+        outer_type_ = int
+        required = False
+        alias = "id"
+        allow_none = True
+
+    class V1Model:
+        __annotations__ = {"id": int}
+        __fields__ = {"id": V1Field()}
+
+        @classmethod
+        def parse_obj(cls, values):
+            return values
+
+    provider = models._PydanticV1Provider(V1Model)
+    original_model_provider = models._model_provider
+    monkeypatch.setattr(
+        models,
+        "_model_provider",
+        lambda model_type: provider if model_type is V1Model else original_model_provider(model_type),
+    )
+
+    adapter = models._compile_model_adapter(V1Model, {}, set())
+
+    assert adapter.fields[0].value_adapter.nullable
+    assert adapter.from_row({"id": None}, strict_columns=True) == {"id": None}
 
 
 def test_pydantic_provider_detection(monkeypatch):
@@ -527,6 +597,54 @@ def test_table_model_inference_uses_first_row_type():
     assert driver.request.rows.type.list_type.item.struct_type.members[0].name == "id"
 
 
+def test_explicit_struct_serialization_does_not_compile_unlisted_fields(monkeypatch):
+    @dataclass
+    class Row:
+        id: int
+        context: object
+
+    column_type = types.StructType().add_member("id", types.PrimitiveType.Int64)
+    typed_value = convert.to_typed_value_from_native(column_type.proto, Row(7, object()))
+
+    assert typed_value.value.items[0].int64_value == 7
+
+    class NamedRow(typing.NamedTuple):
+        id: int
+
+    monkeypatch.setattr(
+        models,
+        "_pydantic_provider",
+        lambda model_type: pytest.fail("Pydantic detection must not run for explicit structs"),
+    )
+    named_value = convert.to_typed_value_from_native(column_type.proto, NamedRow(8))
+
+    assert named_value.value.items[0].int64_value == 8
+
+
+def test_typed_value_keeps_inferred_type_when_reused():
+    value = types.TypedValue([1])
+
+    first = convert.query_parameters_to_pb({"$value": value})["$value"]
+    value.value.clear()
+    second = convert.query_parameters_to_pb({"$value": value})["$value"]
+
+    assert value.value_type.proto == types.ListType(types.PrimitiveType.Int64).proto
+    assert first.type == second.type
+    assert not second.value.items
+
+
+def test_dict_serialization_preserves_falsy_payloads_and_set_values():
+    optional_int = types.OptionalType(types.PrimitiveType.Int64)
+    dict_type = types.DictType(types.PrimitiveType.Utf8, optional_int)
+    dict_value = convert.to_typed_value_from_native(dict_type.proto, {"zero": 0, "none": None})
+    set_type = types.SetType(types.PrimitiveType.Utf8)
+    set_value = convert.to_typed_value_from_native(set_type.proto, {"item": None})
+
+    assert dict_value.value.pairs[0].payload.nested_value.int64_value == 0
+    assert dict_value.value.pairs[1].payload.null_flag_value == 0
+    assert not set_value.value.pairs[0].HasField("payload")
+
+
 def test_driver_config_validates_and_replaces_type_mapping():
     original_mapping = {datetime.datetime: types.PrimitiveType.Timestamp}
     config = DriverConfig(
@@ -542,6 +660,91 @@ def test_driver_config_validates_and_replaces_type_mapping():
     assert config.type_mapping[datetime.datetime] == types.PrimitiveType.Datetime64
     with pytest.raises(TypeError, match="must be a mapping"):
         config._update_attrs_by_kwargs(type_mapping=[])
+
+
+def test_type_mapping_is_deepcopy_safe():
+    config = DriverConfig(
+        endpoint="grpc://localhost:2136",
+        database="/local",
+        type_mapping={datetime.datetime: types.PrimitiveType.Datetime64},
+    )
+    copied_config = copy.deepcopy(config)
+    result_set = convert.ResultSet.from_message(
+        _build_model_result_set(),
+        type_mapping=config.type_mapping,
+    )
+
+    assert copied_config.type_mapping == config.type_mapping
+    assert copy.deepcopy(result_set).rows_as(_ResultOrder) == result_set.rows_as(_ResultOrder)
+
+
+def test_sync_driver_only_forwards_explicit_config_options(monkeypatch):
+    config = DriverConfig(endpoint="grpc://localhost:2136", database="/local")
+    get_config = mock.Mock(return_value=config)
+    monkeypatch.setattr("ydb.driver.get_config", get_config)
+    monkeypatch.setattr("ydb.pool.ConnectionPool.__init__", lambda self, driver_config: None)
+    monkeypatch.setattr("ydb.scheme.SchemeClient", mock.Mock())
+    monkeypatch.setattr("ydb.table.TableClient", mock.Mock())
+    monkeypatch.setattr("ydb.topic.TopicClient", mock.Mock())
+    monkeypatch.setattr("ydb.coordination.CoordinationClient", mock.Mock())
+    type_mapping = {datetime.datetime: types.PrimitiveType.Datetime64}
+
+    Driver(
+        endpoint="grpc://localhost:2136",
+        database="/local",
+        type_mapping=type_mapping,
+        disable_discovery=True,
+        unknown_option=True,
+    )
+
+    assert get_config.call_args.kwargs == {
+        "grpc_channel_shutdown_timeout": None,
+        "type_mapping": type_mapping,
+    }
+
+
+def test_scan_query_result_uses_driver_type_mapping():
+    @dataclass
+    class Amount:
+        value: Decimal
+
+    result = SimpleNamespace(
+        query_stats=None,
+        result_set=_apis.ydb_value.ResultSet(),
+    )
+    scan_result = ScanQueryResult(
+        result,
+        None,
+        {Decimal: types.DecimalType(22, 2)},
+    )
+
+    assert scan_result.result_set.rows_as(Amount) == []
+
+
+def test_read_table_keeps_regular_rows_raw_but_models_use_column_types(monkeypatch):
+    @dataclass
+    class Event:
+        created_at: datetime.datetime
+
+    message = _apis.ydb_value.ResultSet()
+    column = message.columns.add()
+    column.name = "created_at"
+    column.type.MergeFrom(types.PrimitiveType.Timestamp.proto)
+    row = message.rows.add()
+    row.items.add().uint64_value = 1_500_000
+    response = SimpleNamespace(
+        result=SimpleNamespace(result_set=message),
+        HasField=lambda name: False,
+    )
+    monkeypatch.setattr(issues, "_process_response", lambda value: None)
+
+    result_set = _session_impl.wrap_read_table_response(
+        response,
+        {datetime.datetime: types.PrimitiveType.Datetime64},
+    )
+
+    assert result_set.rows[0].created_at == 1_500_000
+    assert result_set.rows_as(Event) == [Event(datetime.datetime(1970, 1, 1, 0, 0, 1, 500000))]
 
 
 def test_arrow_result_set_cannot_be_converted_to_models():

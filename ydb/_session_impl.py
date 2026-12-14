@@ -416,12 +416,11 @@ def wrap_read_rows_response(rpc_state, response_pb, table_client_settings=None, 
     return convert.ResultSet.from_message(response_pb.result_set, table_client_settings, type_mapping=type_mapping)
 
 
-def wrap_read_table_response(response, table_client_settings=None, type_mapping=None):
+def wrap_read_table_response(response, type_mapping=None):
     issues._process_response(response)
     snapshot = response.snapshot if response.HasField("snapshot") else None
     return convert.ResultSet.from_message(
         response.result.result_set,
-        table_client_settings,
         snapshot=snapshot,
         type_mapping=type_mapping,
     )

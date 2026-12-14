@@ -960,10 +960,14 @@ class TableClientSettings(object):
 
 
 class ScanQueryResult(object):
-    def __init__(self, result, table_client_settings):
+    def __init__(self, result, table_client_settings, type_mapping=None):
         self._result = result
         self.query_stats = result.query_stats
-        self.result_set = convert.ResultSet.from_message(self._result.result_set, table_client_settings)
+        self.result_set = convert.ResultSet.from_message(
+            self._result.result_set,
+            table_client_settings,
+            type_mapping=type_mapping,
+        )
 
 
 @enum.unique
@@ -994,9 +998,9 @@ _SCAN_QUERY_DEPRECATION_MESSAGE = (
 )
 
 
-def _wrap_scan_query_response(response, table_client_settings):
+def _wrap_scan_query_response(response, table_client_settings, type_mapping=None):
     issues._process_response(response)
-    return ScanQueryResult(response.result, table_client_settings)
+    return ScanQueryResult(response.result, table_client_settings, type_mapping)
 
 
 def _scan_query_request_factory(query, parameters=None, settings=None):
@@ -1255,7 +1259,7 @@ class BaseTableClient(ITableClient, Generic[DriverT]):
         )
         return _utilities.SyncResponseIterator(
             stream_it,
-            lambda resp: _wrap_scan_query_response(resp, self._table_client_settings),
+            lambda resp: _wrap_scan_query_response(resp, self._table_client_settings, self._type_mapping),
         )
 
     def _prepare_model_type(self, values, explicit_types, model, model_argument):
@@ -1359,7 +1363,7 @@ class TableClient(BaseTableClient["SyncDriver"]):
         )
         return _utilities.AsyncResponseIterator(
             stream_it,
-            lambda resp: _wrap_scan_query_response(resp, self._table_client_settings),
+            lambda resp: _wrap_scan_query_response(resp, self._table_client_settings, self._type_mapping),
         )
 
     @_utilities.wrap_async_call_exceptions
@@ -1901,7 +1905,6 @@ class BaseSession(ISession):
             stream_it,
             lambda response: _session_impl.wrap_read_table_response(
                 response,
-                self._state.table_client_settings,
                 self._state.type_mapping,
             ),
         )
@@ -2172,7 +2175,6 @@ class Session(BaseSession):
             stream_it,
             lambda response: _session_impl.wrap_read_table_response(
                 response,
-                self._state.table_client_settings,
                 self._state.type_mapping,
             ),
         )

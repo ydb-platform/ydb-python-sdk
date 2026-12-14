@@ -210,25 +210,22 @@ def _tuple_to_pb(type_pb, value, type_mapping=None):
 
 def _dict_to_pb(type_pb, value, type_mapping=None):
     value_pb = _apis.ydb_value.Value()
+    has_payload = type_pb.dict_type.payload.WhichOneof("type") != "void_type"
     for key, payload in value.items():
         kv_pair = value_pb.pairs.add()
         kv_pair.key.MergeFrom(_from_native_value(type_pb.dict_type.key, key, type_mapping))
-        if type_pb.dict_type.payload.WhichOneof("type") != "void_type":
+        if has_payload:
             kv_pair.payload.MergeFrom(_from_native_value(type_pb.dict_type.payload, payload, type_mapping))
     return value_pb
 
 
 def _struct_to_pb(type_pb, value, type_mapping=None):
     value_pb = _apis.ydb_value.Value()
-    model_adapter = None
-    if not isinstance(value, dict):
-        model_adapter = models.try_get_model_adapter(type(value), type_mapping)
+    model_fields = models.get_model_field_names(type(value)) if not isinstance(value, dict) else {}
     for member in type_pb.struct_type.members:
         value_item_proto = value_pb.items.add()
-        if model_adapter is not None:
-            value_item = model_adapter.get_field_value(value, member.name)
-        else:
-            value_item = value[member.name] if isinstance(value, dict) else getattr(value, member.name)
+        attribute_name = model_fields.get(member.name, member.name)
+        value_item = value[member.name] if isinstance(value, dict) else getattr(value, attribute_name)
         value_item_proto.MergeFrom(_from_native_value(member.type, value_item, type_mapping))
     return value_pb
 
@@ -317,7 +314,7 @@ def query_parameters_to_pb(parameters, type_mapping=None):
             value = types.TypedValue(value.value, models.get_value_adapter(value.annotation, type_mapping).ydb_type)
         elif isinstance(value, types.TypedValue):
             if value.value_type is None:
-                value = types.TypedValue(value.value, _type_from_python_native(value.value, type_mapping))
+                value.value_type = _type_from_python_native(value.value, type_mapping)
         elif isinstance(value, tuple):
             value = types.TypedValue(*value)
         else:
@@ -445,8 +442,9 @@ class _ResultSet(object):
         if self.data is not None:
             raise models.ModelConversionError("Arrow result sets cannot be converted to Python models")
         adapter = models.get_model_adapter(model_type, self._model_type_mapping)
+        column_types = {column.name: column.type for column in self.columns}
         for row in self.rows:
-            yield adapter.from_row(row, strict_columns=strict_columns)
+            yield adapter.from_row(row, strict_columns=strict_columns, column_types=column_types)
 
     def rows_as(self, model_type: typing.Type[_ModelT], *, strict_columns: bool = False) -> typing.List[_ModelT]:
         """Return VALUE rows converted to dataclass or Pydantic instances."""
