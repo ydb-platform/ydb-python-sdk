@@ -1,5 +1,3 @@
-* Fix sync and async drivers failing to reconnect after a temporary outage with `disable_discovery=True`
-
 ## 3.39.0 ##
 
 ### Features
