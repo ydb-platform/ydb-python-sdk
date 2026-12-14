@@ -1,3 +1,9 @@
+## 3.39.1 ##
+
+### Bug fixes
+
+* Fix a bug that prevented sync and async drivers from reconnecting after a temporary outage with `disable_discovery=True`.
+
 ## 3.39.0 ##
 
 ### Features
