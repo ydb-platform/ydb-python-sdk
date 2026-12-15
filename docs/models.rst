@@ -2,8 +2,8 @@ Typed Python Models
 ===================
 
 The SDK can map dataclasses and Pydantic models to YDB structures. A model can be
-used as a Query service parameter, as a row for ``bulk_upsert``, or as a key for
-``read_rows``. Any value-format ``ResultSet`` can be converted back to model
+used as a Query service parameter or as a row for ``bulk_upsert``.
+Any value-format ``ResultSet`` can be converted back to model
 instances with ``rows_as`` or ``iter_rows_as``.
 
 Pydantic is optional. The SDK imports it only when a Pydantic model is used, and
@@ -75,6 +75,10 @@ The built-in mapping is:
 models are mapped recursively. Other annotations, such as ``Decimal``, need an
 explicit ``ModelField(ydb_type=...)`` or a driver-level mapping.
 
+For nullable fields, both ``Annotated[Optional[T], metadata]`` and
+``Optional[Annotated[T, metadata]]`` use the column name and type from
+``ModelField`` when reading and writing.
+
 The mapping priority is:
 
 #. ``ModelField.ydb_type`` on the model field;
@@ -85,9 +89,11 @@ The mapping priority is:
 Driver-wide Type Mapping
 ------------------------
 
-Use ``DriverConfig.type_mapping`` when an application wants the same mapping for
-all of its models. For example, this makes every ``datetime.datetime`` field a
-YDB ``Datetime64`` unless a field has its own ``ModelField`` override:
+The driver uses ``type_mapping`` for model fields and ordinary Query parameters,
+including values inside lists and dictionaries. For example, the following
+configuration maps both a ``datetime.datetime`` field and a standalone
+``datetime.datetime`` parameter to YDB ``Datetime64``. An explicit YDB type
+in ``ModelField``, ``TypedValue``, or a ``(value, type)`` pair takes precedence.
 
 .. code-block:: python
 
@@ -145,10 +151,32 @@ An empty list has no runtime element from which to infer its item type. Wrap it 
         "$orders": ydb.ModelValue([], list[Order]),
     }
 
+When the SDK infers a schema from the first model in a list, all items must
+have the same YDB fields and types in the same order. An incompatible item
+raises ``ModelConversionError`` before the SDK sends the request. This check also
+applies to inferred ``bulk_upsert`` rows.
+
+The same schema check applies to models in nested lists and dictionaries,
+including dictionary keys and values. When you reuse a ``TypedValue`` with
+an inferred model or collection type, the SDK checks the new value against
+the original schema. An empty list reuses that schema. To select a subset
+of fields, pass an explicit ``StructType`` or ``ListType(StructType(...))``.
+
+If a model field cannot be serialized, the SDK raises ``ModelConversionError``
+with the parameter or batch path, the YDB type, and the original error.
+For example, a negative identifier in a list of orders can produce
+``Failed to serialize $orders[15].id as Uint64: Value out of range: -1``.
+Paths use YDB column names and zero-based indexes. For ``bulk_upsert`` the
+path starts with ``rows``. Dictionary entries use their position followed by
+``.key`` or ``.value``. The original exception is available as ``__cause__``.
+
 ``rows_as(Model)`` returns a list. ``iter_rows_as(Model)`` converts rows lazily.
-By default, result columns that are not present in the model are ignored. Pass
-``strict_columns=True`` to reject such columns. Missing required model fields and
-``NULL`` values for non-optional fields raise ``ModelConversionError``.
+By default, result columns that are not present in the model are ignored.
+Pass ``strict_columns=True`` to reject unexpected top-level columns with
+``ModelConversionError``. The SDK checks the result schema once per conversion,
+even for an empty result. It uses the column names from ``ModelField`` when
+provided. For each row, missing required fields and ``NULL`` values for
+non-optional fields raise ``ModelConversionError`` in either mode.
 
 Arrow result sets cannot be converted with these helpers; decode Arrow data first.
 
@@ -171,28 +199,20 @@ For an empty batch, pass the model explicitly:
 
 Do not pass ``column_types`` and ``model`` together.
 
-``read_rows`` supports the same pattern for primary-key models:
+Pass the primary keys and their YDB types to ``read_rows``, then call
+``rows_as`` on the returned result set:
 
 .. code-block:: python
 
-    @dataclass
-    class OrderKey:
-        order_id: Annotated[
-            int,
-            ydb.ModelField(
-                ydb_type=ydb.PrimitiveType.Uint64,
-                column_name="id",
-            ),
-        ]
-
+    key_types = ydb.StructType().add_member("id", ydb.PrimitiveType.Uint64)
     result = driver.table_client.read_rows(
         "/local/orders",
-        [OrderKey(1)],
+        [{"id": 1}],
+        key_types,
     )
     orders = result.rows_as(Order)
 
-Use ``key_model=OrderKey`` when the key list is empty. ``read_table`` keeps its
-existing signature; each returned ``ResultSet`` supports ``rows_as`` and
+Each ``ResultSet`` returned by ``read_table`` also supports ``rows_as`` and
 ``iter_rows_as``.
 
 All APIs have the same model behaviour in ``ydb.aio``. Query model parameters are

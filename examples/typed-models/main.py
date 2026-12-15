@@ -8,7 +8,7 @@ import ydb
 
 
 @dataclass
-class OrderKey:
+class Order:
     order_id: Annotated[
         int,
         ydb.ModelField(
@@ -16,10 +16,6 @@ class OrderKey:
             column_name="id",
         ),
     ]
-
-
-@dataclass
-class Order(OrderKey):
     customer: str
     amount: Annotated[
         Decimal,
@@ -92,7 +88,8 @@ def main() -> None:
         )
         print("Empty typed parameter count:", empty_result[0].rows[0].count)
 
-        selected = driver.table_client.read_rows(table_path, [OrderKey(2)])
+        key_types = ydb.StructType().add_member("id", ydb.PrimitiveType.Uint64)
+        selected = driver.table_client.read_rows(table_path, [{"id": 2}], key_types)
         print("read_rows:", selected.rows_as(Order))
 
         session = driver.table_client.session().create()

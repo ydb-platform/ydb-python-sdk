@@ -395,17 +395,21 @@ def read_table_request_factory(
     return session_state.attach_request(request)
 
 
-def bulk_upsert_request_factory(table, rows, column_types, type_mapping=None):
+def bulk_upsert_request_factory(table, rows, column_types, *, model_context=None):
     request = _apis.ydb_table.BulkUpsertRequest()
     request.table = table
-    request.rows.MergeFrom(convert.to_typed_value_from_native(types.ListType(column_types).proto, rows, type_mapping))
+    request.rows.MergeFrom(
+        convert.to_typed_value_from_native(
+            types.ListType(column_types).proto, rows, name="rows", model_context=model_context
+        )
+    )
     return request
 
 
-def read_rows_request_factory(table_path, keys, key_types, columns=None, type_mapping=None):
+def read_rows_request_factory(table_path, keys, key_types, columns=None):
     request = _apis.ydb_table.ReadRowsRequest()
     request.path = table_path
-    request.keys.MergeFrom(convert.to_typed_value_from_native(types.ListType(key_types).proto, keys, type_mapping))
+    request.keys.MergeFrom(convert.to_typed_value_from_native(types.ListType(key_types).proto, keys))
     if columns:
         request.columns.extend(list(columns))
     return request

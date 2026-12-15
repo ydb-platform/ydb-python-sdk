@@ -1,7 +1,7 @@
 # Typed models example
 
 This example uses dataclasses as Query service parameters, `bulk_upsert` rows,
-`read_rows` keys, and `ResultSet` output models. If Pydantic is installed, it also
+and `ResultSet` output models. If Pydantic is installed, it also
 converts the same query result to a Pydantic model.
 
 From the repository root, start the provided local single-node YDB instance:
@@ -13,6 +13,7 @@ docker compose up -d --wait
 Then run the example:
 
 ```bash
+cd examples/typed-models
 export YDB_ANONYMOUS_CREDENTIALS=1
 export YDB_ENDPOINT=grpc://localhost:2136
 export YDB_DATABASE=/local

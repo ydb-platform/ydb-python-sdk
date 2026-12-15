@@ -654,6 +654,9 @@ class TypedValue:
     value: typing.Any
     value_type: typing.Optional[typing.Union[PrimitiveType, AbstractTypeBuilder]] = None
 
+    # Explicit schemas may intentionally project a subset of a model's fields.
+    _inferred_model_type = None
+
 
 def convert_floats_to_embedding_bytes(values: typing.Sequence[typing.Union[int, float]]) -> bytes:
     """Encode numeric values as a YDB FloatVector for a Bytes query parameter."""

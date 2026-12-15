@@ -1,5 +1,3 @@
-* Add dataclass and Pydantic model support to Query and Table service APIs
-
 ## 3.39.1 ##
 
 ### Bug fixes

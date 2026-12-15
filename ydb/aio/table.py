@@ -184,10 +184,8 @@ class TableClient(BaseTableClient["AsyncDriver"]):
     ):  # pylint: disable=W0236
         return await super().bulk_upsert(table_path, rows, column_types, settings, model=model)
 
-    async def read_rows(
-        self, table_path, keys, key_types=None, columns=None, settings=None, *, key_model=None
-    ):  # pylint: disable=W0236
-        return await super().read_rows(table_path, keys, key_types, columns, settings, key_model=key_model)
+    async def read_rows(self, *args, **kwargs):  # pylint: disable=W0236
+        return await super().read_rows(*args, **kwargs)
 
     async def describe_system_view(self, path, settings=None):  # pylint: disable=W0236
         return await super().describe_system_view(path, settings)

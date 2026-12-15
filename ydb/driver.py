@@ -200,7 +200,7 @@ class DriverConfig(object):
         :param detect_local_dc: If True, detect nearest datacenter using TCP latency measurement instead of using\
         server-provided self_location. **Note**: This option only affects endpoint selection when use_all_nodes=False.\
         When use_all_nodes=True (default), all endpoints are used regardless of detected location.
-        :param type_mapping: Overrides the default mapping from Python annotations to YDB types for typed models.
+        :param type_mapping: Overrides inferred YDB types for model fields and ordinary Query parameters.
         :param _additional_sdk_headers: Reserved for SDK integrations (e.g. dbapi, sqlalchemy). Do not use in application code.
         :param prefer_primary_pile: Prefer PRIMARY/PROMOTED Bridge endpoints, with synchronized-pile fallback.\
         Disabled by default and has no effect without Bridge metadata. Overrides locality while in Bridge mode;\

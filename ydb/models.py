@@ -4,12 +4,14 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import importlib
+import inspect
 import threading
 import types as stdlib_types
 import typing
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import lru_cache
 
 from . import types
 
@@ -53,6 +55,7 @@ class _ProviderField:
     name: str
     annotation: typing.Any
     required: bool
+    allow_none: bool = False
 
 
 class _ModelProvider:
@@ -66,7 +69,7 @@ class _ModelProvider:
 def _type_hints(model_type: type) -> typing.Mapping[str, typing.Any]:
     try:
         return typing.get_type_hints(model_type, include_extras=True)
-    except (NameError, TypeError):
+    except (NameError, TypeError, AttributeError, SyntaxError):
         return getattr(model_type, "__annotations__", {})
 
 
@@ -92,6 +95,7 @@ class _DataclassProvider(_ModelProvider):
 class _PydanticV2Provider(_ModelProvider):
     def __init__(self, model_type: type) -> None:
         self._model_type: typing.Any = model_type
+        self._supports_by_name = "by_name" in inspect.signature(getattr(model_type, "model_validate")).parameters
 
     def fields(self) -> typing.Sequence[_ProviderField]:
         hints = _type_hints(self._model_type)
@@ -102,10 +106,14 @@ class _PydanticV2Provider(_ModelProvider):
         return result
 
     def construct(self, values: typing.Mapping[str, typing.Any]) -> typing.Any:
-        try:
-            return self._model_type.model_validate(values, by_name=True)
-        except TypeError:
-            return self._model_type.model_validate(values)
+        if self._supports_by_name:
+            return self._model_type.model_validate(values, by_name=True, by_alias=False)
+        # Older Pydantic v2 versions only accept aliases by default.
+        inputs = {}
+        for name, value in values.items():
+            alias = getattr(self._model_type.model_fields[name], "validation_alias", None)
+            inputs[alias if isinstance(alias, str) else name] = value
+        return self._model_type.model_validate(inputs)
 
 
 class _PydanticV1Provider(_ModelProvider):
@@ -117,9 +125,7 @@ class _PydanticV1Provider(_ModelProvider):
         result = []
         for name, field in self._model_type.__fields__.items():
             annotation = hints.get(name, field.outer_type_)
-            if getattr(field, "allow_none", False) and _optional_item(annotation) is None:
-                annotation = typing.Optional[annotation]
-            result.append(_ProviderField(name, annotation, field.required))
+            result.append(_ProviderField(name, annotation, field.required, field.allow_none))
         return result
 
     def construct(self, values: typing.Mapping[str, typing.Any]) -> typing.Any:
@@ -157,6 +163,8 @@ def _model_provider(model_type: typing.Any) -> typing.Optional[_ModelProvider]:
         return None
     if dataclasses.is_dataclass(model_type):
         return _DataclassProvider(model_type)
+    if not hasattr(model_type, "model_validate") and not hasattr(model_type, "parse_obj"):
+        return None
     return _pydantic_provider(model_type)
 
 
@@ -208,6 +216,19 @@ def _optional_item(annotation: typing.Any) -> typing.Optional[typing.Any]:
     if len(arguments) == 2 and len(non_none) == 1:
         return non_none[0]
     return None
+
+
+def _field_annotation(annotation: typing.Any) -> typing.Tuple[typing.Any, typing.Optional[ModelField]]:
+    annotation, metadata = _unwrap_annotated(annotation)
+    item = _optional_item(annotation)
+    if item is not None:
+        _, inner = _unwrap_annotated(item)
+        if inner is not None and inner.column_name and (metadata is None or not metadata.column_name):
+            metadata = ModelField(
+                ydb_type=metadata.ydb_type if metadata is not None else None,
+                column_name=inner.column_name,
+            )
+    return annotation, metadata
 
 
 class _ValueAdapter:
@@ -309,6 +330,11 @@ class _ModelAdapter:
             raise ModelConversionError(f"Column {column_name!r} is not defined by {self.model_type.__name__}")
         return getattr(value, field.attribute_name)
 
+    def validate_columns(self, columns: typing.Mapping[str, typing.Any]) -> None:
+        extra = columns.keys() - self._fields_by_column.keys()
+        if extra:
+            raise ModelConversionError(f"Unexpected columns for {self.model_type.__name__}: {', '.join(sorted(extra))}")
+
     def from_row(
         self,
         row: typing.Mapping[str, typing.Any],
@@ -319,14 +345,8 @@ class _ModelAdapter:
     ) -> typing.Any:
         if not isinstance(row, typing.Mapping):
             raise ModelConversionError(f"Expected a mapping for {self.model_type.__name__}, got {type(row).__name__}")
-        row_columns = set(row)
-        model_columns = set(self._fields_by_column)
         if strict_columns:
-            extra = row_columns - model_columns
-            if extra:
-                raise ModelConversionError(
-                    f"Unexpected columns for {self.model_type.__name__}: {', '.join(sorted(extra))}"
-                )
+            self.validate_columns(row)
 
         values = {}
         for field in self.fields:
@@ -388,7 +408,13 @@ def try_get_model_adapter(
     return get_model_adapter(model_type, type_mapping)
 
 
-def get_model_field_names(model_type: type) -> typing.Mapping[str, str]:
+def get_model_field_names(model_type: type) -> typing.Optional[typing.Mapping[str, str]]:
+    if type(model_type).__hash__ is None:
+        return _model_field_names(model_type)
+    return _cached_model_field_names(model_type)
+
+
+def _model_field_names(model_type: type) -> typing.Optional[typing.Mapping[str, str]]:
     provider: _ModelProvider
     if dataclasses.is_dataclass(model_type):
         provider = _DataclassProvider(model_type)
@@ -397,14 +423,44 @@ def get_model_field_names(model_type: type) -> typing.Mapping[str, str]:
     elif hasattr(model_type, "__fields__") and hasattr(model_type, "parse_obj"):
         provider = _PydanticV1Provider(model_type)
     else:
-        return {}
+        return None
 
     result = {}
     for field in provider.fields():
-        _, metadata = _unwrap_annotated(field.annotation)
-        column_name = metadata.column_name if metadata is not None and metadata.column_name else field.name
-        result[column_name] = field.name
+        _, metadata = _field_annotation(field.annotation)
+        if metadata is not None and metadata.column_name:
+            result[metadata.column_name] = field.name
     return result
+
+
+_cached_model_field_names = lru_cache(maxsize=_ADAPTER_CACHE_SIZE)(_model_field_names)
+
+
+def contains_model_type(value_type: YdbType) -> bool:
+    if isinstance(value_type, types.ListType):
+        return contains_model_type(value_type.item)
+    if isinstance(value_type, types.DictType):
+        return contains_model_type(value_type.key) or contains_model_type(value_type.payload)
+    return isinstance(value_type, types.StructType)
+
+
+class InferredModelSchema:
+    """Check each runtime model against the wire schema during serialization."""
+
+    def __init__(self, type_mapping: typing.Optional[typing.Mapping[type, YdbType]]) -> None:
+        self._type_mapping = type_mapping
+        self._checked: typing.Dict[type, typing.Any] = {}
+
+    def validate(self, value: typing.Any, schema: typing.Any) -> None:
+        model_type = type(value)
+        if self._checked.get(model_type) is schema:
+            return
+        adapter = try_get_model_adapter(model_type, self._type_mapping)
+        if adapter is None or adapter.struct_type.proto != schema:
+            previous = next((cls for cls, checked in self._checked.items() if checked is schema), None)
+            expected = f" of {previous.__name__}" if previous is not None else ""
+            raise ModelConversionError(f"{model_type.__name__} does not match the inferred model schema{expected}")
+        self._checked[model_type] = schema
 
 
 def get_value_adapter(
@@ -432,7 +488,9 @@ def _compile_model_adapter(
         result = []
         used_columns = set()
         for field in provider.fields():
-            annotation, metadata = _unwrap_annotated(field.annotation)
+            annotation, metadata = _field_annotation(field.annotation)
+            if field.allow_none and _optional_item(annotation) is None:
+                annotation = typing.Optional[annotation]
             column_name = metadata.column_name if metadata is not None and metadata.column_name else field.name
             if column_name in used_columns:
                 raise ModelDefinitionError(f"Duplicate YDB column {column_name!r} in model {model_type.__name__}")

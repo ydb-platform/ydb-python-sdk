@@ -72,6 +72,26 @@ jobs:
     - name: Run unit tests
       run: tox -e py -- ydb -o faulthandler_timeout=60
 
+    - name: Test Pydantic v1 and v2 compatibility
+      if: matrix.python-version == '3.12'
+      shell: bash
+      run: |
+        for major in 1 2; do
+          target="$RUNNER_TEMP/pydantic-$major"
+          .tox/py/bin/python -m pip install --target "$target" "pydantic==$major.*"
+
+          # Run the v1 test against both standalone v1 and the compatibility module in v2.
+          tests=(ydb/table_test.py::test_pydantic_v1_result_conversion)
+          if [[ "$major" == 2 ]]; then
+            tests+=(ydb/table_test.py::test_pydantic_v2_result_conversion)
+          fi
+          PYTHONPATH="$target" .tox/py/bin/python -m pytest -v -rs "${tests[@]}" --junitxml="$target/results.xml"
+          if grep -q '<skipped' "$target/results.xml"; then
+            echo "::error::Pydantic $major compatibility tests must not be skipped"
+            exit 1
+          fi
+        done
+
   coverage:
     runs-on: ubuntu-latest
 

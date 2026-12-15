@@ -7,14 +7,6 @@ import ydb
 
 
 @dataclass
-class _OrderKey:
-    order_id: Annotated[
-        int,
-        ydb.ModelField(column_name="id", ydb_type=ydb.PrimitiveType.Uint64),
-    ]
-
-
-@dataclass
 class _Order:
     order_id: Annotated[
         int,
@@ -297,6 +289,7 @@ class TestTableClient:
         ]
         client.bulk_upsert(table_name, expected)
 
-        result_set = client.read_rows(table_name, [_OrderKey(2)], key_model=_OrderKey)
+        key_types = ydb.StructType().add_member("id", ydb.PrimitiveType.Uint64)
+        result_set = client.read_rows(table_name, [{"id": 2}], key_types)
 
         assert result_set.rows_as(_Order) == [expected[1]]

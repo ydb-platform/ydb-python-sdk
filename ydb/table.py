@@ -1213,7 +1213,7 @@ class ITableClient(abc.ABC):
         pass
 
     @abstractmethod
-    def read_rows(self, table_path, keys, key_types=None, columns=None, settings=None, *, key_model=None):
+    def read_rows(self, table_path, keys, key_types, columns=None, settings=None):
         """
         Read specified keys non-transactionally from a single table.
 
@@ -1222,7 +1222,6 @@ class ITableClient(abc.ABC):
         :param key_types: Primary key column types.
         :param columns: Optional iterable of column names to return.
         :param settings: Request settings.
-        :param key_model: Dataclass or Pydantic model used to infer key types, including for an empty keys list.
 
         """
         pass
@@ -1262,16 +1261,21 @@ class BaseTableClient(ITableClient, Generic[DriverT]):
             lambda resp: _wrap_scan_query_response(resp, self._table_client_settings, self._type_mapping),
         )
 
-    def _prepare_model_type(self, values, explicit_types, model, model_argument):
-        if explicit_types is not None and model is not None:
-            raise ValueError(f"{model_argument} cannot be used together with explicit YDB types")
-        if explicit_types is not None:
-            return explicit_types
-        if model is None:
-            if not values:
-                raise ValueError(f"Cannot infer model from an empty sequence; pass {model_argument}=YourModel")
-            model = type(values[0])
-        return ydb.models.get_model_adapter(model, self._type_mapping).struct_type
+    def _bulk_upsert_request(self, table_path, rows, column_types, model):
+        context = None
+        if column_types is not None:
+            if model is not None:
+                raise ValueError("model cannot be used together with explicit YDB types")
+        else:
+            if model is None:
+                if not rows:
+                    raise ValueError("Cannot infer model from an empty sequence; pass model=YourModel")
+                model = type(rows[0])
+                context = ydb.models.InferredModelSchema(self._type_mapping)
+            else:
+                context = convert._EXPLICIT_MODEL
+            column_types = ydb.models.get_model_adapter(model, self._type_mapping).struct_type
+        return _session_impl.bulk_upsert_request_factory(table_path, rows, column_types, model_context=context)
 
     def bulk_upsert(self, table_path, rows, column_types=None, settings=None, *, model=None):
         """
@@ -1283,9 +1287,8 @@ class BaseTableClient(ITableClient, Generic[DriverT]):
         :param model: Dataclass or Pydantic model used to infer column types, including for an empty rows list.
 
         """
-        column_types = self._prepare_model_type(rows, column_types, model, "model")
         return self._driver(
-            _session_impl.bulk_upsert_request_factory(table_path, rows, column_types, self._type_mapping),
+            self._bulk_upsert_request(table_path, rows, column_types, model),
             _apis.TableService.Stub,
             _apis.TableService.BulkUpsert,
             _session_impl.wrap_operation_bulk_upsert,
@@ -1293,7 +1296,8 @@ class BaseTableClient(ITableClient, Generic[DriverT]):
             (),
         )
 
-    def read_rows(self, table_path, keys, key_types=None, columns=None, settings=None, *, key_model=None):
+    def read_rows(self, table_path, keys, key_types, columns=None, settings=None):
+        # type: (str, list, ydb.AbstractTypeBuilder, typing.Optional[list], Optional[ydb.BaseRequestSettings]) -> Any
         """
         Read specified keys non-transactionally from a single table.
 
@@ -1302,13 +1306,11 @@ class BaseTableClient(ITableClient, Generic[DriverT]):
         :param key_types: Primary key column types.
         :param columns: Optional iterable of column names to return. Empty or omitted returns all columns.
         :param settings: Request settings.
-        :param key_model: Dataclass or Pydantic model used to infer key types, including for an empty keys list.
 
         :return: ResultSet with matching rows.
         """
-        key_types = self._prepare_model_type(keys, key_types, key_model, "key_model")
         return self._driver(
-            _session_impl.read_rows_request_factory(table_path, keys, key_types, columns, self._type_mapping),
+            _session_impl.read_rows_request_factory(table_path, keys, key_types, columns),
             _apis.TableService.Stub,
             _apis.TableService.ReadRows,
             _session_impl.wrap_read_rows_response,
@@ -1368,9 +1370,8 @@ class TableClient(BaseTableClient["SyncDriver"]):
 
     @_utilities.wrap_async_call_exceptions
     def async_bulk_upsert(self, table_path, rows, column_types=None, settings=None, *, model=None):
-        column_types = self._prepare_model_type(rows, column_types, model, "model")
         return self._driver.future(
-            _session_impl.bulk_upsert_request_factory(table_path, rows, column_types, self._type_mapping),
+            self._bulk_upsert_request(table_path, rows, column_types, model),
             _apis.TableService.Stub,
             _apis.TableService.BulkUpsert,
             _session_impl.wrap_operation_bulk_upsert,
@@ -1379,10 +1380,10 @@ class TableClient(BaseTableClient["SyncDriver"]):
         )
 
     @_utilities.wrap_async_call_exceptions
-    def async_read_rows(self, table_path, keys, key_types=None, columns=None, settings=None, *, key_model=None):
-        key_types = self._prepare_model_type(keys, key_types, key_model, "key_model")
+    def async_read_rows(self, table_path, keys, key_types, columns=None, settings=None):
+        # type: (str, list, ydb.AbstractTypeBuilder, typing.Optional[list], Optional[ydb.BaseRequestSettings]) -> Any
         return self._driver.future(
-            _session_impl.read_rows_request_factory(table_path, keys, key_types, columns, self._type_mapping),
+            _session_impl.read_rows_request_factory(table_path, keys, key_types, columns),
             _apis.TableService.Stub,
             _apis.TableService.ReadRows,
             _session_impl.wrap_read_rows_response,
