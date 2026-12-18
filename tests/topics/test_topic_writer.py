@@ -303,6 +303,22 @@ class TestTopicWriterSync:
             init_info = writer2.wait_init()
             assert init_info.last_seqno == 5
 
+    def test_retry_explicit_seqnos(self, driver_sync: ydb.Driver, topic_path):
+        with driver_sync.topic_client.writer(topic_path, producer_id="test", auto_seqno=False) as writer:
+            writer.write_with_ack(ydb.TopicWriterMessage(data="first", seqno=5))
+
+        with driver_sync.topic_client.writer(topic_path, producer_id="test", auto_seqno=False) as writer:
+            results = writer.write_with_ack(
+                [ydb.TopicWriterMessage(data=str(n), seqno=n) for n in (4, 5, 6)], timeout=10
+            )
+            assert [type(result) for result in results] == [
+                ydb.TopicWriteResult.Skipped,
+                ydb.TopicWriteResult.Skipped,
+                ydb.TopicWriteResult.Written,
+            ]
+            retry = writer.write_with_ack(ydb.TopicWriterMessage(data="6", seqno=6), timeout=10)
+            assert isinstance(retry, ydb.TopicWriteResult.Skipped)
+
     def test_auto_flush_on_close(self, driver_sync: ydb.Driver, topic_path):
         with driver_sync.topic_client.writer(
             topic_path,
