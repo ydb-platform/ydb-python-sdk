@@ -122,6 +122,7 @@ def wrap_describe_table_response(rpc_state, response_pb, sesssion_state, scheme_
         message.key_bloom_filter,
         message.read_replicas_settings if message.HasField("read_replicas_settings") else None,
         message.storage_settings if message.HasField("storage_settings") else None,
+        store_type=message.store_type,
     )
 
 

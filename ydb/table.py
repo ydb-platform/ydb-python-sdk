@@ -1648,12 +1648,14 @@ class TableSchemeEntry(scheme.SchemeEntry):
         read_replicas_settings,
         storage_settings,
         *args,
+        store_type=_apis.ydb_table.STORE_TYPE_UNSPECIFIED,
         **kwargs,
     ):
 
         super(TableSchemeEntry, self).__init__(
             name, owner, type, effective_permissions, permissions, size_bytes, *args, **kwargs
         )
+        self.store_type = store_type
         self.primary_key = [pk for pk in primary_key]
         self.columns = [Column(column.name, convert.type_to_native(column.type), column.family) for column in columns]
         self.indexes = [_make_index_description(index) for index in indexes]
