@@ -81,10 +81,6 @@ TTL settings, and partition information:
     for index in entry.indexes:
         print(index.name, index.index_columns)
 
-``entry.store_type`` reports the storage type returned by the server.
-The value is ``1`` for row storage, ``2`` for column storage, or ``0`` if the server
-leaves the storage type unspecified.
-
 Pass :class:`~ydb.DescribeTableSettings` to request additional detail:
 
 .. code-block:: python
