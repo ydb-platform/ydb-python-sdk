@@ -3,7 +3,7 @@ import datetime
 import typing
 import uuid
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, Inexact, Rounded, localcontext
 from types import SimpleNamespace
 from typing import Annotated
 
@@ -955,6 +955,43 @@ def test_plain_parameters_and_dataclasses_do_not_import_pydantic(monkeypatch):
     assert convert.to_native_value(values["$counts"]) == {"a": 2}
     assert convert.to_native_value(values["$orders"]) == [{"id": 1, "customer": "alice"}]
     assert convert.ResultSet([], [{"id": 1, "customer": "alice"}], False).rows_as(Order) == [order]
+
+
+def test_decimal_read_preserves_one_cent_difference():
+    decimal_type = types.DecimalType(29, 2)
+    amounts = [Decimal("100000000000000000000000000.00"), Decimal("100000000000000000000000000.01")]
+    values = [convert.to_typed_value_from_native(decimal_type.proto, amount) for amount in amounts]
+
+    with localcontext() as ctx:
+        ctx.prec = 28
+        decoded = [convert.to_native_value(value) for value in values]
+
+    assert decoded == amounts
+    assert decoded[0] != decoded[1]
+
+
+@pytest.mark.parametrize("scale", [0, 2, 35])
+@pytest.mark.parametrize("sign", ["", "-"])
+def test_decimal_read_ignores_context_precision_and_traps(scale, sign):
+    amount = Decimal(f"{sign}{'9' * 35}e-{scale}")
+    value = convert.to_typed_value_from_native(types.DecimalType(35, scale).proto, amount)
+
+    with localcontext() as ctx:
+        ctx.prec = 3
+        ctx.traps[Inexact] = ctx.traps[Rounded] = True
+        ctx.clear_flags()
+        assert convert.to_native_value(value) == amount
+        assert ctx.prec == 3
+        assert not any(ctx.flags.values())
+
+
+@pytest.mark.parametrize(
+    "amount, expected",
+    [("10.50", "10.5"), ("100.00", "100"), ("0.00", "0"), ("NaN", "NaN"), ("Inf", "Infinity"), ("-Inf", "-Infinity")],
+)
+def test_decimal_read_representation(amount, expected):
+    value = convert.to_typed_value_from_native(types.DecimalType(22, 2).proto, Decimal(amount))
+    assert str(convert.to_native_value(value)) == expected
 
 
 def test_dict_serialization_preserves_falsy_payloads_and_set_values():

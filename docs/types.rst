@@ -381,6 +381,11 @@ Fixed-precision decimal number:
     # Custom precision
     ydb.DecimalType(precision=10, scale=2)
 
+The SDK reads YDB decimals as Python ``decimal.Decimal`` values with up to 35
+digits of precision, even if the active decimal context has a lower precision.
+Trailing fractional zeros are omitted, so ``10.50`` reads as ``Decimal("10.5")``.
+Subsequent arithmetic uses the active decimal context.
+
 
 Reading Values from Result Sets
 --------------------------------
