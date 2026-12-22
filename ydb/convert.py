@@ -64,7 +64,16 @@ def _pb_to_decimal(type_pb, value_pb, table_client_settings):
         return decimal.Decimal("Inf")
     elif int128_value == _DecimalSignedInfRepr:
         return decimal.Decimal("-Inf")
-    return decimal.Decimal(int128_value) / decimal.Decimal(10**type_pb.decimal_type.scale)
+
+    scale = type_pb.decimal_type.scale
+    if not scale or not int128_value:
+        return decimal.Decimal(int128_value)
+
+    # Trim only fractional zeros and construct the value without context-dependent division.
+    while scale and int128_value % 10 == 0:
+        int128_value //= 10
+        scale -= 1
+    return decimal.Decimal(f"{int128_value}e-{scale}")
 
 
 def _pb_to_primitive(type_pb, value_pb, table_client_settings):
