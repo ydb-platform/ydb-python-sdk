@@ -194,10 +194,19 @@ Writer Parameters
   not change Writer behavior, but disables its metrics. A non-empty name must be unique
   among active Writers in the process and can be reused after the original Writer closes.
 
-A synchronous ``close(flush=True, timeout=...)`` can time out while the writer continues
-waiting for acknowledgements. Call ``close()`` again to wait, or ``close(flush=False)``
-to abandon outstanding messages and release the writer. An interrupted flushing close
-raises ``TopicWriterStopped`` if any messages remain unacknowledged.
+When reconnecting, both synchronous and asynchronous writers retry if they time out
+waiting for the server's initialization response. They keep unacknowledged messages
+in memory and resend them after reconnecting. This retry does not apply to the
+initial connection or to transactional writes.
+
+If these timeouts persist, ``close(flush=True)`` can wait indefinitely for acknowledgements,
+including when you exit a ``with`` or ``async with`` block. In both clients, ``close(flush=False)``
+stops retries and abandons outstanding messages. An interrupted flushing close raises
+``TopicWriterStopped`` if any messages remain unacknowledged.
+
+The synchronous ``close(flush=True, timeout=...)`` limits how long the caller waits.
+If the call times out, the writer continues waiting for acknowledgements. Call
+``close()`` again to wait or ``close(flush=False)`` to stop the writer.
 
 
 Sending Messages
