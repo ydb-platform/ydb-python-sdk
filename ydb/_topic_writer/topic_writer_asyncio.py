@@ -34,7 +34,7 @@ from .. import (
     issues,
 )
 from .._utilities import AtomicCounter
-from .._errors import check_retriable_error
+from .._errors import ErrorRetryInfo, check_retriable_error
 from ..retries import RetrySettings
 from ..observability.metrics import TopicWriterMetrics, create_topic_writer_metrics
 from .._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
@@ -70,6 +70,10 @@ _WRITER_CODEC_NAMES = {
 
 
 class _TopicWriterStreamClosedError(RuntimeError):
+    pass
+
+
+class _TopicWriterInitTimeout(TopicWriterError):
     pass
 
 
@@ -739,7 +743,10 @@ class WriterAsyncIOReconnector:
                     self._stop(TopicWriterPartitionSplitError())
                     return
 
-                err_info = check_retriable_error(err, retry_settings, attempt)
+                if isinstance(err, _TopicWriterInitTimeout) and self._init_info is not None:
+                    err_info = ErrorRetryInfo(True, retry_settings.slow_backoff.calc_timeout(attempt))
+                else:
+                    err_info = check_retriable_error(err, retry_settings, attempt)
                 should_retry = err_info.is_retriable and self._tx is None
                 if self._metrics.is_instrumented:
                     self._metrics.record_session_error(err, should_retry)
@@ -1184,7 +1191,7 @@ class WriterAsyncIOStream:
         try:
             resp = await stream.receive(timeout=DEFAULT_INITIAL_RESPONSE_TIMEOUT)
         except asyncio.TimeoutError:
-            raise TopicWriterError("Timeout waiting for init response")
+            raise _TopicWriterInitTimeout("Timeout waiting for init response")
 
         self._ensure_ok(resp)
         if not isinstance(resp, StreamWriteMessage.InitResponse):

@@ -512,6 +512,64 @@ class TestWriterAsyncIOReconnector:
         second_writer.from_server.put_nowait(self.make_default_ack_message(seq_no=2))
         await reconnector.close(flush=True)
 
+    @pytest.fixture
+    async def init_timeout(self, default_settings):
+        stream = StreamMock()
+        stream.from_server.put_nowait(asyncio.TimeoutError())
+        writer = WriterAsyncIOStream()
+        with pytest.raises(TopicWriterError, match="Timeout waiting for init response") as error:
+            await writer._start(stream, default_settings.create_init_request())
+        await writer.close()
+        return error.value
+
+    async def test_first_init_timeout_stops_writer(self, default_driver, default_settings, init_timeout, monkeypatch):
+        create = mock.AsyncMock(side_effect=[init_timeout])
+        monkeypatch.setattr(WriterAsyncIOStream, "create", create)
+        writer = WriterAsyncIOReconnector(default_driver, default_settings)
+        with pytest.raises(TopicWriterError, match="Timeout waiting for init response"):
+            await asyncio.wait_for(writer.wait_init(), timeout=2)
+        with pytest.raises(TopicWriterError):
+            await writer.close(flush=False)
+        create.assert_awaited_once()
+
+    @pytest.mark.parametrize("flush", [True, False])
+    async def test_init_timeout_during_reconnect(
+        self, default_driver, default_settings, init_timeout, monkeypatch, flush
+    ):
+        first, third = self.StreamWriterMock(), self.StreamWriterMock()
+        third.last_seqno = 1
+        create = mock.AsyncMock(side_effect=[first, init_timeout, third])
+        monkeypatch.setattr(WriterAsyncIOStream, "create", create)
+        writer = WriterAsyncIOReconnector(default_driver, default_settings)
+        try:
+            ack1, ack2 = await writer.write_with_ack_future(
+                [PublicMessage(b"a", seqno=1), PublicMessage(b"b", seqno=2)]
+            )
+            sent = await asyncio.wait_for(first.from_client.get(), timeout=1)
+            assert [m.seq_no for m in sent] == [1, 2]
+            first.from_server.put_nowait(self.make_default_ack_message(seq_no=1))
+            first.from_server.put_nowait(issues.Unavailable("disconnected"))
+            assert isinstance(await asyncio.wait_for(ack1, timeout=1), PublicWriteResult.Written)
+
+            if not flush:
+                await wait_condition(lambda: create.await_count >= 2)
+                assert not ack2.done()
+                await asyncio.wait_for(writer.close(flush=False), timeout=1)
+                with pytest.raises(TopicWriterStopped):
+                    ack2.result()
+                assert all(task.done() for task in writer._background_tasks)
+                return
+
+            resent = await asyncio.wait_for(third.from_client.get(), timeout=2)
+            assert [call.args[1].producer_id for call in create.await_args_list] == ["test-producer"] * 3
+            assert [(m.seq_no, m.data) for m in resent] == [(2, b"b")]
+            assert not ack2.done()
+            third.from_server.put_nowait(self.make_default_ack_message(seq_no=2))
+            await asyncio.wait_for(writer.close(flush=True), timeout=1)
+            assert isinstance(ack2.result(), PublicWriteResult.Written)
+        finally:
+            await writer.close(flush=False)
+
     async def test_reconnect_on_cancelled_error_from_receive(self, default_driver, default_settings, monkeypatch):
         stream_creates = 0
         stream_2_created = asyncio.Event()
