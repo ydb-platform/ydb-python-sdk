@@ -15,7 +15,7 @@ import pytest
 
 async def _empty_async_iter():
     return
-    yield  # noqa: makes this an async generator
+    yield  # Makes this an async generator.
 
 
 def _get_spans(exporter, name=None):

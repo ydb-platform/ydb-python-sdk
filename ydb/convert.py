@@ -422,7 +422,7 @@ def _type_from_python_native(value, type_mapping=None, *, copy_shared_types=Fals
     if t in _from_python_type_map:
         return _from_python_type_map[t]
 
-    if t == list:
+    if t == list:  # noqa: E721 - Preserve equality for types with custom metaclasses.
         if len(value) == 0:
             raise ValueError(
                 "Could not map empty list to any type, please specify "
