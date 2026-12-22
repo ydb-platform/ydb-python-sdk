@@ -680,9 +680,9 @@ class WriterAsyncIOReconnector:
 
     async def _connection_loop(self):
         retry_settings = RetrySettings(retry_cancelled=True)  # todo
+        attempt = 0
 
         while True:
-            attempt = 0  # todo calc and reset
             tasks = []
 
             # noinspection PyBroadException
@@ -696,6 +696,7 @@ class WriterAsyncIOReconnector:
                     self._settings.update_token_interval,
                     tx_identity=tx_identity,
                 )
+                attempt = 0
                 if self._stop_reason.done():
                     return
                 logger.debug(
@@ -761,6 +762,7 @@ class WriterAsyncIOReconnector:
                     err_info.sleep_timeout_seconds,
                 )
                 await asyncio.sleep(err_info.sleep_timeout_seconds)
+                attempt += 1
 
             except Exception as err:
                 if self._metrics.is_instrumented:
