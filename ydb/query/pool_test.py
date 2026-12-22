@@ -95,9 +95,11 @@ class TestSessionAttachInterrupted(unittest.TestCase):
         session = self._make_session()
         stream = MagicMock()
 
-        with patch.object(type(session), "_attach_call", return_value=stream), patch.object(
-            _utilities, "SyncResponseIterator", MagicMock()
-        ), patch.object(_utilities, "get_first_message_with_timeout", side_effect=KeyboardInterrupt):
+        with (
+            patch.object(type(session), "_attach_call", return_value=stream),
+            patch.object(_utilities, "SyncResponseIterator", MagicMock()),
+            patch.object(_utilities, "get_first_message_with_timeout", side_effect=KeyboardInterrupt),
+        ):
             with self.assertRaises(KeyboardInterrupt):
                 session._attach()
 
@@ -142,8 +144,9 @@ class TestSessionAttachInterrupted(unittest.TestCase):
         stream.__next__.side_effect = blocking_next
 
         unhandled = []
-        with patch.object(type(session), "_attach_call", return_value=stream), patch.object(
-            threading, "excepthook", lambda args: unhandled.append(args.exc_value)
+        with (
+            patch.object(type(session), "_attach_call", return_value=stream),
+            patch.object(threading, "excepthook", lambda args: unhandled.append(args.exc_value)),
         ):
             with self.assertRaises(concurrent.futures.TimeoutError):
                 session._attach(first_resp_timeout=0.1)
@@ -837,9 +840,10 @@ def test_discovery_can_stop_after_recovering_from_a_failed_round():
             discovery.stop()
         return outcome != "empty"
 
-    with patch.object(discovery, "execute_discovery", side_effect=execute_round) as execute, patch.object(
-        cache, "complete_discovery", wraps=cache.complete_discovery
-    ) as complete:
+    with (
+        patch.object(discovery, "execute_discovery", side_effect=execute_round) as execute,
+        patch.object(cache, "complete_discovery", wraps=cache.complete_discovery) as complete,
+    ):
         discovery.run()
 
     assert execute.call_count == 4

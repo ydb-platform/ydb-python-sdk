@@ -2951,10 +2951,10 @@ class TestTopicWriterMultiAsyncIO:
         driver = _MultiFakeDescribeDriver([[_multi_partition(0), _multi_partition(1)]])
         chooser = _KeyMapChooser({"a": 0})
         settings = MultiWriterSettings(topic="/local/topic", producer_id_prefix="pfx", partition_chooser=chooser)
-        with mock.patch(
-            "ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _ControllableSubWriter
-        ), mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_DELAY", 0), mock.patch(
-            "ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_ATTEMPTS", 2
+        with (
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _ControllableSubWriter),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_DELAY", 0),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_ATTEMPTS", 2),
         ):
             writer = TopicWriterMultiAsyncIO(driver, settings)
             await writer.wait_init()
@@ -3035,12 +3035,11 @@ class TestTopicWriterMultiAsyncIO:
         driver = _MultiFakeDescribeDriver([before, partial])
         settings = MultiWriterSettings(topic="/local/topic", producer_id_prefix="pfx", partition_chooser=chooser)
 
-        with mock.patch(
-            "ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _HangingInitSubWriter
-        ), mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._WRITER_INIT_TIMEOUT", 0.1), mock.patch(
-            "ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_DELAY", 0
-        ), mock.patch(
-            "ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_ATTEMPTS", 2
+        with (
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _HangingInitSubWriter),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._WRITER_INIT_TIMEOUT", 0.1),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_DELAY", 0),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_ATTEMPTS", 2),
         ):
             writer = TopicWriterMultiAsyncIO(driver, settings)
             await writer.wait_init()
@@ -3322,9 +3321,11 @@ class TestTopicWriterMultiAsyncIO:
         settings = MultiWriterSettings(
             topic="/local/topic", producer_id_prefix="pfx", partition_chooser=chooser, auto_seqno=auto_seqno
         )
-        with mock.patch("ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _SeqnoGuardSubWriter), mock.patch(
-            "ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_DELAY", 0
-        ), mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_ATTEMPTS", 2):
+        with (
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _SeqnoGuardSubWriter),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_DELAY", 0),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_ATTEMPTS", 2),
+        ):
             writer = TopicWriterMultiAsyncIO(driver, settings)
             await writer.wait_init()
             futures = [
@@ -3376,9 +3377,10 @@ class TestTopicWriterMultiAsyncIO:
         driver = _MultiFakeDescribeDriver([before, after])
         settings = MultiWriterSettings(topic="/local/topic", producer_id_prefix="pfx", partition_chooser=chooser)
 
-        with mock.patch(
-            "ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _HangingInitSubWriter
-        ), mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._WRITER_INIT_TIMEOUT", 0.1):
+        with (
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _HangingInitSubWriter),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._WRITER_INIT_TIMEOUT", 0.1),
+        ):
             writer = TopicWriterMultiAsyncIO(driver, settings)
             await writer.wait_init()
             future = await writer.write_with_ack_future(PublicMessage(b"a", key="a"))
@@ -3420,8 +3422,9 @@ class TestTopicWriterMultiAsyncIO:
         driver = _MultiFakeDescribeDriver([before, partial, complete])
         settings = MultiWriterSettings(topic="/local/topic", producer_id_prefix="pfx")
 
-        with mock.patch("ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _FakeSubWriter), mock.patch(
-            "ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_DELAY", 0
+        with (
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _FakeSubWriter),
+            mock.patch("ydb._topic_writer.topic_writer_multi_asyncio._REPARTITION_DISCOVER_DELAY", 0),
         ):
             writer = TopicWriterMultiAsyncIO(driver, settings)
             await writer.wait_init()

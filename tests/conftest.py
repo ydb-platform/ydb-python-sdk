@@ -35,7 +35,7 @@ def _docker_client():
         )
     except (subprocess.CalledProcessError, FileNotFoundError) as exc:
         raise RuntimeError(
-            "Could not locate the Docker daemon socket. " "Set DOCKER_HOST or make sure `docker context` is configured."
+            "Could not locate the Docker daemon socket. Set DOCKER_HOST or make sure `docker context` is configured."
         ) from exc
     return docker.DockerClient(base_url=host)
 
@@ -309,13 +309,16 @@ def table_name(driver_sync, database):
             except ydb.SchemeError:
                 pass
 
-            s.execute_scheme("""
+            s.execute_scheme(
+                """
 CREATE TABLE %s (
 id Int64 NOT NULL,
 i64Val Int64,
 PRIMARY KEY(id)
 )
-""" % table_name)
+"""
+                % table_name
+            )
 
         pool.retry_operation_sync(create_table)
     return table_name
@@ -338,7 +341,8 @@ def column_table_name(driver_sync, database):
             except ydb.SchemeError:
                 pass
 
-            s.execute_scheme("""
+            s.execute_scheme(
+                """
 CREATE TABLE %s (
 id Int64 NOT NULL,
 i64Val Int64,
@@ -348,7 +352,9 @@ PARTITION BY HASH(id)
 WITH (
     STORE = COLUMN
 )
-""" % table_name)
+"""
+                % table_name
+            )
 
         pool.retry_operation_sync(create_table)
     return table_name
