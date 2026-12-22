@@ -59,7 +59,7 @@ def check_message(message):
 
 
 def initialize(topic_path, consumer_name):
-    # [BEGIN topic_init]
+    # [START topic_init]
     import os
     import ydb
 
@@ -89,7 +89,7 @@ def run():
     config = ydb.DriverConfig(endpoint=os.environ["YDB_ENDPOINT"], database=os.environ["YDB_DATABASE"])
     with ydb.Driver(config) as driver:
         driver.wait(timeout=30)
-        # [BEGIN topic_create]
+        # [START topic_create]
         driver.topic_client.create_topic(
             topic_path,
             supported_codecs=[ydb.TopicCodec.RAW, ydb.TopicCodec.GZIP],  # optional
@@ -104,14 +104,14 @@ def run():
                 initialize(initialization_topic, "init")
             finally:
                 driver.topic_client.drop_topic(initialization_topic)
-            # [BEGIN topic_alter]
+            # [START topic_alter]
             driver.topic_client.alter_topic(
                 topic_path,
                 set_supported_codecs=[ydb.TopicCodec.RAW, ydb.TopicCodec.GZIP],  # optional
                 set_min_active_partitions=3,  # optional
             )
             # [END topic_alter]
-            # [BEGIN topic_describe]
+            # [START topic_describe]
             info = driver.topic_client.describe_topic(topic_path)
             print(info)
             # [END topic_describe]
@@ -126,13 +126,13 @@ def run():
             transactions(driver, topic_path + "_tx")
             autoscaling(driver, topic_path + "_auto")
         finally:
-            # [BEGIN topic_drop]
+            # [START topic_drop]
             driver.topic_client.drop_topic(topic_path)
             # [END topic_drop]
 
 
 def start_writer(driver, topic_path):
-    # [BEGIN topic_start_writer]
+    # [START topic_start_writer]
     writer = driver.topic_client.writer(topic_path)
     # [END topic_start_writer]
     return writer
@@ -140,7 +140,7 @@ def start_writer(driver, topic_path):
 
 def seed(driver, topic_path):
     messages = ["buffer-one", "buffer-two"]
-    # [BEGIN topic_write]
+    # [START topic_write]
     # Simple message sending, without explicitly specifying metadata.
     # Convenient to start with, convenient to use while only the message content matters.
     writer = driver.topic_client.writer(topic_path)
@@ -153,7 +153,7 @@ def seed(driver, topic_path):
     # makes sense with a large message stream.
     # [END topic_write]
     try:
-        # [BEGIN topic_write_ack]
+        # [START topic_write_ack]
         # Put several messages into the internal buffer, then wait
         # until all of them are delivered to the server.
         for mess in messages:
@@ -170,19 +170,19 @@ def seed(driver, topic_path):
         # is really needed.
         writer.write_with_ack("message")
         # [END topic_write_ack]
-        # [BEGIN topic_write_metadata]
+        # [START topic_write_metadata]
         message = ydb.TopicWriterMessage(data="message-data", metadata_items={"meta-key": "meta-value"})
         writer.write(message)
         # [END topic_write_metadata]
     finally:
         writer.close()
 
-    # [BEGIN topic_multiwriter]
+    # [START topic_multiwriter]
     with driver.topic_client.multiwriter(topic_path) as writer:
         writer.write(ydb.TopicWriterMessage(data="order-created", key="user-42"))
     # [END topic_multiwriter]
 
-    # [BEGIN topic_write_manual]
+    # [START topic_write_manual]
     # Full form, used when, in addition to the message content, you need to manually set its properties.
     writer = driver.topic_client.writer(topic=topic_path, auto_seqno=False, auto_created_at=False)
 
@@ -200,7 +200,7 @@ def seed(driver, topic_path):
     )
     # [END topic_write_manual]
     writer.close()
-    # [BEGIN topic_codec]
+    # [START topic_codec]
     writer = driver.topic_client.writer(
         topic_path,
         codec=ydb.TopicCodec.GZIP,
@@ -211,7 +211,7 @@ def seed(driver, topic_path):
 
 
 def consume(driver, topic_path, consumer_name):
-    # [BEGIN topic_start_reader]
+    # [START topic_start_reader]
     reader = driver.topic_client.reader(topic=topic_path, consumer=consumer_name)
     # [END topic_start_reader]
     received = []
@@ -224,33 +224,33 @@ def consume(driver, topic_path, consumer_name):
         reader = FiniteReader(reader, received)
         try:
             if consumer_name == "one":
-                # [BEGIN topic_read_one]
+                # [START topic_read_one]
                 while True:
                     message = reader.receive_message()
                     process(message)
                 # [END topic_read_one]
             elif consumer_name == "batch":
-                # [BEGIN topic_read_batch]
+                # [START topic_read_batch]
                 while True:
                     batch = reader.receive_batch()
                     process(batch)
                 # [END topic_read_batch]
             elif consumer_name == "commit_one":
-                # [BEGIN topic_read_commit]
+                # [START topic_read_commit]
                 while True:
                     message = reader.receive_message()
                     process(message)
                     reader.commit(message)
                 # [END topic_read_commit]
             elif consumer_name == "commit_batch":
-                # [BEGIN topic_read_batch_commit]
+                # [START topic_read_batch_commit]
                 while True:
                     batch = reader.receive_batch()
                     process(batch)
                     reader.commit(batch)
                 # [END topic_read_batch_commit]
             elif consumer_name == "soft":
-                # [BEGIN topic_soft_stop]
+                # [START topic_soft_stop]
                 while True:
                     batch = reader.receive_batch()
                     process(batch)
@@ -267,7 +267,7 @@ def metadata(driver, topic_path):
         with start_writer(driver, topic_path) as writer:
             writer.write_with_ack(ydb.TopicWriterMessage("message-data", metadata_items={"meta-key": "meta-value"}))
         with driver.topic_client.reader(topic_path, "metadata") as reader:
-            # [BEGIN topic_read_metadata]
+            # [START topic_read_metadata]
             message = reader.receive_message()
             for meta_key, meta_value in message.metadata_items.items():
                 print(f"{meta_key}: {meta_value}")
@@ -277,7 +277,7 @@ def metadata(driver, topic_path):
         driver.topic_client.drop_topic(topic_path)
 
 
-# [BEGIN topic_no_consumer_handler]
+# [START topic_no_consumer_handler]
 class CustomEventHandler(ydb.TopicReaderEvents.EventHandler):
     def on_partition_get_start_offset(self, event: ydb.TopicReaderEvents.OnPartitionGetStartOffsetRequest):
         return ydb.TopicReaderEvents.OnPartitionGetStartOffsetResponse(
@@ -289,7 +289,7 @@ class CustomEventHandler(ydb.TopicReaderEvents.EventHandler):
 
 
 def without_consumer(driver, topic_path):
-    # [BEGIN topic_no_consumer]
+    # [START topic_no_consumer]
     reader = driver.topic_client.reader(
         topic=ydb.TopicReaderSelector(
             path=topic_path,
@@ -308,7 +308,7 @@ def expired_batch(driver, topic_path):
     reader = driver.topic_client.reader(topic_path, "hard")
     process = check_message
     try:
-        # [BEGIN topic_hard_stop]
+        # [START topic_hard_stop]
         def process_batch(batch):
             for message in batch.messages:
                 if not batch.alive:
@@ -332,7 +332,7 @@ def commit_outside(driver, topic_path):
         check_message(message)
         partition_id = message.partition_id
         offset = message.offset + 1
-        # [BEGIN topic_commit_outside]
+        # [START topic_commit_outside]
         driver.topic_client.commit_offset(
             topic_path,
             consumer_name,
@@ -348,7 +348,7 @@ def transactions(driver, topic):
     message_count = 3
     driver.topic_client.create_topic(topic, consumers=[consumer, "verify"])
     try:
-        # [BEGIN topic_write_tx]
+        # [START topic_write_tx]
         with ydb.QuerySessionPool(driver) as session_pool:
 
             def callee(tx: ydb.QueryTxContext):
@@ -369,7 +369,7 @@ def transactions(driver, topic):
                 batch = verifier.receive_batch(timeout=30)
                 payloads.extend(message.data for message in batch.messages)
             assert payloads == [b"0", b"1", b"2"]
-        # [BEGIN topic_read_tx]
+        # [START topic_read_tx]
         with driver.topic_client.reader(topic, consumer) as reader:
             with ydb.QuerySessionPool(driver) as session_pool:
                 for _ in range(message_count):
@@ -387,7 +387,7 @@ def transactions(driver, topic):
 def autoscaling(driver, topic):
     consumer = "auto"
     print("Creating autoscaling topic", flush=True)
-    # [BEGIN topic_autoscale_create]
+    # [START topic_autoscale_create]
     driver.topic_client.create_topic(
         topic,
         consumers=[consumer],
@@ -404,7 +404,7 @@ def autoscaling(driver, topic):
     print("Autoscaling topic created", flush=True)
     topic_path = topic
     try:
-        # [BEGIN topic_autoscale_alter]
+        # [START topic_autoscale_alter]
         driver.topic_client.alter_topic(
             topic_path,
             alter_auto_partitioning_settings=ydb.TopicAlterAutoPartitioningSettings(
@@ -417,7 +417,7 @@ def autoscaling(driver, topic):
         # [END topic_autoscale_alter]
         with driver.topic_client.writer(topic) as writer:
             writer.write_with_ack("auto")
-        # [BEGIN topic_autoscale_reader_full]
+        # [START topic_autoscale_reader_full]
         reader = driver.topic_client.reader(
             topic,
             consumer,
@@ -427,7 +427,7 @@ def autoscaling(driver, topic):
         with reader:
             message = reader.receive_message(timeout=30)
             assert message.data == b"auto"
-        # [BEGIN topic_autoscale_reader_compat]
+        # [START topic_autoscale_reader_compat]
         reader = driver.topic_client.reader(
             topic,
             consumer,

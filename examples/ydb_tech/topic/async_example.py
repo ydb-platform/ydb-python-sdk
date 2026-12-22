@@ -58,7 +58,7 @@ def check_message(message):
 
 
 async def initialize(topic_path, consumer_name):
-    # [BEGIN topic_init]
+    # [START topic_init]
     import os
     import ydb
 
@@ -87,7 +87,7 @@ async def run():
     config = ydb.DriverConfig(endpoint=os.environ["YDB_ENDPOINT"], database=os.environ["YDB_DATABASE"])
     async with ydb.aio.Driver(config) as driver:
         await driver.wait(timeout=30)
-        # [BEGIN topic_create]
+        # [START topic_create]
         await driver.topic_client.create_topic(
             topic_path,
             supported_codecs=[ydb.TopicCodec.RAW, ydb.TopicCodec.GZIP],  # optional
@@ -102,14 +102,14 @@ async def run():
                 await initialize(initialization_topic, "init")
             finally:
                 await driver.topic_client.drop_topic(initialization_topic)
-            # [BEGIN topic_alter]
+            # [START topic_alter]
             await driver.topic_client.alter_topic(
                 topic_path,
                 set_supported_codecs=[ydb.TopicCodec.RAW, ydb.TopicCodec.GZIP],  # optional
                 set_min_active_partitions=3,  # optional
             )
             # [END topic_alter]
-            # [BEGIN topic_describe]
+            # [START topic_describe]
             info = await driver.topic_client.describe_topic(topic_path)
             print(info)
             # [END topic_describe]
@@ -124,13 +124,13 @@ async def run():
             await transactions(driver, topic_path + "_tx")
             await autoscaling(driver, topic_path + "_auto")
         finally:
-            # [BEGIN topic_drop]
+            # [START topic_drop]
             await driver.topic_client.drop_topic(topic_path)
             # [END topic_drop]
 
 
 def start_writer(driver, topic_path):
-    # [BEGIN topic_start_writer]
+    # [START topic_start_writer]
     writer = driver.topic_client.writer(topic_path)
     # [END topic_start_writer]
     return writer
@@ -138,14 +138,14 @@ def start_writer(driver, topic_path):
 
 async def seed(driver, topic_path):
     messages = ["buffer-one", "buffer-two"]
-    # [BEGIN topic_write]
+    # [START topic_write]
     writer = driver.topic_client.writer(topic_path)
     await writer.write("mess")
     await writer.write(bytes([1, 2, 3]))
     await writer.write(["mess-1", "mess-2"])
     # [END topic_write]
     try:
-        # [BEGIN topic_write_ack]
+        # [START topic_write_ack]
         for mess in messages:
             await writer.write(mess)
 
@@ -154,14 +154,14 @@ async def seed(driver, topic_path):
         await writer.write_with_ack(["mess-1", "mess-2"])
         await writer.write_with_ack("message")
         # [END topic_write_ack]
-        # [BEGIN topic_write_metadata]
+        # [START topic_write_metadata]
         message = ydb.TopicWriterMessage(data="message-data", metadata_items={"meta-key": "meta-value"})
         await writer.write(message)
         # [END topic_write_metadata]
     finally:
         await writer.close()
 
-    # [BEGIN topic_multiwriter]
+    # [START topic_multiwriter]
     async with driver.topic_client.multiwriter(topic_path) as writer:
         await writer.write(ydb.TopicWriterMessage(data="order-created", key="user-42"))
     # [END topic_multiwriter]
@@ -184,7 +184,7 @@ async def seed(driver, topic_path):
 
 
 async def consume(driver, topic_path, consumer_name):
-    # [BEGIN topic_start_reader]
+    # [START topic_start_reader]
     reader = driver.topic_client.reader(topic=topic_path, consumer=consumer_name)
     # [END topic_start_reader]
     received = []
@@ -197,33 +197,33 @@ async def consume(driver, topic_path, consumer_name):
         reader = FiniteReader(reader, received)
         try:
             if consumer_name == "one":
-                # [BEGIN topic_read_one]
+                # [START topic_read_one]
                 while True:
                     message = await reader.receive_message()
                     process(message)
                 # [END topic_read_one]
             elif consumer_name == "batch":
-                # [BEGIN topic_read_batch]
+                # [START topic_read_batch]
                 while True:
                     batch = await reader.receive_batch()
                     process(batch)
                 # [END topic_read_batch]
             elif consumer_name == "commit_one":
-                # [BEGIN topic_read_commit]
+                # [START topic_read_commit]
                 while True:
                     message = await reader.receive_message()
                     process(message)
                     reader.commit(message)
                 # [END topic_read_commit]
             elif consumer_name == "commit_batch":
-                # [BEGIN topic_read_batch_commit]
+                # [START topic_read_batch_commit]
                 while True:
                     batch = await reader.receive_batch()
                     process(batch)
                     reader.commit(batch)
                 # [END topic_read_batch_commit]
             elif consumer_name == "soft":
-                # [BEGIN topic_soft_stop]
+                # [START topic_soft_stop]
                 while True:
                     batch = await reader.receive_batch()
                     process(batch)
@@ -276,7 +276,7 @@ async def expired_batch(driver, topic_path):
     reader = driver.topic_client.reader(topic_path, "hard")
     process = check_message
     try:
-        # [BEGIN topic_hard_stop]
+        # [START topic_hard_stop]
         def process_batch(batch):
             for message in batch.messages:
                 if not batch.alive:
@@ -300,7 +300,7 @@ async def commit_outside(driver, topic_path):
         check_message(message)
         partition_id = message.partition_id
         offset = message.offset + 1
-        # [BEGIN topic_commit_outside]
+        # [START topic_commit_outside]
         await driver.topic_client.commit_offset(
             topic_path,
             consumer_name,
@@ -316,7 +316,7 @@ async def transactions(driver, topic):
     message_count = 3
     await driver.topic_client.create_topic(topic, consumers=[consumer, "verify"])
     try:
-        # [BEGIN topic_write_tx]
+        # [START topic_write_tx]
         async with ydb.aio.QuerySessionPool(driver) as session_pool:
 
             async def callee(tx: ydb.aio.QueryTxContext):
@@ -337,7 +337,7 @@ async def transactions(driver, topic):
                 batch = await asyncio.wait_for(verifier.receive_batch(), 30)
                 payloads.extend(message.data for message in batch.messages)
             assert payloads == [b"0", b"1", b"2"]
-        # [BEGIN topic_read_tx]
+        # [START topic_read_tx]
         async with driver.topic_client.reader(topic, consumer) as reader:
             async with ydb.aio.QuerySessionPool(driver) as session_pool:
                 for _ in range(message_count):
@@ -355,7 +355,7 @@ async def transactions(driver, topic):
 async def autoscaling(driver, topic):
     consumer = "auto"
     print("Creating autoscaling topic", flush=True)
-    # [BEGIN topic_autoscale_create]
+    # [START topic_autoscale_create]
     await driver.topic_client.create_topic(
         topic,
         consumers=[consumer],
