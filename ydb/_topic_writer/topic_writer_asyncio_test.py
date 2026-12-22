@@ -20,7 +20,7 @@ import grpc
 import pytest
 
 from .. import aio
-from .. import StatusCode, issues
+from .. import StatusCode, issues, retries
 from .._grpc.grpcwrapper.ydb_topic import (
     Codec,
     StreamWriteMessage,
@@ -47,6 +47,7 @@ from .._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
 from .._topic_common.test_helpers import StreamMock, wait_condition, wait_for_fast
 
 from .topic_writer_asyncio import (
+    _TopicWriterInitTimeout,
     _TopicWriterStreamClosedError,
     _TimedEncoderError,
     WriterBuffer,
@@ -512,6 +513,62 @@ class TestWriterAsyncIOReconnector:
         second_writer.from_server.put_nowait(self.make_default_ack_message(seq_no=2))
         await reconnector.close(flush=True)
 
+    @pytest.mark.parametrize(
+        "outcomes, expected_attempts, expected_delays_ms",
+        [
+            pytest.param(
+                [issues.Unavailable] * 12,
+                list(range(12)),
+                [3.75, 7.5, 15, 30, 60, 120, 240, 480, 960, 1920, 3840, 3840],
+                id="consecutive-open-failures",
+            ),
+            pytest.param(
+                [issues.Unavailable, issues.Unavailable, None, issues.Unavailable, None, issues.Unavailable],
+                [0, 1, 0, 1, 0, 1],
+                [3.75, 7.5] * 3,
+                id="reset-after-each-recovery",
+            ),
+            pytest.param(
+                [None, _TopicWriterInitTimeout, _TopicWriterInitTimeout, None, _TopicWriterInitTimeout],
+                [0, 1, 2, 0, 1],
+                [3.75, 1500, 3000, 3.75, 1500],
+                id="shared-counter-for-init-timeouts",
+            ),
+        ],
+    )
+    async def test_reconnect_backoff(
+        self, default_driver, default_settings, monkeypatch, outcomes, expected_attempts, expected_delays_ms
+    ):
+        def create_result(error):
+            if error is not None:
+                return error("failed to open stream")
+            stream = self.StreamWriterMock()
+            stream.from_server.put_nowait(issues.Unavailable("disconnected"))
+            return stream
+
+        attempts = []
+        calc_timeout = retries.BackoffSettings.calc_timeout
+
+        def record_timeout(settings, attempt):
+            attempts.append(attempt)
+            return calc_timeout(settings, attempt)
+
+        end = StopAsyncIteration()
+        create = mock.AsyncMock(side_effect=[create_result(error) for error in outcomes] + [end])
+        monkeypatch.setattr(WriterAsyncIOStream, "create", create)
+        monkeypatch.setattr(retries.BackoffSettings, "calc_timeout", record_timeout)
+        monkeypatch.setattr(retries, "random", mock.Mock(random=lambda: 0.5))
+        sleep = mock.AsyncMock()
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+
+        writer = WriterAsyncIOReconnector(default_driver, default_settings)
+        assert await asyncio.wait_for(writer.wait_stop(), 1) is end
+        with pytest.raises(StopAsyncIteration):
+            await writer.close(flush=False)
+
+        assert attempts == expected_attempts
+        assert [call.args[0] * 1000 for call in sleep.await_args_list] == pytest.approx(expected_delays_ms)
+
     @pytest.fixture
     async def init_timeout(self, default_settings):
         stream = StreamMock()
@@ -540,6 +597,8 @@ class TestWriterAsyncIOReconnector:
         third.last_seqno = 1
         create = mock.AsyncMock(side_effect=[first, init_timeout, third])
         monkeypatch.setattr(WriterAsyncIOStream, "create", create)
+        # Keep the second retry pending until close(flush=False) cancels it.
+        monkeypatch.setattr(retries.BackoffSettings, "calc_timeout", mock.Mock(side_effect=[0, 0.01 if flush else 60]))
         writer = WriterAsyncIOReconnector(default_driver, default_settings)
         try:
             ack1, ack2 = await writer.write_with_ack_future(

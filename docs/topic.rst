@@ -194,7 +194,11 @@ Writer Parameters
   not change Writer behavior, but disables its metrics. A non-empty name must be unique
   among active Writers in the process and can be reused after the original Writer closes.
 
-When reconnecting, both synchronous and asynchronous writers retry if they time out
+Both synchronous and asynchronous writers use exponential backoff with jitter
+for consecutive retryable connection failures. The delay is capped and the
+retry counter resets each time a stream initializes successfully.
+
+When reconnecting, writers retry if they time out
 waiting for the server's initialization response. They keep unacknowledged messages
 in memory and resend them after reconnecting. This retry does not apply to the
 initial connection or to transactional writes.
