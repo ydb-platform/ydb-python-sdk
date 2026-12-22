@@ -14,7 +14,7 @@ from . import issues, convert, models, types, _apis, scheme, _session_impl, _uti
 from .aio import _utilities as _aio_utilities
 from .aio.table import TableClient as AioTableClient
 from .driver import Driver, DriverConfig
-from .table import ScanQueryResult, SystemViewSchemeEntry, TableClient, TableClientSettings
+from .table import ScanQueryResult, SystemViewSchemeEntry, TableClient, TableClientSettings, TableSchemeEntry
 
 from .retries import (
     retry_operation_impl,
@@ -1283,6 +1283,30 @@ def test_retry_operation_impl(monkeypatch):
     check_unretriable_error(TestException, False)
     with mock.patch.object(retry_once_settings, "idempotent", True):
         check_unretriable_error(TestException, False)
+
+
+@pytest.mark.parametrize(
+    "entry_type, store_type",
+    [
+        (scheme.SchemeEntryType.COLUMN_TABLE, _apis.ydb_table.STORE_TYPE_COLUMN),
+        (scheme.SchemeEntryType.TABLE, _apis.ydb_table.STORE_TYPE_ROW),
+        (scheme.SchemeEntryType.TABLE, None),
+    ],
+)
+def test_wrap_describe_table_response_preserves_store_type(entry_type, store_type):
+    result = _apis.ydb_table.DescribeTableResult()
+    result.self.type = entry_type
+    if store_type is not None:
+        result.store_type = store_type
+    response = _apis.ydb_table.DescribeTableResponse()
+    response.operation.status = _apis.StatusIds.SUCCESS
+    response.operation.result.Pack(result)
+
+    rpc_state = SimpleNamespace(trailing_metadata=lambda: {})
+    entry = _session_impl.wrap_describe_table_response(rpc_state, response, None, TableSchemeEntry)
+
+    assert entry.type == entry_type
+    assert entry.store_type == result.store_type
 
 
 def _build_describe_system_view_response():
