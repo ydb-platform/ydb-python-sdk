@@ -48,6 +48,15 @@ DriverConfig
    * - ``discovery_request_timeout``
      - ``10``
      - Timeout in seconds for each discovery request.
+   * - ``grpc_channel_shutdown_timeout``
+     - ``60``
+     - Maximum time in seconds for active RPCs, including streams, to finish on an endpoint removed by discovery. Set to ``0`` to close the channel immediately. The maximum accepted value is ``threading.TIMEOUT_MAX``.
+   * - ``use_all_nodes``
+     - ``True``
+     - During ordinary discovery, shuffle endpoints across all datacenters. Set to ``False`` to try endpoints in the server-reported local datacenter first.
+   * - ``prefer_primary_pile``
+     - ``False``
+     - Prefer PRIMARY/PROMOTED Bridge endpoints with synchronized-pile fallback; no effect without Bridge metadata.
    * - ``table_client_settings``
      - ``None``
      - :class:`~ydb.TableClientSettings` instance to configure the Table service client.
@@ -60,6 +69,37 @@ DriverConfig
    * - ``compression``
      - ``None``
      - gRPC-level compression (e.g. ``grpc.Compression.Gzip``).
+
+
+Preferring the primary Bridge pile
+----------------------------------------
+
+Set ``prefer_primary_pile`` on the ``DriverConfig`` passed to the sync or async driver.
+
+.. code-block:: python
+
+   config = ydb.DriverConfig(
+       endpoint="grpc://discovery.example:2135",
+       database="/Root/mydb",
+       prefer_primary_pile=True,
+   )
+   driver = ydb.Driver(config)
+
+While discovery reports Bridge pile states, the driver tries PRIMARY and PROMOTED
+endpoints first, followed by SYNCHRONIZED endpoints, then endpoints in other or
+unknown states. This order applies to connection attempts and to unbound requests
+for either value of ``use_all_nodes``. Endpoints within a tier have equal priority
+regardless of their datacenter. The driver updates priorities when discovery reports a role change.
+When a discovery response contains no pile states, the driver resumes its
+configured balancing policy for both existing and new connections.
+The option controls client-side routing and is disabled by default.
+
+If the connection cache is full and none of its connections lead to a PRIMARY
+or PROMOTED pile, discovery opens a connection to a preferred endpoint before
+closing one lower-priority connection. Sessions using that connection can be
+interrupted. Once the cache has a preferred connection, additional endpoints
+can join as slots become available. Existing sessions keep their node affinity
+while their connection is available.
 
 
 Creating a Driver
@@ -99,6 +139,12 @@ There are three equivalent ways to specify the connection target:
     )
 
 The connection string format is ``<protocol>://<host>:<port>/?database=<path>``.
+
+After a successful discovery update, the synchronous and asynchronous drivers stop
+routing new RPCs to removed endpoints. If a removed channel still has active RPCs
+when ``grpc_channel_shutdown_timeout`` elapses, the driver closes the channel and
+interrupts those RPCs. Set this option on ``DriverConfig`` or pass it directly
+as a keyword argument when creating either driver.
 
 
 Waiting for the Driver to Connect

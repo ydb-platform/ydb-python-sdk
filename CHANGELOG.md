@@ -1,6 +1,46 @@
+## 3.39.1 ##
+
+### Bug fixes
+
+* Fix a bug that prevented sync and async drivers from reconnecting after a temporary outage with `disable_discovery=True`.
+
+## 3.39.0 ##
+
+### Features
+
+* Add StrictSerializableRW Query transactions and optional commit timestamps for successful writes
+* Add metrics for explicitly named topic readers covering message delivery, commits, consumer lag, buffer usage, and session errors.
+* Add metrics for explicitly named topic writers covering message throughput, buffer usage, compression time, acknowledgement latency, and session errors.
+
+## 3.38.1 ##
+* Fix repeated `ydb.aio.Driver.stop()` raising `CancelledError` after discovery was cancelled during shutdown.
+
+## 3.38.0 ##
+* Add automatic long polling for endpoint discovery in sync and asyncio drivers
+* Add `EventHandler.on_partition_session_start` to confirm topic reader partitions manually with read and commit offsets, and `EventHandler.on_partition_session_stop` to observe partition stops.
+* Add `grpc_channel_shutdown_timeout` for graceful shutdown of channels removed by discovery in both drivers.
+
+## 3.37.0 ##
+* Add `topic_client.multiwriter()` for synchronous and asynchronous writes by key across partition splits and merges.
+* Wait for session status tasks to finish when closing an async `QuerySessionPool`.
+
+## 3.36.0 ##
+* Honor `use_all_nodes=True` when ordering discovered endpoints in the async driver
+* Add opt-in PRIMARY/PROMOTED Bridge pile preference with synchronized-pile fallback for sync and async drivers
+* Fix automatic refresh of short-lived login tokens by using their JWT expiration time.
+
+## 3.35.0 ##
+* Include streaming queries in scheme directory listings and path descriptions
+* Add timeout to the token exchange request so a stalled token endpoint cannot hang credential refresh
+* Fix topic reader `close()` hanging forever when the stream is broken with uncommitted offsets pending: the commit flush now stops as soon as the stream reports an error instead of waiting for acks that can never arrive
+* Fix async table session pool capacity leaking when keeping an idle session alive fails or is cancelled
+
+## 3.34.0 ##
+* Remove `AAA Certificate Services` and `emSign ECC Root CA - G3` from the bundled TLS trust store to reject certificate chains affected by the eMudhra CA compromise
+* Fix topic writer batching to include message metadata and protobuf overhead in request size calculations
+
 ## 3.33.2 ##
 * Fix sync `QuerySessionPool` and `QuerySession.create()` hanging for 600 seconds and then failing with a non-retriable `TimeoutError` when a new session's attach stream fails before its first message (e.g. during a node restart); the attach error is now raised immediately, so retriable errors such as `Unavailable` are retried
-
 ## 3.33.1 ##
 * Add `ydb.convert_floats_to_embedding_bytes` to encode numeric vectors for YDB KNN queries
 

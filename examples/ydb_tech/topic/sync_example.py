@@ -22,6 +22,7 @@ EXPECTED = [
     b"asd",
     bytes([1, 2, 3]),
     b"compressed",
+    b"order-created",
     b"asd",
     bytes([1, 2, 3]),
 ]
@@ -175,6 +176,12 @@ def seed(driver, topic_path):
         # [END topic_write_metadata]
     finally:
         writer.close()
+
+    # [BEGIN topic_multiwriter]
+    with driver.topic_client.multiwriter(topic_path) as writer:
+        writer.write(ydb.TopicWriterMessage(data="order-created", key="user-42"))
+    # [END topic_multiwriter]
+
     # [BEGIN topic_write_manual]
     # Full form, used when, in addition to the message content, you need to manually set its properties.
     writer = driver.topic_client.writer(topic=topic_path, auto_seqno=False, auto_created_at=False)
@@ -257,7 +264,7 @@ def consume(driver, topic_path, consumer_name):
 def metadata(driver, topic_path):
     driver.topic_client.create_topic(topic_path, consumers=["metadata"])
     try:
-        with driver.topic_client.writer(topic_path) as writer:
+        with start_writer(driver, topic_path) as writer:
             writer.write_with_ack(ydb.TopicWriterMessage("message-data", metadata_items={"meta-key": "meta-value"}))
         with driver.topic_client.reader(topic_path, "metadata") as reader:
             # [BEGIN topic_read_metadata]
@@ -314,7 +321,7 @@ def expired_batch(driver, topic_path):
             reader.commit(batch)
         # [END topic_hard_stop]
     finally:
-        reader.close(flush=False)
+        reader.close()
     assert not process_batch(batch)
 
 

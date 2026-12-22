@@ -23,6 +23,7 @@ EXPECTED = [
     b"asd",
     bytes([1, 2, 3]),
     b"compressed",
+    b"order-created",
 ]
 
 
@@ -128,7 +129,7 @@ async def run():
             # [END topic_drop]
 
 
-async def start_writer(driver, topic_path):
+def start_writer(driver, topic_path):
     # [BEGIN topic_start_writer]
     writer = driver.topic_client.writer(topic_path)
     # [END topic_start_writer]
@@ -159,6 +160,12 @@ async def seed(driver, topic_path):
         # [END topic_write_metadata]
     finally:
         await writer.close()
+
+    # [BEGIN topic_multiwriter]
+    async with driver.topic_client.multiwriter(topic_path) as writer:
+        await writer.write(ydb.TopicWriterMessage(data="order-created", key="user-42"))
+    # [END topic_multiwriter]
+
     writer = driver.topic_client.writer(topic_path, auto_seqno=False, auto_created_at=False)
     async with writer:
         await writer.write(
@@ -230,7 +237,7 @@ async def consume(driver, topic_path, consumer_name):
 async def metadata(driver, topic_path):
     await driver.topic_client.create_topic(topic_path, consumers=["metadata"])
     try:
-        async with driver.topic_client.writer(topic_path) as writer:
+        async with start_writer(driver, topic_path) as writer:
             await writer.write_with_ack(
                 ydb.TopicWriterMessage("message-data", metadata_items={"meta-key": "meta-value"})
             )
@@ -282,7 +289,7 @@ async def expired_batch(driver, topic_path):
             reader.commit(batch)
         # [END topic_hard_stop]
     finally:
-        await reader.close(flush=False)
+        await reader.close()
     assert not process_batch(batch)
 
 

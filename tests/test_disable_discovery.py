@@ -1,9 +1,13 @@
-import pytest
-import unittest.mock
-import ydb
 import asyncio
-from ydb import _apis
+import datetime
+import unittest.mock
+from concurrent.futures import ThreadPoolExecutor
 
+import grpc
+import pytest
+
+import ydb
+from ydb import _apis
 
 TEST_ERROR = "Test error"
 TEST_QUERY = "SELECT 1 + 2 AS sum"
@@ -68,6 +72,21 @@ def test_driver_config_has_disable_discovery_option(endpoint, database):
     config = ydb.DriverConfig(endpoint=endpoint, database=database, disable_discovery=True)
     assert hasattr(config, "disable_discovery")
     assert config.disable_discovery is True
+
+
+def test_driver_config_copies_type_mapping():
+    type_mapping = {datetime.datetime: ydb.PrimitiveType.Datetime64}
+    config = ydb.DriverConfig(
+        endpoint="grpc://localhost:2136",
+        database="/local",
+        type_mapping=type_mapping,
+    )
+
+    type_mapping.clear()
+
+    assert config.type_mapping[datetime.datetime] == ydb.PrimitiveType.Datetime64
+    with pytest.raises(TypeError):
+        config.type_mapping[datetime.date] = ydb.PrimitiveType.Date
 
 
 # Driver config fixtures
@@ -334,6 +353,51 @@ async def test_aio_driver_discovery_enabled_mock(driver_config_enabled_discovery
 def perform_integration_test_checks(driver, is_async=False):
     """Common assertions for integration tests."""
     assert_discovery_disabled(driver)
+
+
+@pytest.fixture
+def transient_failure_config():
+    class SchemeService(_apis.ydb_scheme_v1_pb2_grpc.SchemeServiceServicer):
+        available = False
+
+        def DescribePath(self, request, context):
+            if not self.available:
+                self.available = True
+                context.abort(grpc.StatusCode.UNAVAILABLE, "Temporary outage")
+            result = _apis.ydb_scheme.DescribePathResult()
+            result.self.name = "local"
+            response = _apis.ydb_scheme.DescribePathResponse()
+            response.operation.status = _apis.StatusIds.SUCCESS
+            response.operation.result.Pack(result)
+            return response
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        server = grpc.server(executor)
+        _apis.ydb_scheme_v1_pb2_grpc.add_SchemeServiceServicer_to_server(SchemeService(), server)
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        try:
+            yield create_driver_config(f"127.0.0.1:{port}", "/local", True)
+        finally:
+            server.stop(0).wait()
+
+
+def test_recover_without_discovery(transient_failure_config):
+    with ydb.Driver(driver_config=transient_failure_config) as driver:
+        driver.wait(timeout=5)
+        with pytest.raises(ydb.ConnectionLost):
+            driver.scheme_client.describe_path("/local")
+        assert driver.scheme_client.describe_path("/local").name == "local"
+
+
+@pytest.mark.asyncio
+async def test_aio_recover_without_discovery(transient_failure_config):
+    async with ydb.aio.Driver(driver_config=transient_failure_config) as driver:
+        await driver.wait(timeout=5)
+        with pytest.raises(ydb.ConnectionLost):
+            await driver.scheme_client.describe_path("/local")
+        entry = await driver.scheme_client.describe_path("/local", settings=ydb.BaseRequestSettings().with_timeout(3))
+        assert entry.name == "local"
 
 
 # Integration tests with real YDB

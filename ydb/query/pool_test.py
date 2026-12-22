@@ -2,19 +2,35 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import datetime
+import inspect
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from unittest.mock import patch
+import grpc
+import pytest
 
-from ydb import _utilities, issues
+from ydb import (
+    PrimitiveType,
+    _apis,
+    _utilities,
+    connection,
+    driver,
+    issues,
+    pool,
+    resolver,
+    QueryStrictSerializableReadWrite,
+    VirtualTimestamp,
+)
+from ydb.aio import pool as aio_pool
 from ydb.convert import _ResultSet, aggregate_result_sets_by_index, aggregate_result_sets_by_index_async
 from ydb.query.base import create_execute_query_request
 from ydb.query.pool import QuerySessionPool
 from ydb.query.session import QuerySession
 from ydb.query.transaction import QueryTxContext
+from ydb.query.transaction import QueryTxStateEnum, wrap_tx_commit_response
 from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
 
 
@@ -292,6 +308,28 @@ class TestQuerySessionExecutePoolId(unittest.TestCase):
 
 
 class TestCreateExecuteQueryRequest(unittest.TestCase):
+    def test_type_mapping_is_used_for_query_parameters(self):
+        req = create_execute_query_request(
+            query="DECLARE $value AS Datetime64; SELECT $value",
+            session_id="sess-1",
+            tx_id=None,
+            commit_tx=None,
+            tx_mode=None,
+            syntax=None,
+            exec_mode=None,
+            stats_mode=None,
+            schema_inclusion_mode=None,
+            result_set_format=None,
+            arrow_format_settings=None,
+            parameters={"$value": datetime.datetime(1960, 1, 1)},
+            concurrent_result_sets=None,
+            pool_id=None,
+            type_mapping={datetime.datetime: PrimitiveType.Datetime64},
+        )
+
+        parameter = req.to_proto().parameters["$value"]
+        self.assertEqual(parameter.type.type_id, PrimitiveType.Datetime64._idn_)
+
     def test_pool_id_is_set_in_request(self):
         req = create_execute_query_request(
             query="SELECT 1",
@@ -416,3 +454,711 @@ class TestQueryTxContextExecutePoolId(unittest.TestCase):
             tx.execute("SELECT 1")
 
         self.assertIsNone(captured.get("pool_id"))
+
+
+@pytest.fixture
+def grpc_stream_server():
+    release = threading.Event()
+    finished = threading.Event()
+    started = threading.Event()
+
+    def stream(request, context):
+        context.add_callback(finished.set)
+        yield context.peer().encode()
+        if release.wait(5) and context.is_active():
+            if request == b"unavailable":
+                context.abort(grpc.StatusCode.UNAVAILABLE, "test connection loss")
+            if request == b"cancelled":
+                context.abort(grpc.StatusCode.CANCELLED, "test cancellation")
+            yield b"last response"
+
+    def unary(request, context):
+        context.add_callback(finished.set)
+        started.set()
+        release.wait(5)
+        if request == b"unavailable":
+            context.abort(grpc.StatusCode.UNAVAILABLE, "test connection loss")
+        return b"unary response"
+
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        server = grpc.server(executor)
+        server.add_generic_rpc_handlers(
+            (
+                grpc.method_handlers_generic_handler(
+                    "Test",
+                    {
+                        "Stream": grpc.unary_stream_rpc_method_handler(stream),
+                        "BidiStream": grpc.stream_stream_rpc_method_handler(stream),
+                        "Peer": grpc.unary_unary_rpc_method_handler(lambda _request, context: context.peer().encode()),
+                        "Unary": grpc.unary_unary_rpc_method_handler(unary),
+                    },
+                ),
+            )
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        try:
+            yield port, release, finished, started
+        finally:
+            release.set()
+            server.stop(0).wait(5)
+
+
+class StreamStub:
+    def __init__(self, channel):
+        self.Stream = channel.unary_stream("/Test/Stream")
+        self.BidiStream = channel.stream_stream("/Test/BidiStream")
+        self.Peer = channel.unary_unary("/Test/Peer")
+        self.Unary = channel.unary_unary("/Test/Unary")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize(
+    "timeout,method,finish",
+    [(0, "Stream", "deadline"), (0.5, "BidiStream", "deadline"), (60, "Stream", "drain"), (60, "Stream", "shutdown")],
+    ids=["immediate", "force-bidi", "drain", "shutdown"],
+)
+async def test_discovery_drains_live_channel(grpc_stream_server, is_async, timeout, method, finish):
+    port, release, finished, _ = grpc_stream_server
+    config = driver.DriverConfig(f"grpc://127.0.0.1:{port}", "/local", grpc_channel_shutdown_timeout=timeout)
+    module = aio_pool if is_async else pool
+    cache = module.ConnectionsCache()
+    discovery = module.Discovery(cache, config)
+
+    def publish(*node_ids):
+        endpoints = _apis.ydb_discovery.ListEndpointsResult(self_location="local")
+        for node_id in node_ids:
+            endpoints.endpoints.add(address="127.0.0.1", port=port, node_id=node_id, location="local")
+        response = _apis.ydb_discovery.ListEndpointsResponse()
+        response.operation.status = _apis.StatusIds.SUCCESS
+        response.operation.result.Pack(endpoints)
+        result = resolver.DiscoveryResult.from_response(None, response)
+        assert sorted(endpoint.node_id for endpoint in result.endpoints) == sorted(set(node_ids))
+        result.endpoints.sort(key=lambda endpoint: endpoint.node_id)
+        if is_async:
+            discovery._resolver.resolve = AsyncMock(return_value=result)
+        else:
+            discovery._resolver.context_resolve = MagicMock()
+            discovery._resolver.context_resolve.return_value.__enter__.return_value = result
+
+    async def call(fn, *args):
+        result = fn(*args)
+        return await result if inspect.isawaitable(result) else result
+
+    async def read(stream):
+        return await anext(stream) if is_async else next(stream)
+
+    async def wait_for_close(connection):
+        while connection._channel is not None:
+            await asyncio.sleep(0.01)
+
+    try:
+        publish(1)
+        assert await call(discovery.execute_discovery)
+        old = await call(cache.get)
+        stream = await call(old, iter(()) if method == "BidiStream" else b"", StreamStub, method)
+        old_peer = await read(stream)
+
+        publish(1, 1, 2)
+        assert await call(discovery.execute_discovery)
+        assert await call(cache.get) is old
+
+        publish(2)
+        assert await call(discovery.execute_discovery)
+        replacement = await call(cache.get, connection.EndpointKey(old.endpoint, 1))
+        assert replacement is not old and replacement.node_id == 2
+        with pytest.raises(issues.ConnectionLost):
+            await call(old, b"", StreamStub, "Peer")
+
+        if timeout:
+            assert not finished.is_set()
+
+        # The node is still reachable, and the replacement has its own transport.
+        replacement_peer = await call(replacement, b"", StreamStub, "Peer")
+        assert bytes(replacement_peer) != old_peer
+        if finish == "drain":
+            release.set()
+            assert await read(stream) == b"last response"
+        else:
+            if finish == "shutdown":
+                await call(cache.cleanup)
+            assert await asyncio.to_thread(finished.wait, 3)
+            with pytest.raises(issues.ConnectionLost):
+                await read(stream)
+
+        await asyncio.wait_for(wait_for_close(old), timeout=3)
+        if finish != "shutdown":
+            assert await call(cache.get) is replacement
+    finally:
+        await call(cache.cleanup)
+
+
+@pytest.mark.parametrize("timeout", [-1, float("inf"), float("nan"), threading.TIMEOUT_MAX * 2])
+def test_shutdown_timeout_rejects_invalid_values(timeout):
+    with pytest.raises(ValueError, match="grpc_channel_shutdown_timeout"):
+        driver.DriverConfig("localhost:2135", grpc_channel_shutdown_timeout=timeout)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call_style", ["sync", "future", "async"])
+async def test_retiring_channel_interrupts_pending_unary_rpc(grpc_stream_server, call_style):
+    port, _, finished, started = grpc_stream_server
+    is_async = call_style == "async"
+    module = aio_pool if is_async else pool
+    cache = module.ConnectionsCache()
+    endpoint = f"127.0.0.1:{port}"
+    conn = module.Connection(endpoint, driver.DriverConfig(endpoint, "/local"))
+    cache.add(conn)
+    try:
+        if is_async:
+            response = asyncio.create_task(conn(b"", StreamStub, "Unary"))
+        elif call_style == "future":
+            response = asyncio.wrap_future(conn.future(b"", StreamStub, "Unary"))
+        else:
+            response = asyncio.create_task(asyncio.to_thread(conn, b"", StreamStub, "Unary"))
+        assert await asyncio.to_thread(started.wait, 3)
+
+        cache.retire(conn, 0)
+        with pytest.raises(issues.ConnectionLost):
+            await asyncio.wait_for(response, timeout=3)
+        assert await asyncio.to_thread(finished.wait, 3)
+    finally:
+        if is_async:
+            await cache.cleanup()
+        else:
+            cache.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["Stream", "Unary"])
+async def test_caller_cancellation_does_not_retire_channel(grpc_stream_server, method):
+    port, _, _, started = grpc_stream_server
+    endpoint = f"127.0.0.1:{port}"
+    async with aio_pool.Connection(endpoint, driver.DriverConfig(endpoint, "/local")) as conn:
+        if method == "Stream":
+            stream = await conn(b"", StreamStub, method)
+            peer = await anext(stream)
+            stream.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await anext(stream)
+            assert await conn(b"", StreamStub, "Peer") == peer
+        else:
+            response = asyncio.create_task(conn(b"", StreamStub, method))
+            assert await asyncio.to_thread(started.wait, 3)
+            response.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await response
+            assert await conn(b"", StreamStub, "Peer")
+
+
+def test_failed_future_start_does_not_keep_retired_channel_busy():
+    endpoint = "127.0.0.1:1"
+    stub = MagicMock()
+    stub.Unary.future.side_effect = ValueError("invalid request")
+    with connection.Connection(endpoint, driver.DriverConfig(endpoint, "/local")) as conn:
+        with pytest.raises(ValueError, match="invalid request"):
+            conn.future(b"", lambda _: stub, "Unary")
+        assert not conn._active_calls
+        assert conn.begin_retirement()
+        conn.finish_retirement(time.monotonic())
+        assert conn._channel is None
+
+
+@pytest.mark.parametrize("use_future", [False, True])
+def test_rpc_start_after_retirement_reports_connection_loss(use_future):
+    endpoint = "127.0.0.1:1"
+    with connection.Connection(endpoint, driver.DriverConfig(endpoint, "/local")) as conn:
+        prepare_call = conn._prepare_call
+
+        def prepare_and_retire(*args):
+            call = prepare_call(*args)
+            assert conn.begin_retirement()
+            conn.finish_retirement(time.monotonic())
+            return call
+
+        call = conn.future if use_future else conn
+        with patch.object(connection.Connection, "_prepare_call", side_effect=prepare_and_retire):
+            with pytest.raises(issues.ConnectionLost, match="Endpoint removed by discovery") as error:
+                call(b"", StreamStub, "Unary")
+        assert isinstance(error.value.__cause__, ValueError)
+        assert not conn._active_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_close_lets_pending_unary_rpc_finish(grpc_stream_server, is_async):
+    port, release, _, started = grpc_stream_server
+    endpoint = f"127.0.0.1:{port}"
+    config = driver.DriverConfig(endpoint, "/local")
+    if is_async:
+        conn = aio_pool.Connection(endpoint, config)
+        response = asyncio.create_task(conn(b"", StreamStub, "Unary"))
+    else:
+        conn = connection.Connection(endpoint, config)
+        response = asyncio.wrap_future(conn.future(b"", StreamStub, "Unary"))
+
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        if is_async:
+            closing = asyncio.create_task(conn.close())
+            await asyncio.sleep(0)
+            assert not closing.done()
+        else:
+            conn.close()
+        assert conn.closing
+        assert conn._channel is not None
+
+        release.set()
+        assert await asyncio.wait_for(response, timeout=3) == b"unary response"
+        if is_async:
+            await asyncio.wait_for(closing, timeout=3)
+    finally:
+        release.set()
+        if is_async:
+            await conn.close()
+        else:
+            conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("request_body,error", [(b"unavailable", issues.Unavailable), (b"cancelled", issues.Cancelled)])
+async def test_stream_reports_transport_failure_before_retirement(grpc_stream_server, is_async, request_body, error):
+    port, release, _, _ = grpc_stream_server
+    endpoint = f"127.0.0.1:{port}"
+    config = driver.DriverConfig(endpoint, "/local")
+    if is_async:
+        callback = AsyncMock()
+        async with aio_pool.Connection(endpoint, config) as conn:
+            stream = await conn(request_body, StreamStub, "Stream", on_disconnected=callback)
+            assert await anext(stream)
+            release.set()
+            with pytest.raises(error):
+                await anext(stream)
+    else:
+        callback = MagicMock()
+        with connection.Connection(endpoint, config) as conn:
+            stream = conn(request_body, StreamStub, "Stream", on_disconnected=callback)
+            assert next(stream)
+            release.set()
+            with pytest.raises(error):
+                next(stream)
+
+    if error is issues.Unavailable:
+        callback.assert_called_once()
+    else:
+        callback.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unary_reports_transport_failure_before_retirement(grpc_stream_server):
+    port, release, _, _ = grpc_stream_server
+    endpoint = f"127.0.0.1:{port}"
+    callback = AsyncMock()
+    async with aio_pool.Connection(endpoint, driver.DriverConfig(endpoint, "/local")) as conn:
+        release.set()
+        with pytest.raises(issues.ConnectionLost):
+            await conn(b"unavailable", StreamStub, "Unary", on_disconnected=callback)
+        callback.assert_awaited_once()
+
+
+class _GeneratorInterceptor(grpc.UnaryStreamClientInterceptor):
+    def intercept_unary_stream(self, continuation, client_call_details, request):
+        yield from continuation(client_call_details, request)
+
+
+@pytest.mark.parametrize("finish", ["exhaust", "cancel", "close", "abandon", "deadline", "lazy-deadline"])
+def test_discovery_drains_intercepted_stream(grpc_stream_server, finish):
+    port, release, finished, _ = grpc_stream_server
+    endpoint = f"127.0.0.1:{port}"
+    channel = grpc.intercept_channel(grpc.insecure_channel(endpoint), _GeneratorInterceptor())
+    with patch.object(connection, "channel_factory", return_value=channel):
+        conn = connection.Connection(endpoint, driver.DriverConfig(endpoint))
+    cache = pool.ConnectionsCache()
+    cache.add(conn)
+    try:
+        stream = conn(b"", StreamStub, "Stream")
+        if finish != "lazy-deadline":
+            assert next(stream)
+        cache.retire(conn, 0.5 if finish.endswith("deadline") else 60)
+        assert not finished.wait(0.05)
+        if finish == "exhaust":
+            release.set()
+            assert list(stream) == [b"last response"]
+        elif finish == "abandon":
+            del stream
+        elif finish.endswith("deadline"):
+            with conn.lock:
+                assert conn.lock.wait_for(lambda: conn._channel is None, timeout=3)
+            if finish == "deadline":
+                assert finished.wait(3)
+            with pytest.raises(issues.ConnectionLost):
+                next(stream)
+        else:
+            getattr(stream, finish)()
+        with conn.lock:
+            assert conn.lock.wait_for(lambda: conn._channel is None, timeout=3)
+    finally:
+        cache.cleanup()
+
+
+def test_stream_finished_before_registration_does_not_delay_retirement(grpc_stream_server):
+    port, release, _, _ = grpc_stream_server
+    endpoint = f"127.0.0.1:{port}"
+    with connection.Connection(endpoint, driver.DriverConfig(endpoint, "/local")) as conn:
+        stub = StreamStub(conn._channel)
+        state = connection._RpcState(stub, "Stream", endpoint, conn.endpoint_key)
+        release.set()
+        stream = stub.Stream(b"", timeout=5)
+        assert len(list(stream)) == 2
+        assert stream.code() is grpc.StatusCode.OK
+        conn._active_calls.add(state)
+        conn._wrap_stream(stream, state, None)
+        assert not conn._active_calls
+
+
+def test_discovery_can_stop_after_recovering_from_a_failed_round():
+    config = driver.DriverConfig("localhost:2135", "/local")
+    cache = pool.ConnectionsCache()
+    discovery = pool.Discovery(cache, config)
+    discovery._base_emergency_retry_interval = 0
+    discovery._resolver._base_discovery_interval = 0
+    conn = connection.Connection(config.endpoint, config)
+    cache.add(conn)
+
+    outcomes = iter(["exception", "empty", "recovered", "stop"])
+
+    def execute_round():
+        outcome = next(outcomes)
+        if outcome == "exception":
+            raise RuntimeError("discovery unavailable")
+        if outcome == "stop":
+            discovery.stop()
+        return outcome != "empty"
+
+    with patch.object(discovery, "execute_discovery", side_effect=execute_round) as execute, patch.object(
+        cache, "complete_discovery", wraps=cache.complete_discovery
+    ) as complete:
+        discovery.run()
+
+    assert execute.call_count == 4
+    assert isinstance(complete.call_args_list[0].args[0], issues.ConnectionFailure)
+    assert isinstance(complete.call_args_list[1].args[0], issues.ConnectionFailure)
+    assert complete.call_args_list[2].args == (None,)
+    assert conn._channel is None
+
+
+def test_retirement_closes_channel_if_thread_cannot_start():
+    config = driver.DriverConfig("localhost:2135", "/local")
+    cache = pool.ConnectionsCache()
+    conn = connection.Connection(config.endpoint, config)
+    cache.add(conn)
+
+    with patch.object(threading.Thread, "start", side_effect=RuntimeError("threads exhausted")):
+        cache.retire(conn, config.grpc_channel_shutdown_timeout)
+
+    assert cache.size == 0
+    assert not cache._retiring
+    assert conn._channel is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_discovery_negotiates_snapshot_hash(asynchronous):
+    from ydb.aio import resolver as aio_resolver
+
+    discovery_api = _apis.ydb_discovery
+    poll_started = threading.Event()
+    requests = []
+    replies = iter([b"", b"first", None, b"next", b"", b"again", b"blocked", b"recovered"])
+
+    def list_endpoints(request, context):
+        requests.append(request.snapshot_hash)
+        snapshot = next(replies)
+        if snapshot is None:
+            context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "no topology change")
+        if snapshot == b"blocked":
+            cancelled = threading.Event()
+            assert context.add_callback(cancelled.set)
+            poll_started.set()
+            assert cancelled.wait(5)
+        response = discovery_api.ListEndpointsResponse()
+        response.operation.status = _apis.StatusIds.SUCCESS
+        response.operation.result.Pack(discovery_api.ListEndpointsResult(snapshot_hash=snapshot))
+        return response
+
+    handler = grpc.unary_unary_rpc_method_handler(
+        list_endpoints,
+        request_deserializer=discovery_api.ListEndpointsRequest.FromString,
+        response_serializer=discovery_api.ListEndpointsResponse.SerializeToString,
+    )
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        server = grpc.server(executor)
+        server.add_generic_rpc_handlers(
+            (grpc.method_handlers_generic_handler("Ydb.Discovery.V1.DiscoveryService", {"ListEndpoints": handler}),)
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        config = driver.DriverConfig(f"127.0.0.1:{port}", "/local")
+        client = (aio_resolver if asynchronous else resolver).DiscoveryEndpointsResolver(config)
+
+        async def resolve():
+            if asynchronous:
+                return await client.resolve()
+            return await asyncio.to_thread(client.resolve)
+
+        try:
+            assert (await resolve()).snapshot_hash == b""
+            assert (await resolve()).snapshot_hash == b"first"
+            with pytest.raises(resolver.DiscoveryUnchanged):
+                await resolve()
+            assert (await resolve()).snapshot_hash == b"next"
+            assert (await resolve()).snapshot_hash == b""
+            assert (await resolve()).snapshot_hash == b"again"
+            assert requests == [b"", b"", b"first", b"first", b"next", b""]
+            pending = asyncio.create_task(resolve())
+            assert await asyncio.to_thread(poll_started.wait, 5)
+            client.interrupt()
+            assert await asyncio.wait_for(pending, timeout=3) is None
+            assert (await resolve()).snapshot_hash == b"recovered"
+            assert requests[-2:] == [b"again", b""]
+        finally:
+            server.stop(0).wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_driver_long_polls_and_stops(asynchronous):
+    import ydb
+
+    api = _apis.ydb_discovery
+    polling = [(threading.Event(), threading.Event()) for _ in range(2)]
+    polls = iter(polling)
+    hashes = []
+    deadlines = []
+
+    def list_endpoints(request, context):
+        hashes.append(request.snapshot_hash)
+        deadlines.append(context.time_remaining())
+        if request.snapshot_hash:
+            if len(hashes) == 2:
+                context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "unchanged")
+            started, cancelled = next(polls)
+            context.add_callback(cancelled.set)
+            started.set()
+            cancelled.wait(5)
+        result = api.ListEndpointsResult(snapshot_hash=b"snapshot")
+        result.endpoints.add(address="127.0.0.1", port=port, node_id=1)
+        response = api.ListEndpointsResponse()
+        response.operation.status = _apis.StatusIds.SUCCESS
+        response.operation.result.Pack(result)
+        return response
+
+    handler = grpc.unary_unary_rpc_method_handler(
+        list_endpoints,
+        request_deserializer=api.ListEndpointsRequest.FromString,
+        response_serializer=api.ListEndpointsResponse.SerializeToString,
+    )
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        server = grpc.server(executor)
+        server.add_generic_rpc_handlers(
+            (grpc.method_handlers_generic_handler("Ydb.Discovery.V1.DiscoveryService", {"ListEndpoints": handler}),)
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        client = (ydb.aio.Driver if asynchronous else ydb.Driver)(
+            endpoint=f"grpc://127.0.0.1:{port}", database="/local"
+        )
+        try:
+            assert await asyncio.to_thread(polling[0][0].wait, 5)
+            assert hashes == [b"", b"snapshot", b"snapshot"]
+            assert 0 < deadlines[0] <= 11
+            assert all(59 <= timeout <= 121 for timeout in deadlines[1:])
+            discovery = client._discovery if asynchronous else client._discovery_thread
+            discovery.notify_disconnected()
+            assert await asyncio.to_thread(polling[0][1].wait, 5)
+            assert await asyncio.to_thread(polling[1][0].wait, 5)
+            assert hashes == [b"", b"snapshot", b"snapshot", b"", b"snapshot"]
+        finally:
+            try:
+                if asynchronous:
+                    await asyncio.wait_for(client.stop(), timeout=3)
+                else:
+                    await asyncio.wait_for(asyncio.to_thread(client.stop), timeout=3)
+                cancelled_by_driver = await asyncio.to_thread(polling[1][1].wait, 1)
+            finally:
+                server.stop(0).wait()
+        assert cancelled_by_driver
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["connect", "request"])
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "connection_failure"])
+async def test_async_discovery_closes_connection_on_failure(stage, cancel):
+    from ydb.aio import resolver as aio_resolver
+
+    config = driver.DriverConfig("localhost:2135", "/local")
+    client = aio_resolver.DiscoveryEndpointsResolver(config)
+    conn = AsyncMock()
+    operation = conn.connection_ready if stage == "connect" else conn
+    started = asyncio.Event()
+
+    async def fail(*args, **kwargs):
+        started.set()
+        if cancel:
+            await asyncio.Event().wait()
+        raise issues.ConnectionLost("server disconnected")
+
+    operation.side_effect = fail
+    with patch.object(aio_resolver.conn_impl, "Connection", return_value=conn):
+        task = asyncio.create_task(client.resolve())
+        await asyncio.wait_for(started.wait(), timeout=3)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await task is None
+            assert config.endpoint in client.debug_details()
+    conn.close.assert_awaited_once()
+
+
+def test_disconnect_during_initial_discovery_discards_in_flight_hash():
+    config = driver.DriverConfig("localhost:2135", "/local")
+    client = resolver.DiscoveryEndpointsResolver(config)
+    snapshot = resolver.DiscoveryResult("dc", [])
+    snapshot.snapshot_hash = b"stale"
+
+    def disconnect_before_reply(*args, **kwargs):
+        client.interrupt()
+        return snapshot
+
+    with patch.object(
+        connection.Connection, "ready_factory", return_value=MagicMock(side_effect=disconnect_before_reply)
+    ):
+        assert client.resolve() is snapshot
+    assert client.snapshot_hash == b""
+
+
+class TestStrictSerializableReadWrite(unittest.TestCase):
+    def _make_tx(self):
+        driver = MagicMock()
+        driver._driver_config.endpoint = "localhost:2135"
+        driver._driver_config.database = "/Root/test"
+        session = MagicMock()
+        session._driver_config = driver._driver_config
+        session.session_id = "session"
+        session.node_id = None
+        session._endpoint_key = None
+        session._settings = None
+        tx = QueryTxContext(driver, session, QueryStrictSerializableReadWrite())
+        return tx, session
+
+    def test_mode_uses_field_seven(self):
+        tx, _ = self._make_tx()
+        request = create_execute_query_request(
+            query="UPSERT INTO t (id) VALUES (1)",
+            session_id="session",
+            tx_id=None,
+            commit_tx=True,
+            tx_mode=tx._tx_state.tx_mode,
+            syntax=None,
+            exec_mode=None,
+            stats_mode=None,
+            schema_inclusion_mode=None,
+            result_set_format=None,
+            arrow_format_settings=None,
+            parameters=None,
+            concurrent_result_sets=None,
+            pool_id=None,
+        ).to_proto()
+        settings = request.tx_control.begin_tx
+        self.assertEqual(settings.WhichOneof("tx_mode"), "strict_serializable_read_write")
+        self.assertEqual(settings.DESCRIPTOR.fields_by_name["strict_serializable_read_write"].number, 7)
+
+    def test_explicit_commit_timestamp_and_absence(self):
+        for timestamp in (_apis.ydb_common_pb2.VirtualTimestamp(plan_step=2**64 - 1, tx_id=2**63), None):
+            with self.subTest(timestamp=timestamp):
+                tx, session = self._make_tx()
+                tx._tx_state._change_state(QueryTxStateEnum.BEGINED)
+                response = _apis.ydb_query.CommitTransactionResponse(status=_apis.StatusIds.SUCCESS)
+                if timestamp is not None:
+                    response.commit_timestamp.CopyFrom(timestamp)
+                wrap_tx_commit_response(None, response, session, tx._tx_state, tx)
+                if timestamp is None:
+                    self.assertIsNone(tx.commit_timestamp)
+                else:
+                    self.assertEqual(tx.commit_timestamp.plan_step, 2**64 - 1)
+                    self.assertEqual(tx.commit_timestamp.tx_id, 2**63)
+                    self.assertEqual(tx.commit_timestamp.database, "/Root/test")
+
+    def test_failed_explicit_commit_does_not_publish_timestamp(self):
+        tx, session = self._make_tx()
+        tx._tx_state._change_state(QueryTxStateEnum.BEGINED)
+        response = _apis.ydb_query.CommitTransactionResponse(status=_apis.StatusIds.BAD_REQUEST)
+        response.commit_timestamp.plan_step = 5
+        with self.assertRaises(issues.Error):
+            wrap_tx_commit_response(None, response, session, tx._tx_state, tx)
+        self.assertIsNone(tx.commit_timestamp)
+
+    def test_execute_timestamp_only_from_trailing_part(self):
+        tx, _ = self._make_tx()
+        early = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        early.commit_timestamp.plan_step = 9
+        trailing = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        trailing.commit_timestamp.plan_step = 10
+        trailing.commit_timestamp.tx_id = 11
+        with patch.object(type(tx), "_execute_call", return_value=iter((early, trailing))):
+            stream = tx.execute("UPSERT INTO t (id) VALUES (1)", commit_tx=True)
+            self.assertIsNone(tx.commit_timestamp)
+            list(stream)
+        self.assertEqual((tx.commit_timestamp.plan_step, tx.commit_timestamp.tx_id), (10, 11))
+
+        tx, _ = self._make_tx()
+        with patch.object(
+            type(tx), "_execute_call", return_value=iter((early, trailing.__class__(status=_apis.StatusIds.SUCCESS)))
+        ):
+            list(tx.execute("UPSERT INTO t (id) VALUES (1)", commit_tx=True))
+        self.assertIsNone(tx.commit_timestamp)
+
+    def test_interrupted_stream_does_not_publish_timestamp(self):
+        tx, _ = self._make_tx()
+        part = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        part.commit_timestamp.plan_step = 4
+
+        def responses():
+            yield part
+            raise RuntimeError("stream interrupted")
+
+        with patch.object(type(tx), "_execute_call", return_value=responses()):
+            with self.assertRaises(RuntimeError):
+                list(tx.execute("UPSERT INTO t (id) VALUES (1)", commit_tx=True))
+        self.assertIsNone(tx.commit_timestamp)
+
+    def test_execute_without_commit_does_not_publish_timestamp(self):
+        tx, _ = self._make_tx()
+        part = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        part.commit_timestamp.plan_step = 4
+        with patch.object(type(tx), "_execute_call", return_value=iter((part,))):
+            list(tx.execute("SELECT 1"))
+        self.assertIsNone(tx.commit_timestamp)
+
+    def test_unsigned_order_and_database_scope(self):
+        def ts(step, tx_id, database="/Root/test", endpoint="localhost:2135"):
+            return VirtualTimestamp(step, tx_id, database, endpoint)
+
+        self.assertLess(ts(1, 2**64 - 1), ts(2, 0))
+        self.assertLess(ts(2, 1), ts(2, 2**63))
+        self.assertEqual(ts(2, 1), ts(2, 1))
+        self.assertNotEqual(ts(2, 1), object())
+        with self.assertRaises(TypeError):
+            _ = ts(2, 1) < object()
+        for other in (ts(2, 1, database="/Root/other"), ts(2, 1, endpoint="other:2135"), ts(2, 1, endpoint=None)):
+            with self.assertRaises(ValueError):
+                _ = ts(2, 1) < other
+            with self.assertRaises(ValueError):
+                _ = ts(2, 1) == other
+        for coordinates in ((-1, 0), (2**64, 0), (0, -1), (0, 2**64)):
+            with self.assertRaises(ValueError):
+                ts(*coordinates)

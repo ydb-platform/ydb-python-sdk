@@ -1,12 +1,20 @@
 import copy
+import datetime
+import typing
+import uuid
+from dataclasses import dataclass, field
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Annotated
 
 import pytest
 
 from unittest import mock
-from . import issues, convert, types, _apis, scheme, _session_impl, _utilities
+from . import issues, convert, models, types, _apis, scheme, _session_impl, _utilities
 from .aio import _utilities as _aio_utilities
 from .aio.table import TableClient as AioTableClient
-from .table import SystemViewSchemeEntry, TableClient, TableClientSettings
+from .driver import Driver, DriverConfig
+from .table import ScanQueryResult, SystemViewSchemeEntry, TableClient, TableClientSettings
 
 from .retries import (
     retry_operation_impl,
@@ -148,6 +156,1006 @@ def test_result_set_detached_from_source_message():
     assert result.rows[0]["column_1"] == 1
     assert result.rows[1][0] == 1000
     assert result.rows[1][0:2] == (1000, 1001)
+
+
+@dataclass
+class _ResultOrder:
+    order_id: Annotated[
+        int,
+        models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64),
+    ]
+    customer: str
+    created_at: datetime.datetime
+    label: str = "default"
+
+
+def _build_model_result_set():
+    result_set = _apis.ydb_value.ResultSet()
+    for name, primitive_type in (
+        ("id", types.PrimitiveType.Uint64),
+        ("customer", types.PrimitiveType.Utf8),
+        ("created_at", types.PrimitiveType.Timestamp),
+    ):
+        column = result_set.columns.add()
+        column.name = name
+        column.type.MergeFrom(primitive_type.proto)
+    row = result_set.rows.add()
+    row.items.add().uint64_value = 42
+    row.items.add().text_value = "alice"
+    row.items.add().uint64_value = 1_500_000
+    return result_set
+
+
+def test_result_set_rows_as_dataclass():
+    result_set = convert.ResultSet.from_message(_build_model_result_set())
+
+    assert result_set.rows_as(_ResultOrder) == [
+        _ResultOrder(
+            order_id=42,
+            customer="alice",
+            created_at=datetime.datetime(1970, 1, 1, 0, 0, 1, 500000),
+        )
+    ]
+
+
+def test_result_set_rows_as_uses_actual_datetime_column_type():
+    @dataclass
+    class Event:
+        created_at: datetime.datetime
+
+    message = _apis.ydb_value.ResultSet()
+    column = message.columns.add()
+    column.name = "created_at"
+    column.type.MergeFrom(types.PrimitiveType.Datetime.proto)
+    expected = datetime.datetime(2025, 6, 15, 1, 2, 3)
+    row = message.rows.add()
+    row.items.add().uint32_value = int((expected - datetime.datetime(1970, 1, 1)).total_seconds())
+
+    result_set = convert.ResultSet.from_message(message)
+
+    assert result_set.rows_as(Event) == [Event(expected)]
+
+
+@pytest.mark.parametrize("factory", [convert.ResultSet.from_message, convert.ResultSet.lazy_from_message])
+@pytest.mark.parametrize("empty", [False, True])
+def test_strict_columns_rejects_extra_columns_even_without_rows(factory, empty):
+    @dataclass
+    class OnlyId:
+        order_id: Annotated[int, models.ModelField(column_name="id")]
+
+    message = _build_model_result_set()
+    if empty:
+        message.ClearField("rows")
+    result = factory(message)
+    assert result.rows_as(OnlyId) == ([] if empty else [OnlyId(42)])
+    with pytest.raises(models.ModelConversionError, match="Unexpected columns for OnlyId: created_at, customer"):
+        result.rows_as(OnlyId, strict_columns=True)
+    iterator = result.iter_rows_as(OnlyId, strict_columns=True)
+    with pytest.raises(models.ModelConversionError, match="Unexpected columns"):
+        next(iterator)
+
+
+def test_strict_columns_checks_schema_once_per_conversion(monkeypatch):
+    message = _build_model_result_set()
+    message.rows.add().CopyFrom(message.rows[0])
+    result = convert.ResultSet.from_message(message)
+    adapter = models.get_model_adapter(_ResultOrder)
+    validate = mock.Mock(wraps=adapter.validate_columns)
+    monkeypatch.setattr(models._ModelAdapter, "validate_columns", validate)
+
+    expected = result.rows_as(_ResultOrder)
+    validate.assert_not_called()
+    assert list(result.iter_rows_as(_ResultOrder, strict_columns=True)) == expected
+    validate.assert_called_once()
+
+
+def test_strict_columns_without_metadata_checks_each_row():
+    result = convert.ResultSet([], [{"city": "Moscow"}, {"city": "Paris", "unexpected": 1}], False)
+    iterator = result.iter_rows_as(_Address, strict_columns=True)
+    assert next(iterator) == _Address("Moscow")
+    with pytest.raises(models.ModelConversionError, match="Unexpected columns for _Address: unexpected"):
+        next(iterator)
+
+
+def test_model_type_mapping_priority_and_cache():
+    type_mapping = {
+        int: types.PrimitiveType.Int32,
+        datetime.datetime: types.PrimitiveType.Datetime64,
+    }
+
+    adapter = models.get_model_adapter(_ResultOrder, type_mapping)
+    members = {member.name: member.type for member in adapter.struct_type.proto.struct_type.members}
+
+    assert members["id"].type_id == types.PrimitiveType.Uint64._idn_
+    assert members["created_at"].type_id == types.PrimitiveType.Datetime64._idn_
+    assert models.get_model_adapter(_ResultOrder, type_mapping) is adapter
+
+
+@dataclass
+class _Address:
+    city: str
+
+
+@dataclass
+class _NestedOrder:
+    order_id: int
+    address: _Address
+
+
+def test_nested_dataclass_conversion():
+    adapter = models.get_model_adapter(_NestedOrder)
+
+    assert adapter.from_row(
+        {"order_id": 7, "address": {"city": "Moscow"}},
+        strict_columns=True,
+    ) == _NestedOrder(7, _Address("Moscow"))
+    assert adapter.struct_type.proto.struct_type.members[1].type.HasField("struct_type")
+
+
+@dataclass
+class _ContainerModel:
+    maybe_count: typing.Optional[int]
+    moments: list[datetime.datetime]
+    durations: dict[str, datetime.timedelta]
+    birthday: datetime.date
+    request_id: uuid.UUID
+
+
+def test_model_container_and_primitive_conversion():
+    adapter = models.get_model_adapter(
+        _ContainerModel,
+        {datetime.datetime: types.PrimitiveType.Datetime64},
+    )
+    request_id = uuid.uuid4()
+
+    result = adapter.from_row(
+        {
+            "maybe_count": None,
+            "moments": [60],
+            "durations": {"timeout": 250},
+            "birthday": 1,
+            "request_id": str(request_id),
+        },
+        strict_columns=True,
+    )
+
+    assert result == _ContainerModel(
+        maybe_count=None,
+        moments=[datetime.datetime(1970, 1, 1, 0, 1)],
+        durations={"timeout": datetime.timedelta(microseconds=250)},
+        birthday=datetime.date(1970, 1, 2),
+        request_id=request_id,
+    )
+    assert adapter.fields[0].value_adapter.from_db(7, "maybe_count") == 7
+
+
+def test_model_conversion_errors_are_contextual():
+    adapter = models.get_model_adapter(_ResultOrder)
+    order = _ResultOrder(1, "alice", datetime.datetime(2025, 1, 1))
+
+    with pytest.raises(models.ModelConversionError, match="Expected _ResultOrder"):
+        adapter.get_field_value(object(), "id")
+    with pytest.raises(models.ModelConversionError, match="Column 'unknown'"):
+        adapter.get_field_value(order, "unknown")
+    with pytest.raises(models.ModelConversionError, match="Expected a mapping"):
+        adapter.from_row([], strict_columns=False)
+    with pytest.raises(models.ModelConversionError, match="Required column 'order.id'"):
+        adapter.from_row({}, strict_columns=False, path="order")
+    with pytest.raises(models.ModelConversionError, match="is NULL"):
+        adapter.from_row(
+            {
+                "id": 1,
+                "customer": None,
+                "created_at": datetime.datetime(2025, 1, 1),
+            },
+            strict_columns=False,
+        )
+
+    @dataclass
+    class UuidModel:
+        identifier: uuid.UUID
+
+    with pytest.raises(models.ModelConversionError, match="Failed to convert 'identifier'"):
+        models.get_model_adapter(UuidModel).from_row(
+            {"identifier": "not-a-uuid"},
+            strict_columns=True,
+        )
+
+    @dataclass
+    class RejectingModel:
+        value: int
+
+        def __post_init__(self):
+            raise RuntimeError("rejected")
+
+    with pytest.raises(models.ModelConversionError, match="Failed to construct RejectingModel"):
+        models.get_model_adapter(RejectingModel).from_row(
+            {"value": 1},
+            strict_columns=True,
+        )
+
+
+def test_model_definition_validation():
+    models.validate_type_mapping(None)
+    with pytest.raises(TypeError, match="must be a mapping"):
+        models.validate_type_mapping([])
+    with pytest.raises(TypeError, match="keys must be Python types"):
+        models.validate_type_mapping({"int": types.PrimitiveType.Int64})
+    with pytest.raises(models.ModelDefinitionError, match="must contain a YDB type"):
+        models.validate_type_mapping({int: "Int64"})
+    with pytest.raises(models.ModelDefinitionError, match="only one ModelField"):
+        models.get_value_adapter(Annotated[int, models.ModelField(), models.ModelField()])
+    with pytest.raises(models.ModelDefinitionError, match="neither a dataclass nor a Pydantic model"):
+        models.get_model_adapter(int)
+    with pytest.raises(models.ModelDefinitionError, match="Could not map Python annotation"):
+        models.get_value_adapter(complex)
+    with pytest.raises(models.ModelDefinitionError, match="exactly one item type"):
+        models.get_value_adapter(typing.List)
+    with pytest.raises(models.ModelDefinitionError, match="key and value types"):
+        models.get_value_adapter(typing.Dict)
+    with pytest.raises(models.ModelDefinitionError, match="ModelField.ydb_type"):
+        models.get_value_adapter(Annotated[int, models.ModelField(ydb_type="Int64")])
+
+    @dataclass
+    class DuplicateColumns:
+        first: Annotated[int, models.ModelField(column_name="value")]
+        second: Annotated[int, models.ModelField(column_name="value")]
+
+    with pytest.raises(models.ModelDefinitionError, match="Duplicate YDB column"):
+        models.get_model_adapter(DuplicateColumns)
+
+    @dataclass
+    class RecursiveModel:
+        child: "RecursiveModel"
+
+    RecursiveModel.__annotations__["child"] = RecursiveModel
+    with pytest.raises(models.ModelDefinitionError, match="Recursive model"):
+        models.get_model_adapter(RecursiveModel)
+
+    optional_type = types.OptionalType(types.PrimitiveType.Uint64)
+    optional_adapter = models.get_value_adapter(
+        Annotated[typing.Optional[int], models.ModelField(ydb_type=optional_type)]
+    )
+    assert optional_adapter.ydb_type == optional_type
+    assert models.try_get_model_adapter(int) is None
+
+
+def test_explicit_types_are_propagated_into_optional_and_container_adapters():
+    optional_adapter = models.get_value_adapter(
+        Annotated[typing.Optional[int], models.ModelField(ydb_type=types.PrimitiveType.Uint64)]
+    )
+    decimal_type = types.DecimalType(22, 2)
+    list_adapter = models.get_value_adapter(
+        Annotated[list[Decimal], models.ModelField(ydb_type=types.ListType(decimal_type))]
+    )
+    dict_adapter = models.get_value_adapter(
+        Annotated[
+            dict[str, Decimal],
+            models.ModelField(ydb_type=types.DictType(types.PrimitiveType.Utf8, decimal_type)),
+        ]
+    )
+
+    assert isinstance(optional_adapter.ydb_type, types.OptionalType)
+    assert optional_adapter.ydb_type.item == types.PrimitiveType.Uint64
+    assert list_adapter.item.ydb_type is decimal_type
+    assert dict_adapter.payload.ydb_type is decimal_type
+
+
+def test_dataclass_provider_skips_non_init_fields_and_falls_back_to_raw_hints():
+    @dataclass
+    class WithComputedField:
+        value: int
+        computed: int = field(init=False, default=42)
+
+    adapter = models.get_model_adapter(WithComputedField)
+    assert [item.attribute_name for item in adapter.fields] == ["value"]
+
+    class UnresolvedHints:
+        __annotations__ = {"value": "MissingType"}
+
+    assert models._type_hints(UnresolvedHints) == UnresolvedHints.__annotations__
+
+
+def test_pydantic_providers_without_optional_dependency():
+    class V2Field:
+        annotation = int
+
+        @staticmethod
+        def is_required():
+            return True
+
+    class V2Model:
+        __annotations__ = {"value": int}
+        model_fields = {"value": V2Field()}
+
+        @classmethod
+        def model_validate(cls, values, by_name, by_alias):
+            return values["value"], by_name, by_alias
+
+    provider_v2 = models._PydanticV2Provider(V2Model)
+    assert provider_v2.fields() == [models._ProviderField("value", int, True)]
+    assert provider_v2.construct({"value": 3}) == (3, True, False)
+
+    class LegacyV2Model(V2Model):
+        model_fields = {"value": SimpleNamespace(validation_alias="identifier")}
+
+        @classmethod
+        def model_validate(cls, values):
+            return values["identifier"]
+
+    assert models._PydanticV2Provider(LegacyV2Model).construct({"value": 4}) == 4
+
+    class V1Field:
+        outer_type_ = int
+        required = True
+        alias = "identifier"
+        allow_none = False
+
+    class V1Model:
+        __annotations__ = {"value": int}
+        __fields__ = {"value": V1Field()}
+
+        @classmethod
+        def parse_obj(cls, values):
+            return values
+
+    provider_v1 = models._PydanticV1Provider(V1Model)
+    assert provider_v1.fields() == [models._ProviderField("value", int, True)]
+    assert provider_v1.construct({"value": 5}) == {"identifier": 5}
+    assert provider_v1.construct({}) == {}
+
+
+def test_pydantic_v1_provider_respects_allow_none(monkeypatch):
+    class V1Field:
+        outer_type_ = int
+        required = False
+        alias = "id"
+        allow_none = True
+
+    class V1Model:
+        __annotations__ = {"id": int}
+        __fields__ = {"id": V1Field()}
+
+        @classmethod
+        def parse_obj(cls, values):
+            return values
+
+    provider = models._PydanticV1Provider(V1Model)
+    original_model_provider = models._model_provider
+    monkeypatch.setattr(
+        models,
+        "_model_provider",
+        lambda model_type: provider if model_type is V1Model else original_model_provider(model_type),
+    )
+
+    adapter = models._compile_model_adapter(V1Model, {}, set())
+
+    assert adapter.fields[0].value_adapter.nullable
+    assert adapter.from_row({"id": None}, strict_columns=True) == {"id": None}
+
+
+def test_pydantic_provider_detection(monkeypatch):
+    class CurrentBase:
+        pass
+
+    class CurrentV2Model(CurrentBase):
+        model_fields = {}
+
+        @staticmethod
+        def model_validate(values):
+            return values
+
+    class CurrentV1Model(CurrentBase):
+        pass
+
+    current_module = SimpleNamespace(BaseModel=CurrentBase)
+    monkeypatch.setattr(models.importlib, "import_module", lambda name: current_module)
+    assert isinstance(models._pydantic_provider(CurrentV2Model), models._PydanticV2Provider)
+    assert isinstance(models._pydantic_provider(CurrentV1Model), models._PydanticV1Provider)
+
+    class CompatibilityBase:
+        pass
+
+    class CompatibilityModel(CompatibilityBase):
+        pass
+
+    compatibility_module = SimpleNamespace(BaseModel=CompatibilityBase)
+
+    def import_compatibility_module(name):
+        if name == "pydantic":
+            return SimpleNamespace(BaseModel=CurrentBase)
+        return compatibility_module
+
+    monkeypatch.setattr(models.importlib, "import_module", import_compatibility_module)
+    assert isinstance(models._pydantic_provider(CompatibilityModel), models._PydanticV1Provider)
+
+    def raise_import_error(name):
+        raise ImportError(name)
+
+    monkeypatch.setattr(models.importlib, "import_module", raise_import_error)
+    assert models._pydantic_provider(CurrentV2Model) is None
+
+
+def test_bulk_upsert_accepts_explicit_model_for_empty_rows():
+    class _FakeDriver:
+        _driver_config = SimpleNamespace(type_mapping={datetime.datetime: types.PrimitiveType.Datetime64})
+
+        def __call__(self, request, *args):
+            self.request = request
+            return request
+
+    driver = _FakeDriver()
+    TableClient(driver).bulk_upsert("/local/orders", [], model=_ResultOrder)
+    members = driver.request.rows.type.list_type.item.struct_type.members
+
+    assert [member.name for member in members] == ["id", "customer", "created_at", "label"]
+    assert members[2].type.type_id == types.PrimitiveType.Datetime64._idn_
+
+
+def test_bulk_upsert_rejects_model_with_explicit_column_types():
+    client = TableClient(mock.Mock())
+
+    with pytest.raises(ValueError, match="cannot be used together"):
+        client.bulk_upsert(
+            "/local/orders",
+            [],
+            types.StructType().add_member("id", types.PrimitiveType.Uint64),
+            model=_ResultOrder,
+        )
+
+
+def test_bulk_upsert_requires_non_empty_rows_or_explicit_model():
+    client = TableClient(mock.Mock())
+
+    with pytest.raises(ValueError, match="pass model=YourModel"):
+        client.bulk_upsert("/local/orders", [])
+
+
+def test_table_model_inference_uses_first_row_type():
+    class _FakeDriver:
+        _driver_config = SimpleNamespace(type_mapping={})
+
+        def __call__(self, request, *args):
+            self.request = request
+            return request
+
+    driver = _FakeDriver()
+    TableClient(driver).bulk_upsert(
+        "/local/orders",
+        [_ResultOrder(1, "alice", datetime.datetime(2025, 1, 1))],
+    )
+
+    assert driver.request.rows.type.list_type.item.struct_type.members[0].name == "id"
+
+
+def test_explicit_struct_serialization_does_not_compile_unlisted_fields(monkeypatch):
+    @dataclass
+    class Row:
+        id: int
+        context: object
+
+    column_type = types.StructType().add_member("id", types.PrimitiveType.Int64)
+    typed_value = convert.to_typed_value_from_native(column_type.proto, Row(7, object()))
+
+    assert typed_value.value.items[0].int64_value == 7
+
+    class NamedRow(typing.NamedTuple):
+        id: int
+
+    monkeypatch.setattr(
+        models,
+        "_pydantic_provider",
+        lambda model_type: pytest.fail("Pydantic detection must not run for explicit structs"),
+    )
+    named_value = convert.to_typed_value_from_native(column_type.proto, NamedRow(8))
+
+    assert named_value.value.items[0].int64_value == 8
+
+
+def test_explicit_struct_resolves_aliases_once_per_class(monkeypatch):
+    @dataclass
+    class Row:
+        order_id: Annotated[int, models.ModelField(column_name="id")]
+
+    hints = mock.Mock(wraps=typing.get_type_hints)
+    monkeypatch.setattr(typing, "get_type_hints", hints)
+    columns = types.BulkUpsertColumns().add_column("id", types.PrimitiveType.Int64)
+    request = _session_impl.bulk_upsert_request_factory("/orders", [Row(1), Row(2)], columns)
+    assert [row.items[0].int64_value for row in request.rows.value.items] == [1, 2]
+    hints.assert_called_once_with(Row, include_extras=True)
+
+
+def test_explicit_struct_skips_unrelated_invalid_hints_and_unhashable_types():
+    @dataclass
+    class Row:
+        id: int
+        context: "datetime.MissingType" = None
+
+    class UnhashableMeta(type):
+        __hash__ = None
+
+    class PlainRow(metaclass=UnhashableMeta):
+        id = 42
+
+    schema = types.StructType().add_member("id", types.PrimitiveType.Int64)
+    for row in (Row(42), PlainRow()):
+        value = convert.query_parameters_to_pb({"$row": types.TypedValue(row, schema)})["$row"]
+        assert convert.to_native_value(value) == {"id": 42}
+
+
+def test_optional_annotated_alias_round_trip():
+    @dataclass
+    class Order:
+        order_id: typing.Optional[
+            Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)]
+        ] = None
+
+    _check_optional_alias(Order)
+
+
+def _check_optional_alias(model):
+    for number in (42, None):
+        row = model(order_id=number)
+        value = convert.query_parameters_to_pb({"$row": row})["$row"]
+        member = value.type.struct_type.members[0]
+        assert member.name == "id"
+        assert member.type == types.OptionalType(types.PrimitiveType.Uint64).proto
+        assert convert.to_native_value(value) == {"id": number}
+        result = convert.ResultSet([], [{"id": number}], False)
+        assert result.rows_as(model, strict_columns=True) == [row]
+
+
+def test_reused_scalar_and_nested_models_keep_inferred_schema():
+    @dataclass(frozen=True)
+    class Key:
+        id: int
+
+    @dataclass(frozen=True)
+    class Order:
+        id: int
+        customer: str
+
+    key = Key(1)
+    order = Order(2, "alice")
+
+    @dataclass
+    class Batch:
+        items: list[Key]
+
+    def serialize(value):
+        return convert.to_native_value(convert.query_parameters_to_pb({"$p": value})["$p"])
+
+    for original, incompatible in (
+        (key, order),
+        ([[key]], [[key], [order]]),
+        ({"one": key}, {"one": key, "two": order}),
+        ([{"one": key}], [{"one": key}, {"two": order}]),
+        ({"one": [key]}, {"one": [key], "two": [order]}),
+        ({key: "x"}, {key: "x", order: "y"}),
+        (Batch([key]), Batch([key, order])),
+    ):
+        param = types.TypedValue(original)
+        convert.query_parameters_to_pb({"$p": param})
+        param.value = incompatible
+        with pytest.raises(models.ModelConversionError, match="Order"):
+            serialize(param)
+        if incompatible is not order:
+            with pytest.raises(models.ModelConversionError, match="Order"):
+                serialize(incompatible)
+
+    assert serialize([[key], iter([key])]) == [[{"id": 1}], [{"id": 1}]]
+    with pytest.raises(models.ModelConversionError, match=r"rows\[0\].items\[1\].*Order"):
+        TableClient(mock.Mock(_driver_config=None)).bulk_upsert("/orders", [Batch([key, order])])
+
+    schema = types.StructType().add_member("id", types.PrimitiveType.Int64)
+    assert serialize(types.TypedValue(order, schema)) == {"id": 2}
+    assert serialize(types.TypedValue({"order": order}, types.DictType(types.PrimitiveType.Utf8, schema))) == {
+        "order": {"id": 2}
+    }
+
+
+def test_inferred_batches_reject_incompatible_models_before_sending():
+    @dataclass
+    class Key:
+        id: int
+
+    @dataclass
+    class Order:
+        id: int
+        customer: str
+
+    @dataclass
+    class OtherKey:
+        order_id: Annotated[int, models.ModelField(column_name="id")]
+
+    driver = mock.Mock(_driver_config=SimpleNamespace(type_mapping={}))
+    client = TableClient(driver)
+    rows = [Key(1), Order(2, "alice")]
+    with pytest.raises(models.ModelConversionError, match=r"rows\[1\].*Order.*Key"):
+        client.bulk_upsert("/orders", rows)
+    driver.assert_not_called()
+    with pytest.raises(models.ModelConversionError, match=r"\$rows\[1\].*Order.*Key"):
+        convert.query_parameters_to_pb({"$rows": rows})
+
+    compatible = convert.query_parameters_to_pb({"$rows": [Key(1), OtherKey(2)]})["$rows"]
+    assert convert.to_native_value(compatible) == [{"id": 1}, {"id": 2}]
+    explicit = types.StructType().add_member("id", types.PrimitiveType.Int64)
+    client.bulk_upsert("/orders", rows, explicit)
+    assert convert.to_native_value(driver.call_args.args[0].rows) == [{"id": 1}, {"id": 2}]
+
+
+def test_query_model_serialization_error_includes_parameter_index_and_column_alias():
+    orders = [_ResultOrder(i, "alice", datetime.datetime(2025, 1, 1)) for i in range(16)]
+    orders[15].order_id = -1
+    with pytest.raises(models.ModelConversionError) as exc:
+        convert.query_parameters_to_pb({"$limit": 1, "$orders": orders})
+
+    assert str(exc.value) == f"Failed to serialize $orders[15].id as Uint64: {exc.value.__cause__}"
+    assert isinstance(exc.value.__cause__, ValueError)
+
+
+def test_query_model_serialization_error_in_nested_containers():
+    @dataclass
+    class Batch:
+        orders: dict[str, list[_ResultOrder]]
+
+    order = _ResultOrder(-1, "alice", datetime.datetime(2025, 1, 1))
+    batch = Batch({"a": [], "b": [order]})
+    with pytest.raises(models.ModelConversionError, match=r"\$batch.orders\[1\].value\[0\].id as Uint64"):
+        convert.query_parameters_to_pb({"$batch": batch})
+
+    @dataclass
+    class Counts:
+        counts: dict[Annotated[int, models.ModelField(ydb_type=types.PrimitiveType.Uint64)], int]
+
+    with pytest.raises(models.ModelConversionError, match=r"\$data.counts\[0\].key as Uint64"):
+        convert.query_parameters_to_pb({"$data": Counts({-1: 5})})
+
+
+def test_model_value_serialization_error():
+    unsigned = Annotated[int, models.ModelField(ydb_type=types.PrimitiveType.Uint64)]
+    with pytest.raises(models.ModelConversionError, match=r"\$ids\[1\] as Uint64"):
+        convert.query_parameters_to_pb({"$ids": models.ModelValue([0, -1], list[unsigned])})
+    with pytest.raises(models.ModelConversionError, match=r"\$id as Uint64"):
+        convert.query_parameters_to_pb({"$id": models.ModelValue(-1, unsigned)})
+
+
+def test_bulk_upsert_model_serialization_error():
+    driver = mock.Mock(_driver_config=SimpleNamespace(type_mapping={}))
+    client = TableClient(driver)
+    orders = [_ResultOrder(i, "alice", datetime.datetime(2025, 1, 1)) for i in (0, -1)]
+    with pytest.raises(models.ModelConversionError, match=r"rows\[1\].id as Uint64"):
+        client.bulk_upsert("/orders", orders)
+    with pytest.raises(models.ModelConversionError, match=r"rows\[1\].id as Uint64"):
+        client.async_bulk_upsert("/orders", orders).result()
+    with pytest.raises(models.ModelConversionError, match=r"rows\[0\].id as Uint64"):
+        client.bulk_upsert("/orders", [{"id": -1}], model=_ResultOrder)
+    driver.assert_not_called()
+    driver.future.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_aio_bulk_upsert_model_serialization_error():
+    client = AioTableClient(mock.Mock(_driver_config=SimpleNamespace(type_mapping={})))
+    order = _ResultOrder(-1, "alice", datetime.datetime(2025, 1, 1))
+    with pytest.raises(models.ModelConversionError, match=r"rows\[0\].id as Uint64"):
+        await client.bulk_upsert("/orders", [order])
+
+
+def test_plain_parameters_and_dictionary_rows_keep_original_errors(monkeypatch):
+    def unexpected_model_lookup(*args):
+        pytest.fail("Plain values must not require model metadata")
+
+    monkeypatch.setattr(models, "get_model_field_names", unexpected_model_lookup)
+    monkeypatch.setattr(models, "try_get_model_adapter", unexpected_model_lookup)
+    uint = types.PrimitiveType.Uint64
+    columns = types.StructType().add_member("id", uint)
+    for value, value_type in (
+        (-1, uint),
+        ([-1], types.ListType(uint)),
+        ({"a": -1}, types.DictType(types.PrimitiveType.Utf8, uint)),
+        ({"id": -1}, columns),
+    ):
+        with pytest.raises(ValueError) as exc:
+            convert.query_parameters_to_pb({"$p": (value, value_type)})
+        assert type(exc.value) is ValueError
+    with pytest.raises(KeyError) as missing:
+        _session_impl.bulk_upsert_request_factory("/orders", [{}], columns)
+    assert missing.value.args == ("id",)
+    with pytest.raises(ValueError) as invalid:
+        _session_impl.bulk_upsert_request_factory("/orders", [{"id": -1}], columns)
+    assert type(invalid.value) is ValueError
+
+
+def test_typed_value_does_not_expose_cached_struct_type():
+    @dataclass
+    class Row:
+        id: int
+
+    scalar = types.TypedValue(Row(1))
+    batch = types.TypedValue([Row(2)])
+    convert.query_parameters_to_pb({"$row": scalar, "$rows": batch})
+    scalar.value_type.add_member("extra", types.PrimitiveType.Utf8)
+    batch.value_type.item.add_member("another", types.PrimitiveType.Int64)
+    value = convert.query_parameters_to_pb({"$row": Row(3)})["$row"]
+    assert convert.to_native_value(value) == {"id": 3}
+
+
+def test_typed_value_keeps_inferred_type_when_reused():
+    value = types.TypedValue([1])
+
+    first = convert.query_parameters_to_pb({"$value": value})["$value"]
+    value.value.clear()
+    second = convert.query_parameters_to_pb({"$value": value})["$value"]
+
+    assert value.value_type.proto == types.ListType(types.PrimitiveType.Int64).proto
+    assert first.type == second.type
+    assert not second.value.items
+
+
+def test_reused_typed_value_checks_models_against_the_original_schema():
+    @dataclass
+    class Key:
+        id: int
+
+    @dataclass
+    class Order:
+        id: int
+        customer: str
+
+    @dataclass
+    class OtherKey:
+        order_id: Annotated[int, models.ModelField(column_name="id")]
+
+    batch = types.TypedValue([Key(1)])
+
+    def serialize():
+        return convert.query_parameters_to_pb({"$rows": batch})["$rows"]
+
+    first = serialize()
+    batch.value.append(Order(2, "alice"))
+    with pytest.raises(models.ModelConversionError, match=r"\$rows\[1\].*Order"):
+        serialize()
+
+    batch.value = [Order(3, "bob")]
+    with pytest.raises(models.ModelConversionError, match=r"\$rows\[0\].*Order"):
+        serialize()
+
+    batch.value.clear()
+    assert serialize().type == first.type
+    batch.value = [OtherKey(4), Key(5)]
+    assert convert.to_native_value(serialize()) == [{"id": 4}, {"id": 5}]
+
+    batch.value = iter([Key(6)])
+    assert convert.to_native_value(serialize()) == [{"id": 6}]
+
+    # ListType snapshots the item proto when it is constructed.
+    batch.value_type.item.add_member("customer", types.PrimitiveType.Utf8)
+    batch.value = [Order(6, "alice")]
+    with pytest.raises(models.ModelConversionError, match=r"\$rows\[0\].*Order"):
+        serialize()
+
+    batch.value_type = types.ListType(types.StructType().add_member("id", types.PrimitiveType.Int64))
+    assert convert.to_native_value(serialize()) == [{"id": 6}]
+
+
+def test_plain_parameters_and_dataclasses_do_not_import_pydantic(monkeypatch):
+    @dataclass
+    class Order:
+        id: int
+        customer: str
+
+    def unexpected_pydantic_lookup(*args):
+        pytest.fail("Pydantic must be optional for ordinary values and dataclasses")
+
+    monkeypatch.setattr(models, "_pydantic_provider", unexpected_pydantic_lookup)
+    order = Order(1, "alice")
+    values = convert.query_parameters_to_pb({"$id": 1, "$counts": {"a": 2}, "$orders": [order]})
+    assert convert.to_native_value(values["$id"]) == 1
+    assert convert.to_native_value(values["$counts"]) == {"a": 2}
+    assert convert.to_native_value(values["$orders"]) == [{"id": 1, "customer": "alice"}]
+    assert convert.ResultSet([], [{"id": 1, "customer": "alice"}], False).rows_as(Order) == [order]
+
+
+def test_dict_serialization_preserves_falsy_payloads_and_set_values():
+    optional_int = types.OptionalType(types.PrimitiveType.Int64)
+    dict_type = types.DictType(types.PrimitiveType.Utf8, optional_int)
+    dict_value = convert.to_typed_value_from_native(dict_type.proto, {"zero": 0, "none": None})
+    set_type = types.SetType(types.PrimitiveType.Utf8)
+    set_value = convert.to_typed_value_from_native(set_type.proto, {"item": None})
+
+    assert dict_value.value.pairs[0].payload.nested_value.int64_value == 0
+    assert dict_value.value.pairs[1].payload.null_flag_value == 0
+    assert not set_value.value.pairs[0].HasField("payload")
+
+
+def test_driver_config_validates_and_replaces_type_mapping():
+    original_mapping = {datetime.datetime: types.PrimitiveType.Timestamp}
+    config = DriverConfig(
+        endpoint="grpc://localhost:2136",
+        database="/local",
+        type_mapping=original_mapping,
+    )
+
+    replacement = {datetime.datetime: types.PrimitiveType.Datetime64}
+    config._update_attrs_by_kwargs(type_mapping=replacement)
+    replacement.clear()
+
+    assert config.type_mapping[datetime.datetime] == types.PrimitiveType.Datetime64
+    with pytest.raises(TypeError, match="must be a mapping"):
+        config._update_attrs_by_kwargs(type_mapping=[])
+
+
+def test_type_mapping_is_deepcopy_safe():
+    config = DriverConfig(
+        endpoint="grpc://localhost:2136",
+        database="/local",
+        type_mapping={datetime.datetime: types.PrimitiveType.Datetime64},
+    )
+    copied_config = copy.deepcopy(config)
+    result_set = convert.ResultSet.from_message(
+        _build_model_result_set(),
+        type_mapping=config.type_mapping,
+    )
+
+    assert copied_config.type_mapping == config.type_mapping
+    assert copy.deepcopy(result_set).rows_as(_ResultOrder) == result_set.rows_as(_ResultOrder)
+
+
+def test_sync_driver_only_forwards_explicit_config_options(monkeypatch):
+    config = DriverConfig(endpoint="grpc://localhost:2136", database="/local")
+    get_config = mock.Mock(return_value=config)
+    monkeypatch.setattr("ydb.driver.get_config", get_config)
+    monkeypatch.setattr("ydb.pool.ConnectionPool.__init__", lambda self, driver_config: None)
+    monkeypatch.setattr("ydb.scheme.SchemeClient", mock.Mock())
+    monkeypatch.setattr("ydb.table.TableClient", mock.Mock())
+    monkeypatch.setattr("ydb.topic.TopicClient", mock.Mock())
+    monkeypatch.setattr("ydb.coordination.CoordinationClient", mock.Mock())
+    type_mapping = {datetime.datetime: types.PrimitiveType.Datetime64}
+
+    Driver(
+        endpoint="grpc://localhost:2136",
+        database="/local",
+        type_mapping=type_mapping,
+        disable_discovery=True,
+        unknown_option=True,
+    )
+
+    assert get_config.call_args.kwargs == {
+        "grpc_channel_shutdown_timeout": None,
+        "type_mapping": type_mapping,
+    }
+
+
+def test_scan_query_result_uses_driver_type_mapping():
+    @dataclass
+    class Amount:
+        value: Decimal
+
+    result = SimpleNamespace(
+        query_stats=None,
+        result_set=_apis.ydb_value.ResultSet(),
+    )
+    scan_result = ScanQueryResult(
+        result,
+        None,
+        {Decimal: types.DecimalType(22, 2)},
+    )
+
+    assert scan_result.result_set.rows_as(Amount) == []
+
+
+def test_read_table_keeps_regular_rows_raw_but_models_use_column_types(monkeypatch):
+    @dataclass
+    class Event:
+        created_at: datetime.datetime
+
+    message = _apis.ydb_value.ResultSet()
+    column = message.columns.add()
+    column.name = "created_at"
+    column.type.MergeFrom(types.PrimitiveType.Timestamp.proto)
+    row = message.rows.add()
+    row.items.add().uint64_value = 1_500_000
+    response = SimpleNamespace(
+        result=SimpleNamespace(result_set=message),
+        HasField=lambda name: False,
+    )
+    monkeypatch.setattr(issues, "_process_response", lambda value: None)
+
+    result_set = _session_impl.wrap_read_table_response(
+        response,
+        {datetime.datetime: types.PrimitiveType.Datetime64},
+    )
+
+    assert result_set.rows[0].created_at == 1_500_000
+    assert result_set.rows_as(Event) == [Event(datetime.datetime(1970, 1, 1, 0, 0, 1, 500000))]
+
+
+def test_arrow_result_set_cannot_be_converted_to_models():
+    result_set = convert.ResultSet([], [], False, data=b"arrow")
+
+    with pytest.raises(models.ModelConversionError, match="Arrow result sets"):
+        result_set.rows_as(_ResultOrder)
+
+    from .query import QueryResultSetFormat
+
+    empty_arrow = _apis.ydb_value.ResultSet(format=QueryResultSetFormat.ARROW)
+    for factory in (convert.ResultSet.from_message, convert.ResultSet.lazy_from_message):
+        with pytest.raises(models.ModelConversionError, match="Arrow result sets"):
+            factory(empty_arrow).rows_as(_ResultOrder)
+
+
+def test_pydantic_v2_result_conversion():
+    pydantic = pytest.importorskip("pydantic")
+    if not hasattr(pydantic.BaseModel, "model_validate"):
+        pytest.skip("Pydantic v2 is not installed")
+
+    class OrderModel(pydantic.BaseModel):
+        order_id: Annotated[
+            int,
+            models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64),
+        ]
+        customer: str
+        created_at: datetime.datetime
+
+    result_set = convert.ResultSet.from_message(_build_model_result_set())
+    order = result_set.rows_as(OrderModel)[0]
+
+    assert order.order_id == 42
+    assert order.customer == "alice"
+    assert order.created_at == datetime.datetime(1970, 1, 1, 0, 0, 1, 500000)
+
+    class Aliased(pydantic.BaseModel):
+        left: int = pydantic.Field(alias="right")
+        right: int = pydantic.Field(alias="left")
+
+    result = convert.ResultSet([], [{"left": 1, "right": 2}], False).rows_as(Aliased)[0]
+    assert (result.left, result.right) == (1, 2)
+
+    class OptionalOrder(pydantic.BaseModel):
+        order_id: typing.Optional[
+            Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)]
+        ] = None
+
+    _check_optional_alias(OptionalOrder)
+
+
+def test_pydantic_v1_result_conversion():
+    pytest.importorskip("pydantic")
+    pydantic_v1 = pytest.importorskip("pydantic.v1")
+
+    class OrderModel(pydantic_v1.BaseModel):
+        order_id: Annotated[
+            int,
+            models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64),
+        ]
+        customer: str
+        created_at: datetime.datetime
+
+    result_set = convert.ResultSet.from_message(_build_model_result_set())
+    order = result_set.rows_as(OrderModel)[0]
+
+    assert order.order_id == 42
+    assert order.customer == "alice"
+
+    class NullableOrder(pydantic_v1.BaseModel):
+        order_id: Annotated[
+            typing.Optional[int], models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)
+        ] = None
+
+    assert result_set.rows_as(NullableOrder)[0].order_id == 42
+    value = convert.query_parameters_to_pb({"$order": NullableOrder()})["$order"]
+    member = value.type.struct_type.members[0]
+    assert member.name == "id"
+    assert member.type == types.OptionalType(types.PrimitiveType.Uint64).proto
+    assert convert.to_native_value(value) == {"id": None}
+
+    class OptionalOrder(pydantic_v1.BaseModel):
+        order_id: typing.Optional[
+            Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)]
+        ] = None
+
+    _check_optional_alias(OptionalOrder)
 
 
 def test_retry_operation_impl(monkeypatch):
@@ -496,6 +1504,30 @@ def test_read_rows():
     assert list(driver.request.columns) == ["id", "value"]
     assert result_set.rows[0].id == 1
     assert result_set.rows[0].value == "alice"
+
+
+def test_read_rows_requires_key_types_and_uses_mapping_for_result():
+    @dataclass
+    class Order:
+        id: int
+        value: Decimal
+
+    decimal_type = types.DecimalType(22, 2)
+    driver = mock.Mock(_driver_config=SimpleNamespace(type_mapping={Decimal: decimal_type}))
+    client = TableClient(driver)
+    keys = [{"id": 1}]
+    with pytest.raises(TypeError, match="key_types"):
+        client.read_rows("/local/orders", keys)
+    driver.assert_not_called()
+
+    client.read_rows("/local/orders", keys, _read_rows_key_types())
+    request, _, _, wrap, _, args = driver.call_args.args
+    assert request.keys.type.list_type.item == _read_rows_key_types().proto
+    response = _build_read_rows_response()
+    response.result_set.columns[1].type.CopyFrom(decimal_type.proto)
+    response.result_set.rows[0].items[1].CopyFrom(convert.from_native_value(decimal_type.proto, Decimal("1.25")))
+    result = wrap(None, response, *args)
+    assert result.rows_as(Order) == [Order(1, Decimal("1.25"))]
 
 
 def _read_table_session_state():

@@ -183,12 +183,21 @@ Writer Parameters
         codec=ydb.TopicCodec.GZIP,       # Compress messages. Default: RAW (no compression).
         auto_seqno=True,                 # Auto-increment sequence numbers (default: True).
         auto_created_at=True,            # Auto-set message timestamps (default: True).
+        writer_name="payments-writer",  # Stable name that enables Writer metrics.
     )
 
 * ``producer_id`` is used for deduplication: if the same ``(producer_id, seqno)`` pair is
   received again, YDB silently skips it.
 * When ``auto_seqno=True`` the SDK assigns monotonically increasing sequence numbers.
   Set ``auto_seqno=False`` and provide ``seqno`` manually when you need deterministic IDs.
+* Pass a stable, non-empty ``writer_name`` to publish Writer metrics. Omitting it does
+  not change Writer behavior, but disables its metrics. A non-empty name must be unique
+  among active Writers in the process and can be reused after the original Writer closes.
+
+A synchronous ``close(flush=True, timeout=...)`` can time out while the writer continues
+waiting for acknowledgements. Call ``close()`` again to wait, or ``close(flush=False)``
+to abandon outstanding messages and release the writer. An interrupted flushing close
+raises ``TopicWriterStopped`` if any messages remain unacknowledged.
 
 
 Sending Messages
@@ -212,6 +221,9 @@ Sending Messages
         created_at=datetime.datetime.now(), # omit when auto_created_at=True
         metadata_items={"key": "value"},
     ))
+
+The writer splits buffered messages into gRPC requests using their serialized size,
+including message metadata.
 
 **Write and wait for server acknowledgment:**
 
@@ -259,6 +271,73 @@ For high-throughput pipelines, buffer writes and gather futures:
             raise f.exception()
 
 
+Writing by Key (Multiple Partitions)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use ``topic_client.multiwriter()`` to distribute messages by key. The writer preserves
+message order for each key as partitions split or merge. By default it chooses a routing
+strategy from the topic description. To select one explicitly, pass a ``partition_chooser``
+instance, as in this example for a topic with a fixed partition count.
+
+.. code-block:: python
+
+    with driver.topic_client.multiwriter(
+        "/local/my-topic", partition_chooser=ydb.TopicWriterPartitionByKeyKafka()
+    ) as writer:
+        writer.write(ydb.TopicWriterMessage(data="order placed", key="customer-42"))
+
+The asynchronous client uses the same routing options. Both clients accept the usual
+``codec``, ``encoders`` and ``auto_created_at`` settings.
+
+.. code-block:: python
+
+    async with driver.topic_client.multiwriter("/local/my-topic") as writer:
+        await writer.write(ydb.TopicWriterMessage(data="order placed", key="customer-42"))
+
+* ``ydb.TopicWriterPartitionByKeyBound`` selects the partition whose key range contains the
+  hashed key. This is the default when auto-partitioning is enabled or the topic reports
+  key ranges. Each partition's ``key_range`` is available through ``describe_topic()``.
+  The chooser uses MurmurHash64A by default. A custom ``key_hasher`` takes a string and returns
+  bytes to compare against the partition's ``[from_bound, to_bound)`` range.
+* ``ydb.TopicWriterPartitionByKeyKafka`` is the default for fixed-partition topics without
+  key ranges. It hashes the UTF-8 key with Murmur2 (seed ``0x9747b28c``) and uses
+  ``(hash & 0x7fffffff) % partition_count`` as an index into the sorted partition IDs.
+  Changing the partition count can move a key.
+
+Both built-in choosers require a string ``key``, which may be empty. A single-partition
+``writer()`` rejects keyed messages. To route by another message field, implement
+``ydb.TopicWriterPartitionChooser``. The writer calls ``add_partitions(partitions)`` and
+``remove_partition(partition_id)`` to update the active set. Your ``choose_partition(message)``
+returns an active partition ID.
+
+* ``max_buffer_messages`` and ``max_buffer_size_bytes`` apply across all partitions.
+  The byte limit counts uncompressed data, keys, metadata and estimated overhead.
+  A single message can take the buffer above this soft limit. A caller can retry a single
+  write rejected with ``ydb.TopicWriterBufferFullError`` using the same sequence number
+  while it still exceeds the last accepted number.
+* ``wait_init()`` returns ``None`` once the writer knows the topic's partitions.
+* With ``auto_seqno=False``, sequence numbers must be positive and strictly increasing
+  across the whole writer. Each partition uses the producer ID ``<prefix>-<partition_id>``.
+  Set ``producer_id_prefix`` to reuse those IDs across restarts. The default prefix is random.
+* ``writer_idle_timeout_sec`` controls when an idle partition writer closes (default 60 seconds).
+  The next write reopens it. A value of zero or less disables idle closure.
+* A list passed to ``write()`` is accepted one message at a time, in order. If the call
+  raises partway through, the writer continues delivering the messages already accepted.
+  The error omits the number accepted. Retrying the whole list with automatic sequence
+  numbers can duplicate those messages.
+
+After a split or merge, the writer checks which messages the server has stored and resends
+the rest with their original sequence numbers. Retries use the data and metadata captured
+when the writer accepted the message. If recovery confirms a write whose acknowledgement
+was lost, ``Written(offset=-1)`` means the message was stored and its offset is unknown.
+
+Once ``write()`` returns, the writer has accepted the message. Use ``write_with_ack()`` to
+confirm delivery, or ``flush()`` or ``close(flush=True)`` to wait for buffered writes.
+These calls raise on permanent delivery errors. An accepted write can still reach the
+server after its acknowledgement wait times out or is cancelled.
+``close(flush=False)`` abandons pending writes.
+
+
 Writer Backpressure
 ^^^^^^^^^^^^^^^^^^^
 
@@ -278,10 +357,9 @@ A message is counted as occupying the buffer from the moment it is passed to ``w
 until the server acknowledges it. Backpressure is active when **at least one** limit is set;
 setting both means either limit can trigger a wait (OR semantics).
 
-The limits are **soft**: ``write()`` blocks only if the buffer is *already* at or above the
-limit when the call starts. Once unblocked, the entire batch is admitted regardless of its
-size. This means callers that batch multiple messages in a single ``write()`` call will never
-deadlock even when the batch is larger than the limit.
+The single-partition writer uses **soft limits**. Its ``write()`` blocks only if the buffer is
+*already* at or above the limit when the call starts. Once unblocked, the writer admits the
+entire batch, even if the batch itself exceeds the limit.
 
 **Blocking behavior (default)**
 
@@ -378,7 +456,16 @@ Reader Parameters
         consumer="my-consumer",
         buffer_size_bytes=50 * 1024 * 1024,  # client-side buffer (default: 50 MB)
         buffer_release_threshold=0.5,        # see below (default: 0.5)
+        reader_name="payments-worker",       # optional diagnostic name
     )
+
+``reader_name`` identifies a logical reader in server-side diagnostics and SDK logs. If it is
+omitted or empty, the SDK generates a process-local name in the form ``reader-N``. The name
+remains unchanged when the reader reconnects. A non-empty explicit name must be unique among
+active Readers in the process and can be reused after the original Reader closes. Topic Reader
+metrics are published only when the application supplies a
+non-empty ``reader_name``. See :ref:`topic-reader-receive-metrics` for their semantics
+and attributes.
 
 ``buffer_size_bytes`` controls how many bytes the server is allowed to send before the client
 signals that it is ready for more. The server will not exceed this limit.
@@ -530,6 +617,35 @@ property:
         process(message)
     if batch.alive:
         reader.commit(batch)
+
+
+Confirming Partition Assignment
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By default the reader confirms every assigned partition immediately and reads it from the
+committed offset. To choose the start position yourself, for example from offsets stored in
+your own database, override ``on_partition_session_start`` in an event handler. No data is read
+from the partition until ``event.confirm()`` is called. It may be called later, from any thread.
+
+.. code-block:: python
+
+    class Handler(ydb.TopicReaderEvents.EventHandler):
+        def on_partition_session_start(self, event):
+            # event.committed_offset, event.read_offset and event.end_offset come from the server
+            stored = load_offset(event.topic, event.partition_id)
+            if stored is None:
+                event.confirm()
+            else:
+                event.confirm(read_offset=stored + 1, commit_offset=stored + 1)
+
+        def on_partition_session_stop(self, event):
+            forget_partition(event.topic, event.partition_id)
+
+    reader = driver.topic_client.reader("/local/my-topic", consumer="my-consumer", event_handler=Handler())
+
+``read_offset`` must not be less than the committed offset, otherwise the server closes the read
+session. ``commit_offset`` commits all messages before it. ``on_partition_session_stop`` is a
+notification: the reader confirms the stop to the server itself.
 
 
 Transactions

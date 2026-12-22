@@ -900,9 +900,19 @@ class GlobalIndex(_message.Message):
     __slots__ = []
     def __init__(self) -> None: ...
 
+class GlobalJsonIndex(_message.Message):
+    __slots__ = []
+    def __init__(self) -> None: ...
+
 class GlobalUniqueIndex(_message.Message):
     __slots__ = []
     def __init__(self) -> None: ...
+
+class GlobalVectorKMeansTreeIndex(_message.Message):
+    __slots__ = ["vector_settings"]
+    VECTOR_SETTINGS_FIELD_NUMBER: _ClassVar[int]
+    vector_settings: KMeansTreeSettings
+    def __init__(self, vector_settings: _Optional[_Union[KMeansTreeSettings, _Mapping]] = ...) -> None: ...
 
 class IndexBuildDescription(_message.Message):
     __slots__ = ["index", "path"]
@@ -936,6 +946,24 @@ class IndexBuildState(_message.Message):
     STATE_TRANSFERING_DATA: IndexBuildState.State
     STATE_UNSPECIFIED: IndexBuildState.State
     def __init__(self) -> None: ...
+
+class KMeansTreeSettings(_message.Message):
+    __slots__ = ["adaptive_clusters", "autoupdate", "clusters", "levels", "overlap_clusters", "overlap_ratio", "settings"]
+    ADAPTIVE_CLUSTERS_FIELD_NUMBER: _ClassVar[int]
+    AUTOUPDATE_FIELD_NUMBER: _ClassVar[int]
+    CLUSTERS_FIELD_NUMBER: _ClassVar[int]
+    LEVELS_FIELD_NUMBER: _ClassVar[int]
+    OVERLAP_CLUSTERS_FIELD_NUMBER: _ClassVar[int]
+    OVERLAP_RATIO_FIELD_NUMBER: _ClassVar[int]
+    SETTINGS_FIELD_NUMBER: _ClassVar[int]
+    adaptive_clusters: bool
+    autoupdate: bool
+    clusters: int
+    levels: int
+    overlap_clusters: int
+    overlap_ratio: float
+    settings: VectorIndexSettings
+    def __init__(self, settings: _Optional[_Union[VectorIndexSettings, _Mapping]] = ..., clusters: _Optional[int] = ..., levels: _Optional[int] = ..., overlap_clusters: _Optional[int] = ..., overlap_ratio: _Optional[float] = ..., adaptive_clusters: bool = ..., autoupdate: bool = ...) -> None: ...
 
 class KeepAliveRequest(_message.Message):
     __slots__ = ["operation_params", "session_id"]
@@ -1364,29 +1392,35 @@ class StrictSerializableRWModeSettings(_message.Message):
     def __init__(self) -> None: ...
 
 class TableIndex(_message.Message):
-    __slots__ = ["data_columns", "global_async_index", "global_index", "global_unique_index", "index_columns", "name"]
+    __slots__ = ["data_columns", "global_async_index", "global_index", "global_json_index", "global_unique_index", "global_vector_kmeans_tree_index", "index_columns", "name"]
     DATA_COLUMNS_FIELD_NUMBER: _ClassVar[int]
     GLOBAL_ASYNC_INDEX_FIELD_NUMBER: _ClassVar[int]
     GLOBAL_INDEX_FIELD_NUMBER: _ClassVar[int]
+    GLOBAL_JSON_INDEX_FIELD_NUMBER: _ClassVar[int]
     GLOBAL_UNIQUE_INDEX_FIELD_NUMBER: _ClassVar[int]
+    GLOBAL_VECTOR_KMEANS_TREE_INDEX_FIELD_NUMBER: _ClassVar[int]
     INDEX_COLUMNS_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     data_columns: _containers.RepeatedScalarFieldContainer[str]
     global_async_index: GlobalAsyncIndex
     global_index: GlobalIndex
+    global_json_index: GlobalJsonIndex
     global_unique_index: GlobalUniqueIndex
+    global_vector_kmeans_tree_index: GlobalVectorKMeansTreeIndex
     index_columns: _containers.RepeatedScalarFieldContainer[str]
     name: str
-    def __init__(self, name: _Optional[str] = ..., index_columns: _Optional[_Iterable[str]] = ..., global_index: _Optional[_Union[GlobalIndex, _Mapping]] = ..., global_async_index: _Optional[_Union[GlobalAsyncIndex, _Mapping]] = ..., global_unique_index: _Optional[_Union[GlobalUniqueIndex, _Mapping]] = ..., data_columns: _Optional[_Iterable[str]] = ...) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., index_columns: _Optional[_Iterable[str]] = ..., global_index: _Optional[_Union[GlobalIndex, _Mapping]] = ..., global_async_index: _Optional[_Union[GlobalAsyncIndex, _Mapping]] = ..., global_unique_index: _Optional[_Union[GlobalUniqueIndex, _Mapping]] = ..., global_vector_kmeans_tree_index: _Optional[_Union[GlobalVectorKMeansTreeIndex, _Mapping]] = ..., global_json_index: _Optional[_Union[GlobalJsonIndex, _Mapping]] = ..., data_columns: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class TableIndexDescription(_message.Message):
-    __slots__ = ["data_columns", "global_async_index", "global_index", "global_unique_index", "index_columns", "name", "size_bytes", "status"]
+    __slots__ = ["data_columns", "global_async_index", "global_index", "global_json_index", "global_unique_index", "global_vector_kmeans_tree_index", "index_columns", "name", "size_bytes", "status"]
     class Status(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = []
     DATA_COLUMNS_FIELD_NUMBER: _ClassVar[int]
     GLOBAL_ASYNC_INDEX_FIELD_NUMBER: _ClassVar[int]
     GLOBAL_INDEX_FIELD_NUMBER: _ClassVar[int]
+    GLOBAL_JSON_INDEX_FIELD_NUMBER: _ClassVar[int]
     GLOBAL_UNIQUE_INDEX_FIELD_NUMBER: _ClassVar[int]
+    GLOBAL_VECTOR_KMEANS_TREE_INDEX_FIELD_NUMBER: _ClassVar[int]
     INDEX_COLUMNS_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     SIZE_BYTES_FIELD_NUMBER: _ClassVar[int]
@@ -1397,12 +1431,14 @@ class TableIndexDescription(_message.Message):
     data_columns: _containers.RepeatedScalarFieldContainer[str]
     global_async_index: GlobalAsyncIndex
     global_index: GlobalIndex
+    global_json_index: GlobalJsonIndex
     global_unique_index: GlobalUniqueIndex
+    global_vector_kmeans_tree_index: GlobalVectorKMeansTreeIndex
     index_columns: _containers.RepeatedScalarFieldContainer[str]
     name: str
     size_bytes: int
     status: TableIndexDescription.Status
-    def __init__(self, name: _Optional[str] = ..., index_columns: _Optional[_Iterable[str]] = ..., global_index: _Optional[_Union[GlobalIndex, _Mapping]] = ..., global_async_index: _Optional[_Union[GlobalAsyncIndex, _Mapping]] = ..., global_unique_index: _Optional[_Union[GlobalUniqueIndex, _Mapping]] = ..., status: _Optional[_Union[TableIndexDescription.Status, str]] = ..., data_columns: _Optional[_Iterable[str]] = ..., size_bytes: _Optional[int] = ...) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., index_columns: _Optional[_Iterable[str]] = ..., global_index: _Optional[_Union[GlobalIndex, _Mapping]] = ..., global_async_index: _Optional[_Union[GlobalAsyncIndex, _Mapping]] = ..., global_unique_index: _Optional[_Union[GlobalUniqueIndex, _Mapping]] = ..., global_vector_kmeans_tree_index: _Optional[_Union[GlobalVectorKMeansTreeIndex, _Mapping]] = ..., global_json_index: _Optional[_Union[GlobalJsonIndex, _Mapping]] = ..., status: _Optional[_Union[TableIndexDescription.Status, str]] = ..., data_columns: _Optional[_Iterable[str]] = ..., size_bytes: _Optional[int] = ...) -> None: ...
 
 class TableProfile(_message.Message):
     __slots__ = ["caching_policy", "compaction_policy", "execution_policy", "partitioning_policy", "preset_name", "replication_policy", "storage_policy"]
@@ -1537,6 +1573,37 @@ class ValueSinceUnixEpochModeSettings(_message.Message):
     column_unit: ValueSinceUnixEpochModeSettings.Unit
     expire_after_seconds: int
     def __init__(self, column_name: _Optional[str] = ..., column_unit: _Optional[_Union[ValueSinceUnixEpochModeSettings.Unit, str]] = ..., expire_after_seconds: _Optional[int] = ...) -> None: ...
+
+class VectorIndexSettings(_message.Message):
+    __slots__ = ["metric", "vector_dimension", "vector_type"]
+    class Metric(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = []
+    class VectorType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = []
+    DISTANCE_COSINE: VectorIndexSettings.Metric
+    DISTANCE_EUCLIDEAN: VectorIndexSettings.Metric
+    DISTANCE_MANHATTAN: VectorIndexSettings.Metric
+    METRIC_FIELD_NUMBER: _ClassVar[int]
+    METRIC_UNSPECIFIED: VectorIndexSettings.Metric
+    SIMILARITY_COSINE: VectorIndexSettings.Metric
+    SIMILARITY_INNER_PRODUCT: VectorIndexSettings.Metric
+    VECTOR_DIMENSION_FIELD_NUMBER: _ClassVar[int]
+    VECTOR_TYPE_BFLOAT16: VectorIndexSettings.VectorType
+    VECTOR_TYPE_BIT: VectorIndexSettings.VectorType
+    VECTOR_TYPE_FIELD_NUMBER: _ClassVar[int]
+    VECTOR_TYPE_FLOAT: VectorIndexSettings.VectorType
+    VECTOR_TYPE_FLOAT16: VectorIndexSettings.VectorType
+    VECTOR_TYPE_FLOAT8_E4M3: VectorIndexSettings.VectorType
+    VECTOR_TYPE_FLOAT8_E5M2: VectorIndexSettings.VectorType
+    VECTOR_TYPE_INT4: VectorIndexSettings.VectorType
+    VECTOR_TYPE_INT8: VectorIndexSettings.VectorType
+    VECTOR_TYPE_UINT4: VectorIndexSettings.VectorType
+    VECTOR_TYPE_UINT8: VectorIndexSettings.VectorType
+    VECTOR_TYPE_UNSPECIFIED: VectorIndexSettings.VectorType
+    metric: VectorIndexSettings.Metric
+    vector_dimension: int
+    vector_type: VectorIndexSettings.VectorType
+    def __init__(self, metric: _Optional[_Union[VectorIndexSettings.Metric, str]] = ..., vector_type: _Optional[_Union[VectorIndexSettings.VectorType, str]] = ..., vector_dimension: _Optional[int] = ...) -> None: ...
 
 class StoreType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = []

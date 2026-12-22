@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+
+import grpc
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from ydb import issues
+from ydb import _apis, issues, resolver, QueryStrictSerializableReadWrite
 from ydb.aio import _utilities as aio_utilities
+from ydb.aio import connection as aio_connection
+from ydb.aio import pool as aio_pool
+from ydb.aio.driver import DriverConfig
 from ydb.aio.query.pool import QuerySessionPool
 from ydb.aio.query.session import QuerySession
 from ydb.aio.query.transaction import QueryTxContext
@@ -36,6 +41,85 @@ def _make_active_session():
 async def _wait_signalled(event: asyncio.Event) -> None:
     """Wait for a test signal, bounded so a regression fails the test instead of hanging the suite."""
     await asyncio.wait_for(event.wait(), timeout=5)
+
+
+class TestDiscoveryChannelRetirement(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.config = DriverConfig("localhost:2135", "/local")
+        self.cache = aio_pool.ConnectionsCache()
+        self.channel = MagicMock()
+        self.channel.close = AsyncMock()
+        with patch.object(aio_connection, "channel_factory", return_value=self.channel):
+            self.connection = aio_connection.Connection(self.config.endpoint, self.config)
+        self.cache.add(self.connection)
+        self.addAsyncCleanup(self.cache.cleanup)
+
+    async def test_cleanup_closes_channel_before_retirement_task_starts(self):
+        self.cache.retire(self.connection, self.config.grpc_channel_shutdown_timeout)
+        self.cache.retire(self.connection, self.config.grpc_channel_shutdown_timeout)
+        self.assertEqual(len(self.cache._retirement_tasks), 1)
+        self.assertEqual(self.cache.size, 0)
+
+        await self.cache.cleanup()
+
+        self.channel.close.assert_awaited_once()
+        self.assertFalse(self.cache._retirement_tasks)
+
+    async def test_failed_channel_close_releases_retirement_task(self):
+        self.channel.close.side_effect = RuntimeError("close failed")
+        with self.assertLogs("ydb.pool", level="ERROR") as logs:
+            self.cache.retire(self.connection, 0)
+            await asyncio.gather(*self.cache._retirement_tasks, return_exceptions=True)
+
+        self.assertIn("Failed to close retired channel", logs.output[0])
+        self.assertFalse(self.cache._retirement_tasks)
+
+    async def test_discovery_cancellation_closes_retired_channel(self):
+        discovery = aio_pool.Discovery(self.cache, self.config)
+        discovery._base_emergency_retry_interval = 0
+        resolving_again = asyncio.Event()
+
+        async def resolve():
+            if discovery._resolver.resolve.await_count == 1:
+                return resolver.DiscoveryResult("local", [])
+            resolving_again.set()
+            await asyncio.Future()
+
+        discovery._resolver.resolve = AsyncMock(side_effect=resolve)
+        call = MagicMock(spec=grpc.aio.Call)
+        call.done.return_value = False
+        self.connection._track_call(MagicMock(), call)
+
+        task = asyncio.create_task(discovery.run())
+        try:
+            await _wait_signalled(resolving_again)
+            self.assertEqual(self.cache.size, 0)
+            self.channel.close.assert_not_awaited()
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        call.cancel.assert_called_once()
+        self.channel.close.assert_awaited_once()
+        self.assertFalse(self.cache._retirement_tasks)
+
+    async def test_discovery_can_stop_after_recovering_from_a_failed_round(self):
+        discovery = aio_pool.Discovery(self.cache, self.config)
+        discovery._base_emergency_retry_interval = 0
+
+        async def execute():
+            if discovery.execute_discovery.await_count == 1:
+                raise RuntimeError("discovery unavailable")
+            discovery.stop()
+            return True
+
+        discovery.execute_discovery = AsyncMock(side_effect=execute)
+        await asyncio.wait_for(discovery.run(), timeout=3)
+
+        self.assertEqual(discovery.execute_discovery.await_count, 2)
+        self.assertIsNone(self.cache._fast_fail_error)
+        self.channel.close.assert_awaited_once()
 
 
 class TestAcquireTimeout(unittest.IsolatedAsyncioTestCase):
@@ -200,9 +284,11 @@ class TestSessionAttachCancellation(unittest.IsolatedAsyncioTestCase):
             entered.set()
             await asyncio.sleep(30)
 
-        with patch.object(type(session), "_attach_call", side_effect=fake_attach_call), patch.object(
-            aio_utilities, "AsyncResponseIterator", MagicMock()
-        ), patch.object(aio_utilities, "get_first_message_with_timeout", hanging_first_message):
+        with (
+            patch.object(type(session), "_attach_call", side_effect=fake_attach_call),
+            patch.object(aio_utilities, "AsyncResponseIterator", MagicMock()),
+            patch.object(aio_utilities, "get_first_message_with_timeout", hanging_first_message),
+        ):
             task = asyncio.create_task(session._attach())
             await _wait_signalled(entered)
             task.cancel()
@@ -258,6 +344,54 @@ class TestSessionAttachCancellation(unittest.IsolatedAsyncioTestCase):
 
 
 class TestQuerySessionDelete(unittest.IsolatedAsyncioTestCase):
+    async def test_pool_exit_waits_for_session_status_reader(self):
+        await self._check_pool_waits_for_status_reader()
+
+    async def test_pool_exit_waits_for_session_status_reader_when_delete_rpc_fails(self):
+        await self._check_pool_waits_for_status_reader(issues.Unavailable("DeleteSession failed"))
+
+    async def _check_pool_waits_for_status_reader(self, delete_error=None):
+        reading = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def read_status():
+            yield _apis.ydb_query.SessionState(status=issues.StatusCode.SUCCESS)
+            reading.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await asyncio.sleep(0)
+                finished.set()
+
+        stream = MagicMock()
+        stream.__aiter__.side_effect = read_status
+
+        async def create_call(session, settings=None):
+            session._session_id = "session-id"
+
+        with (
+            patch.object(QuerySession, "_create_call", autospec=True, side_effect=create_call),
+            patch.object(QuerySession, "_attach_call", new_callable=AsyncMock, return_value=stream),
+            patch.object(QuerySession, "_delete_call", new_callable=AsyncMock, side_effect=delete_error) as delete_call,
+        ):
+            async with QuerySessionPool(MagicMock(), size=1) as pool:
+                async with pool.checkout():
+                    await _wait_signalled(reading)
+
+        self.assertTrue(finished.is_set())
+        stream.cancel.assert_called_once()
+        delete_call.assert_awaited_once()
+
+    async def test_delete_without_creating_session(self):
+        session = QuerySession(MagicMock())
+        session._delete_call = AsyncMock()
+
+        await session.delete()
+        await session.delete()
+
+        self.assertTrue(session.is_closed)
+        session._delete_call.assert_not_called()
+
     async def test_closes_before_delete_call(self):
         session = QuerySession(MagicMock())
         session._session_id = "session-id"
@@ -401,3 +535,80 @@ class TestQueryTxContextExecutePoolId(unittest.IsolatedAsyncioTestCase):
             await tx.execute("SELECT 1")
 
         self.assertIsNone(captured.get("pool_id"))
+
+
+class TestStrictSerializableReadWriteAsync(unittest.IsolatedAsyncioTestCase):
+    async def test_execute_commit_timestamp_from_trailing_part(self):
+        driver = MagicMock()
+        driver._driver_config.endpoint = "localhost:2135"
+        driver._driver_config.database = "/Root/test"
+        session = MagicMock()
+        session._driver_config = driver._driver_config
+        session.session_id = "session"
+        session.node_id = None
+        session._endpoint_key = None
+        session._settings = None
+        tx = QueryTxContext(driver, session, QueryStrictSerializableReadWrite())
+
+        early = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        early.commit_timestamp.plan_step = 1
+        trailing = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        trailing.commit_timestamp.plan_step = 2
+        trailing.commit_timestamp.tx_id = 3
+
+        async def responses():
+            yield early
+            yield trailing
+
+        async def execute_call(**kwargs):
+            return responses()
+
+        with patch.object(type(tx), "_execute_call", side_effect=execute_call):
+            stream = await tx.execute("UPSERT INTO t (id) VALUES (1)", commit_tx=True)
+            self.assertIsNone(tx.commit_timestamp)
+            async for _ in stream:
+                pass
+
+        self.assertEqual((tx.commit_timestamp.plan_step, tx.commit_timestamp.tx_id), (2, 3))
+
+    async def test_interrupted_stream_does_not_publish_timestamp(self):
+        driver = MagicMock()
+        session = MagicMock()
+        session._settings = None
+        tx = QueryTxContext(driver, session, QueryStrictSerializableReadWrite())
+        part = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        part.commit_timestamp.plan_step = 4
+
+        async def responses():
+            yield part
+            raise RuntimeError("stream interrupted")
+
+        async def execute_call(**kwargs):
+            return responses()
+
+        with patch.object(type(tx), "_execute_call", side_effect=execute_call):
+            stream = await tx.execute("UPSERT INTO t (id) VALUES (1)", commit_tx=True)
+            with self.assertRaises(RuntimeError):
+                async for _ in stream:
+                    pass
+        self.assertIsNone(tx.commit_timestamp)
+
+    async def test_execute_without_commit_does_not_publish_timestamp(self):
+        driver = MagicMock()
+        session = MagicMock()
+        session._settings = None
+        tx = QueryTxContext(driver, session, QueryStrictSerializableReadWrite())
+        part = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        part.commit_timestamp.plan_step = 4
+
+        async def responses():
+            yield part
+
+        async def execute_call(**kwargs):
+            return responses()
+
+        with patch.object(type(tx), "_execute_call", side_effect=execute_call):
+            stream = await tx.execute("SELECT 1")
+            async for _ in stream:
+                pass
+        self.assertIsNone(tx.commit_timestamp)

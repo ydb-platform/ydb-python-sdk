@@ -13,7 +13,7 @@ with open("requirements.txt") as r:
 
 setuptools.setup(
     name="ydb",
-    version="3.33.2",  # AUTOVERSION
+    version="3.39.1",  # AUTOVERSION
     description="YDB Python SDK",
     author="Yandex LLC",
     author_email="ydb@yandex-team.ru",
@@ -38,6 +38,6 @@ setuptools.setup(
     install_requires=requirements,  # requirements.txt
     extras_require={
         "yc": ["yandexcloud", ],
-        "opentelemetry": ["opentelemetry-api>=1.0.0"],
+        "opentelemetry": ["opentelemetry-api>=1.12.0"],
     }
 )

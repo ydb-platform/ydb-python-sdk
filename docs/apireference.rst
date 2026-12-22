@@ -123,6 +123,29 @@ TypedValue
    :members:
    :undoc-members:
 
+ModelField
+^^^^^^^^^^
+
+.. autoclass:: ydb.ModelField
+   :members:
+   :undoc-members:
+
+ModelValue
+^^^^^^^^^^
+
+.. autoclass:: ydb.ModelValue
+   :members:
+   :undoc-members:
+
+Model Errors
+^^^^^^^^^^^^
+
+.. autoclass:: ydb.ModelDefinitionError
+   :members:
+
+.. autoclass:: ydb.ModelConversionError
+   :members:
+
 OptionalType
 ^^^^^^^^^^^^
 
@@ -247,6 +270,15 @@ Transaction Modes
     :undoc-members:
     :exclude-members: name, to_proto
 
+.. autoclass:: ydb.QueryStrictSerializableReadWrite
+    :members:
+    :inherited-members:
+    :undoc-members:
+    :exclude-members: name, to_proto
+
+.. autoclass:: ydb.VirtualTimestamp
+    :members:
+
 .. autoclass:: ydb.QuerySnapshotReadOnly
     :members:
     :inherited-members:
@@ -362,6 +394,13 @@ TableIndex
 ^^^^^^^^^^
 
 .. autoclass:: ydb.TableIndex
+   :members:
+   :undoc-members:
+
+RenameItem
+^^^^^^^^^^
+
+.. autoclass:: ydb.RenameItem
    :members:
    :undoc-members:
 
