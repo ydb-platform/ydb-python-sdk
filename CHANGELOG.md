@@ -1,3 +1,16 @@
+## 3.40.0 ##
+
+### Features
+
+* Add dataclass and Pydantic model support to Query and Table service APIs.
+
+### Bug fixes
+
+* Fix `describe_table` to preserve the server's `store_type` in the returned `TableSchemeEntry`.
+* Keep topic writers retrying when they time out waiting for the server to initialize a new stream during reconnection.
+* Fix topic writers retrying at the initial delay after consecutive connection failures. Retry delays now increase up to the configured limit and reset after a successful connection.
+* Fix silent rounding when reading YDB Decimal values with more digits than the active Python decimal context allows.
+
 ## 3.39.1 ##
 
 ### Bug fixes
