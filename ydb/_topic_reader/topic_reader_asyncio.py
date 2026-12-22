@@ -728,9 +728,7 @@ class ReaderStream:
 
         stream.write(StreamReadMessage.FromClient(client_message=init_message))
         try:
-            init_response = await stream.receive(
-                timeout=DEFAULT_INITIAL_RESPONSE_TIMEOUT
-            )  # type: StreamReadMessage.FromServer
+            init_response = await stream.receive(timeout=DEFAULT_INITIAL_RESPONSE_TIMEOUT)  # type: StreamReadMessage.FromServer
         except asyncio.TimeoutError:
             raise TopicReaderError("Timeout waiting for init response")
 

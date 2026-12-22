@@ -431,7 +431,7 @@ def _type_from_python_native(value, type_mapping=None, *, copy_shared_types=Fals
     if t in _from_python_type_map:
         return _from_python_type_map[t]
 
-    if t == list:
+    if t == list:  # noqa: E721 - Preserve equality for types with custom metaclasses.
         if len(value) == 0:
             raise ValueError(
                 "Could not map empty list to any type, please specify "
@@ -697,7 +697,6 @@ class _Row(_DotDict):
 
 
 class _LazyRowItem:
-
     __slots__ = ["_item", "_type", "_table_client_settings", "_processed", "_parser"]
 
     def __init__(self, proto_item, proto_type, table_client_settings, parser):
@@ -709,7 +708,6 @@ class _LazyRowItem:
 
     def get(self):
         if not self._processed:
-
             self._item = self._parser(self._type, self._item, self._table_client_settings)
             self._processed = True
         return self._item

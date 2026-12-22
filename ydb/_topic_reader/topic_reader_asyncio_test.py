@@ -1510,38 +1510,40 @@ class TestReaderStream:
 
         expected_message_offset = partition_session.committed_offset
 
-        stream.from_server.put_nowait(
-            StreamReadMessage.FromServer(
-                server_status=ServerStatus(ydb_status_codes_pb2.StatusIds.SUCCESS, []),
-                server_message=StreamReadMessage.ReadResponse(
-                    bytes_size=bytes_size,
-                    partition_data=[
-                        StreamReadMessage.ReadResponse.PartitionData(
-                            partition_session_id=partition_session.id,
-                            batches=[
-                                StreamReadMessage.ReadResponse.Batch(
-                                    message_data=[
-                                        StreamReadMessage.ReadResponse.MessageData(
-                                            offset=expected_message_offset,
-                                            seq_no=2,
-                                            created_at=created_at,
-                                            data=data,
-                                            uncompresed_size=len(data),
-                                            metadata_items={},
-                                            message_group_id=message_group_id,
-                                        )
-                                    ],
-                                    producer_id=producer_id,
-                                    write_session_meta=session_meta,
-                                    codec=Codec.CODEC_RAW,
-                                    written_at=written_at,
-                                )
-                            ],
-                        )
-                    ],
-                ),
-            )
-        ),
+        (
+            stream.from_server.put_nowait(
+                StreamReadMessage.FromServer(
+                    server_status=ServerStatus(ydb_status_codes_pb2.StatusIds.SUCCESS, []),
+                    server_message=StreamReadMessage.ReadResponse(
+                        bytes_size=bytes_size,
+                        partition_data=[
+                            StreamReadMessage.ReadResponse.PartitionData(
+                                partition_session_id=partition_session.id,
+                                batches=[
+                                    StreamReadMessage.ReadResponse.Batch(
+                                        message_data=[
+                                            StreamReadMessage.ReadResponse.MessageData(
+                                                offset=expected_message_offset,
+                                                seq_no=2,
+                                                created_at=created_at,
+                                                data=data,
+                                                uncompresed_size=len(data),
+                                                metadata_items={},
+                                                message_group_id=message_group_id,
+                                            )
+                                        ],
+                                        producer_id=producer_id,
+                                        write_session_meta=session_meta,
+                                        codec=Codec.CODEC_RAW,
+                                        written_at=written_at,
+                                    )
+                                ],
+                            )
+                        ],
+                    ),
+                )
+            ),
+        )
 
         await wait_condition(lambda: reader_batch_count() == initial_batch_count + 1)
 

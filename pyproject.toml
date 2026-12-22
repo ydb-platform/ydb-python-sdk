@@ -1,5 +1,28 @@
-[tool.black]
+[tool.ruff]
+target-version = "py310"
 line-length = 120
+builtins = ["_"]
+include = ["*.py", "*.pyi"]
+force-exclude = true
+extend-exclude = [".?*", "__pycache__", "_darcs", "build", "CVS", "*egg", "doc"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+exclude = [
+    "docs/**", "client/**", "dbapi/**", "persqueue/**",
+    "ydb/public/api/protos/**", "ydb/public/api/grpc/**",
+    "*_pb2.py", "*_pb2.pyi", "*_grpc.py", "ydb/default_pem.py",
+]
+dummy-variable-rgx = "^_$"
+
+[tool.ruff.lint.pycodestyle]
+max-line-length = 160
+
+[tool.ruff.lint.per-file-ignores]
+"ydb/table.py" = ["F401"]
+
+[tool.ruff.format]
+exclude = ["ydb/_grpc/v[3-6]/**"]
 
 [tool.mypy]
 python_version = "3.10"

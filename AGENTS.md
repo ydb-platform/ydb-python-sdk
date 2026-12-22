@@ -30,13 +30,10 @@ pip install -e . tox
 
 ```sh
 # Auto-fix formatting
-tox -e black-format
+tox -e format
 
-# Check formatting
-tox -e black
-
-# Style (flake8)
-tox -e style
+# Lint and check formatting
+tox -e ruff
 
 # Type checking
 tox -e mypy
@@ -44,7 +41,7 @@ tox -e mypy
 
 Before submitting a PR, run all checks and unit tests:
 ```sh
-tox -e black && tox -e style && tox -e mypy && tox -e py -- ydb -v
+tox -e ruff,mypy && tox -e py -- ydb -v
 ```
 
 ## Testing

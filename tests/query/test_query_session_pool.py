@@ -239,7 +239,6 @@ class TestQuerySessionPool:
         pool.execute_with_retries("DROP TABLE IF EXISTS test_explain")
         pool.execute_with_retries("CREATE TABLE test_explain (id Int64, PRIMARY KEY (id))")
         try:
-
             plan = pool.explain_with_retries("SELECT * FROM test_explain", result_format=QueryExplainResultFormat.STR)
             isinstance(plan, str)
             assert "FullScan" in plan

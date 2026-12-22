@@ -179,9 +179,7 @@ class TableClient(BaseTableClient["AsyncDriver"]):
     def session(self):
         return Session(self._driver, self._table_client_settings)
 
-    async def bulk_upsert(
-        self, table_path, rows, column_types=None, settings=None, *, model=None
-    ):  # pylint: disable=W0236
+    async def bulk_upsert(self, table_path, rows, column_types=None, settings=None, *, model=None):  # pylint: disable=W0236
         return await super().bulk_upsert(table_path, rows, column_types, settings, model=model)
 
     async def read_rows(self, *args, **kwargs):  # pylint: disable=W0236
@@ -648,7 +646,7 @@ class SessionPool:
 
         if self._active_count < self._size:
             self._logger.debug(
-                "Session pool is not large enough (active_count < size: %d < %d). " "will create a new session.",
+                "Session pool is not large enough (active_count < size: %d < %d). will create a new session.",
                 self._active_count,
                 self._size,
             )

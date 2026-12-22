@@ -15,27 +15,20 @@ This document has detailed instructions on how to build ydb-python-sdk from sour
 git clone https://github.com/ydb-platform/ydb-python-sdk
 ```
 
-### Run style tests
+### Run lint, formatting and type checks
 
-Use the command below to prepare `virtualenv` and to run style tests using `flake8`.
+Run the same checks as CI.
 
 ```sh
-tox -e style
+tox -e ruff,mypy
 ```
 
-### Run formatting checks
-
-Use the command below to prepare `virtualenv` and to run style tests using `black`.
-See [documentation](https://black.readthedocs.io/en/stable/) about Black project.
-
-```sh
-tox -e black
-```
-
-To automatically format code using the `black` formatting style, use the command below.
+`tox -e ruff` runs [Ruff](https://docs.astral.sh/ruff/) from the repository root,
+then checks formatting in `ydb`, `examples` and `tests` and shows any diff.
+Use the following command to apply formatting changes locally.
 
 ```sh
-tox -e black-format
+tox -e format
 ```
 
 ### Run unit tests

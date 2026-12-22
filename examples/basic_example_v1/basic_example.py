@@ -251,7 +251,8 @@ def explicit_tcl(pool, path, series_id, season_id, episode_id):
 def create_tables(pool, path):
     def callee(session):
         # Creating Series table
-        session.execute_scheme("""
+        session.execute_scheme(
+            """
                 PRAGMA TablePathPrefix("{}");
                 CREATE table `series` (
                     `series_id` Uint64,
@@ -260,10 +261,12 @@ def create_tables(pool, path):
                     `release_date` Uint64,
                     PRIMARY KEY (`series_id`)
                 )
-                """.format(path))
+                """.format(path)
+        )
 
         # Creating Seasons table
-        session.execute_scheme("""
+        session.execute_scheme(
+            """
                PRAGMA TablePathPrefix("{}");
                CREATE table `seasons` (
                    `series_id` Uint64,
@@ -273,10 +276,12 @@ def create_tables(pool, path):
                    `last_aired` Uint64,
                    PRIMARY KEY (`series_id`, `season_id`)
                )
-               """.format(path))
+               """.format(path)
+        )
 
         # Creating Episodes table
-        session.execute_scheme("""
+        session.execute_scheme(
+            """
             PRAGMA TablePathPrefix("{}");
             CREATE table `episodes` (
                 `series_id` Uint64,
@@ -286,7 +291,8 @@ def create_tables(pool, path):
                 `air_date` Uint64,
                 PRIMARY KEY (`series_id`, `season_id`, `episode_id`)
             )
-            """.format(path))
+            """.format(path)
+        )
 
     return pool.retry_operation_sync(callee)
 
@@ -347,7 +353,6 @@ def run(endpoint, database, path):
         driver.wait(timeout=5, fail_fast=True)
 
         with ydb.SessionPool(driver) as pool:
-
             ensure_path_exists(driver, database, path)
 
             # absolute path - prefix to the table's names,

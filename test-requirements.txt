@@ -1,6 +1,5 @@
 attrs==21.2.0
 bcrypt==3.2.0
-black==26.10.1
 build
 cached-property==1.5.2
 certifi==2026.10.19
@@ -37,8 +36,6 @@ urllib3==2.8.0
 websocket-client==0.59.0
 zipp==3.19.1
 aiohttp>=3.9.0
-pytest-flake8
-flake8==6.1.0
 sqlalchemy==1.4.26
 pylint-protobuf
 cython
