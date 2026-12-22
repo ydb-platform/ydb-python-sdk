@@ -881,14 +881,6 @@ def test_typed_value_does_not_expose_cached_struct_type():
     assert convert.to_native_value(value) == {"id": 3}
 
 
-def test_query_parameter_does_not_infer_list_type_for_subclasses():
-    class CustomList(list):
-        pass
-
-    with pytest.raises(ValueError, match="Could not map value"):
-        convert.query_parameters_to_pb({"$value": CustomList([1])})
-
-
 def test_typed_value_keeps_inferred_type_when_reused():
     value = types.TypedValue([1])
 

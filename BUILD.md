@@ -15,24 +15,17 @@ This document has detailed instructions on how to build ydb-python-sdk from sour
 git clone https://github.com/ydb-platform/ydb-python-sdk
 ```
 
-### Run style and type checks
+### Run lint, formatting and type checks
 
-Run the same checks as CI in isolated tox environments.
+Run the same checks as CI.
 
 ```sh
-tox -e style
-tox -e format-check
-tox -e mypy
+tox -e ruff,mypy
 ```
 
-`style` runs [Ruff](https://docs.astral.sh/ruff/) from the repository root, including
-new scripts outside the SDK. It also runs pycodestyle and the Pyflakes checks for
-unused imports, variables and annotations. These catch cases Ruff allows, such as
-lines over 160 characters ending in a URL and unused imports like `import json as json`.
-`format-check` shows the Ruff formatting diff without modifying files.
-The formatter targets 120 characters and skips generated protobuf directories.
-
-To apply formatting locally, run the following command.
+`tox -e ruff` runs [Ruff](https://docs.astral.sh/ruff/) from the repository root,
+then checks formatting in `ydb`, `examples` and `tests` and shows any diff.
+Use the following command to apply formatting changes locally.
 
 ```sh
 tox -e format

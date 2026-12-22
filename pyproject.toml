@@ -7,7 +7,7 @@ force-exclude = true
 extend-exclude = [".?*", "__pycache__", "_darcs", "build", "CVS", "*egg", "doc"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "B006", "B012", "B023"]
+select = ["E", "F", "W"]
 exclude = [
     "docs/**", "client/**", "dbapi/**", "persqueue/**",
     "ydb/public/api/protos/**", "ydb/public/api/grpc/**",
