@@ -2,6 +2,7 @@ import abc
 import logging
 import enum
 import functools
+import weakref
 from typing import (
     Any,
     Awaitable,
@@ -473,6 +474,33 @@ class BaseQueryTxContext(base.CallbackHandler, Generic[DriverT]):
             preferred_endpoint=self.session._endpoint_key,
         )
 
+    def _query_stream_callbacks(self, commit_tx: Optional[bool]):
+        # The transaction owns the stream for draining. A strong reference back
+        # would defer RPC cleanup to cyclic GC, possibly under a gRPC lock.
+        tx_ref = weakref.ref(self)
+        session = self.session
+        timestamp_tracker = base.CommitTimestampTracker(session) if commit_tx else None
+
+        def wrap_response(resp):
+            result = base.wrap_execute_query_response(
+                rpc_state=None,
+                response_pb=resp,
+                session=session,
+                tx=tx_ref(),
+                commit_tx=commit_tx,
+                settings=session._settings,
+            )
+            if timestamp_tracker is not None:
+                timestamp_tracker.observe(resp)
+            return result
+
+        def finish_commit_timestamp():
+            tx = tx_ref()
+            if tx is not None and timestamp_tracker is not None:
+                tx._commit_timestamp = timestamp_tracker.commit_timestamp
+
+        return wrap_response, finish_commit_timestamp if commit_tx else None
+
     def _move_to_beginned(self, tx_id: str) -> None:
         if self._tx_state._should_skip(QueryTxStateEnum.BEGINED) or not tx_id:
             return
@@ -695,30 +723,7 @@ class QueryTxContext(BaseQueryTxContext["SyncDriver"]):
                 settings=settings,
                 pool_id=pool_id,
             )
-        timestamp_tracker = base.CommitTimestampTracker(self.session) if commit_tx else None
-
-        def wrap_response(resp):
-            result = base.wrap_execute_query_response(
-                rpc_state=None,
-                response_pb=resp,
-                session=self.session,
-                tx=self,
-                commit_tx=commit_tx,
-                settings=self.session._settings,
-            )
-            if timestamp_tracker is not None:
-                timestamp_tracker.observe(resp)
-            return result
-
-        on_complete: Optional[Callable[[], None]] = None
-        if timestamp_tracker is not None:
-            tracker = timestamp_tracker
-
-            def finish_commit_timestamp():
-                self._commit_timestamp = tracker.commit_timestamp
-
-            on_complete = finish_commit_timestamp
-
+        wrap_response, on_complete = self._query_stream_callbacks(commit_tx)
         self._prev_stream = base.SyncResponseContextIterator(
             stream_it,
             wrap_response,

@@ -1,6 +1,5 @@
 import logging
 from typing import (
-    Callable,
     Optional,
     TYPE_CHECKING,
 )
@@ -234,30 +233,7 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
                 settings=settings,
                 pool_id=pool_id,
             )
-        timestamp_tracker = base.CommitTimestampTracker(self.session) if commit_tx else None
-
-        def wrap_response(resp):
-            result = base.wrap_execute_query_response(
-                rpc_state=None,
-                response_pb=resp,
-                session=self.session,
-                tx=self,
-                commit_tx=commit_tx,
-                settings=self.session._settings,
-            )
-            if timestamp_tracker is not None:
-                timestamp_tracker.observe(resp)
-            return result
-
-        on_complete: Optional[Callable[[], None]] = None
-        if timestamp_tracker is not None:
-            tracker = timestamp_tracker
-
-            def finish_commit_timestamp():
-                self._commit_timestamp = tracker.commit_timestamp
-
-            on_complete = finish_commit_timestamp
-
+        wrap_response, on_complete = self._query_stream_callbacks(commit_tx)
         self._prev_stream = AsyncResponseContextIterator(
             it=stream_it,
             wrapper=wrap_response,
