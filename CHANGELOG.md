@@ -1,3 +1,9 @@
+## 3.40.1 ##
+
+### Bug fixes
+
+* Fix a possible hang in `QuerySessionPool.stop()` after discarding an unread transaction result.
+
 ## 3.40.0 ##
 
 ### Features
