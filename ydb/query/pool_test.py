@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import datetime
+import gc
 import inspect
 import threading
 import time
 import unittest
+import weakref
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
@@ -25,6 +27,7 @@ from ydb import (
     VirtualTimestamp,
 )
 from ydb.aio import pool as aio_pool
+from ydb.aio.query.session import QuerySession as AsyncQuerySession
 from ydb.convert import _ResultSet, aggregate_result_sets_by_index, aggregate_result_sets_by_index_async
 from ydb.query.base import create_execute_query_request
 from ydb.query.pool import QuerySessionPool
@@ -457,6 +460,70 @@ class TestQueryTxContextExecutePoolId(unittest.TestCase):
             tx.execute("SELECT 1")
 
         self.assertIsNone(captured.get("pool_id"))
+
+
+def _session_with_query_response(is_async):
+    part = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS, result_set_index=1)
+    part.result_set.SetInParent()
+    part.exec_stats.total_duration_us = 42
+    part.commit_timestamp.plan_step = 7
+
+    async def responses():
+        yield part
+
+    rpc = AsyncMock(return_value=responses()) if is_async else MagicMock(return_value=iter([part]))
+    rpc._driver_config = driver.DriverConfig("localhost:2135", "/local")
+    session = AsyncQuerySession(rpc) if is_async else QuerySession(rpc)
+    session._session_id = "session"
+    return session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("commit_tx", [False, True])
+async def test_unread_query_stream_released_without_cyclic_gc(is_async, commit_tx):
+    session = _session_with_query_response(is_async)
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        tx = session.transaction()
+        stream = tx.execute("SELECT 1", commit_tx=commit_tx)
+        if is_async:
+            stream = await stream
+        tx_ref, stream_ref = weakref.ref(tx), weakref.ref(stream)
+        del tx, stream
+        assert tx_ref() is None
+        assert stream_ref() is None
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_query_stream_outlives_transaction(is_async):
+    session = _session_with_query_response(is_async)
+    stream = session.transaction().execute("SELECT 1", commit_tx=True)
+    if is_async:
+        results = [result async for result in await stream]
+    else:
+        results = list(stream)
+    assert [result.index for result in results] == [1]
+    assert session.last_query_stats.total_duration_us == 42
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_transaction_drains_unread_query_on_exit(is_async):
+    session = _session_with_query_response(is_async)
+    if is_async:
+        async with session.transaction() as tx:
+            await tx.execute("SELECT 1", commit_tx=True)
+    else:
+        with session.transaction() as tx:
+            tx.execute("SELECT 1", commit_tx=True)
+    assert tx.last_query_stats.total_duration_us == 42
+    assert tx.commit_timestamp.plan_step == 7
 
 
 @pytest.fixture
