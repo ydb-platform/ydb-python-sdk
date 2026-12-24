@@ -2,8 +2,8 @@ import asyncio
 from unittest import mock
 
 import pytest
-
 from ydb._grpc.common.protos import ydb_query_pb2
+
 from ydb._grpc.grpcwrapper import common_utils
 from ydb.aio.pool import ConnectionPool as AsyncConnectionPool
 from ydb.pool import ConnectionPool, ConnectionsCache

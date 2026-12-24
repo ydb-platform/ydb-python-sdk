@@ -1,40 +1,41 @@
 import abc
-import logging
 import enum
 import functools
+import logging
 import weakref
 from typing import (
+    TYPE_CHECKING,
     Any,
     Awaitable,
+    Callable,
+    ClassVar as _ClassVar,
     Generic,
     Iterable,
     Optional,
-    TYPE_CHECKING,
     TypeVar,
-    Union,
-    Callable,
+    Union as Union,
     cast,
     overload,
 )
 
-from .. import (
+from ydb import (
     _apis,
     issues,
 )
-from ..observability.tracing import SpanName, create_ydb_span, span_finish_callback
-from .._grpc.grpcwrapper import ydb_topic as _ydb_topic
-from .._grpc.grpcwrapper import ydb_query as _ydb_query
-from .._grpc.grpcwrapper.ydb_query_public_types import VirtualTimestamp
-from ..connection import _RpcState as RpcState
-from .._typing import DriverT
+from ydb._grpc.grpcwrapper import ydb_query as _ydb_query, ydb_topic as _ydb_topic
+from ydb._grpc.grpcwrapper.ydb_query_public_types import VirtualTimestamp
+from ydb._typing import DriverT
+from ydb.connection import _RpcState as RpcState
+from ydb.observability.tracing import SpanName, create_ydb_span, span_finish_callback
+from ydb.settings import BaseRequestSettings
 
 from . import base
-from ..settings import BaseRequestSettings
 
 if TYPE_CHECKING:
+    from ydb.aio.driver import Driver as AsyncDriver
+    from ydb.driver import Driver as SyncDriver
+
     from .session import BaseQuerySession
-    from ..driver import Driver as SyncDriver
-    from ..aio.driver import Driver as AsyncDriver
 
 logger = logging.getLogger(__name__)
 CallableT = TypeVar("CallableT", bound=Callable[..., Any])
@@ -49,7 +50,7 @@ class QueryTxStateEnum(enum.Enum):
 
 
 class QueryTxStateHelper(abc.ABC):
-    _VALID_TRANSITIONS = {
+    _VALID_TRANSITIONS: _ClassVar = {
         QueryTxStateEnum.NOT_INITIALIZED: [
             QueryTxStateEnum.BEGINED,
             QueryTxStateEnum.DEAD,
@@ -62,7 +63,7 @@ class QueryTxStateHelper(abc.ABC):
         QueryTxStateEnum.DEAD: [],
     }
 
-    _SKIP_TRANSITIONS = {
+    _SKIP_TRANSITIONS: _ClassVar = {
         QueryTxStateEnum.NOT_INITIALIZED: [],
         QueryTxStateEnum.BEGINED: [],
         QueryTxStateEnum.COMMITTED: [QueryTxStateEnum.COMMITTED, QueryTxStateEnum.ROLLBACKED],
@@ -93,7 +94,7 @@ def reset_tx_id_handler(func: CallableT) -> CallableT:
             tx_state.tx_id = None
             raise
 
-    return cast(CallableT, decorator)
+    return cast("CallableT", decorator)
 
 
 class QueryTxState:
@@ -112,7 +113,8 @@ class QueryTxState:
 
     def _check_invalid_transition(self, target: QueryTxStateEnum) -> None:
         if not QueryTxStateHelper.valid_transition(self._state, target):
-            raise RuntimeError(f"Transaction could not be moved from {self._state.value} to {target.value}")
+            error_message = f"Transaction could not be moved from {self._state.value} to {target.value}"
+            raise RuntimeError(error_message)
 
     def _change_state(self, target: QueryTxStateEnum) -> None:
         self._check_invalid_transition(target)
@@ -120,15 +122,15 @@ class QueryTxState:
 
     def _check_tx_ready_to_use(self) -> None:
         if QueryTxStateHelper.terminal(self._state):
-            raise RuntimeError(f"Transaction is in terminal state: {self._state.value}")
+            error_message = f"Transaction is in terminal state: {self._state.value}"
+            raise RuntimeError(error_message)
 
     def _should_skip(self, target: QueryTxStateEnum) -> bool:
         return QueryTxStateHelper.should_skip(self._state, target)
 
 
 def _construct_tx_settings(tx_state: QueryTxState) -> _ydb_query.TransactionSettings:
-    tx_settings = _ydb_query.TransactionSettings.from_public(tx_state.tx_mode)
-    return tx_settings
+    return _ydb_query.TransactionSettings.from_public(tx_state.tx_mode)
 
 
 def _create_begin_transaction_request(
@@ -136,11 +138,10 @@ def _create_begin_transaction_request(
 ) -> _apis.ydb_query.BeginTransactionRequest:
     if session.session_id is None:
         raise RuntimeError("Session is not initialized")
-    request = _ydb_query.BeginTransactionRequest(
+    return _ydb_query.BeginTransactionRequest(
         session_id=session.session_id,
         tx_settings=_construct_tx_settings(tx_state),
     ).to_proto()
-    return request
 
 
 def _create_commit_transaction_request(
@@ -256,7 +257,7 @@ class BaseQueryTxContext(base.CallbackHandler, Generic[DriverT]):
         self._prev_stream = None
         self._external_error = None
         self._last_query_stats = None
-        self._commit_timestamp: Optional[VirtualTimestamp] = None
+        self._commit_timestamp: VirtualTimestamp | None = None
 
     @property
     def _driver_config(self):
@@ -307,17 +308,17 @@ class BaseQueryTxContext(base.CallbackHandler, Generic[DriverT]):
     # Overloads for _begin_call - sync driver returns value, async driver returns Awaitable
     @overload
     def _begin_call(
-        self: "BaseQueryTxContext[SyncDriver]", settings: Optional[BaseRequestSettings]
+        self: "BaseQueryTxContext[SyncDriver]", settings: BaseRequestSettings | None
     ) -> "BaseQueryTxContext[SyncDriver]": ...
 
     @overload
     def _begin_call(
-        self: "BaseQueryTxContext[AsyncDriver]", settings: Optional[BaseRequestSettings]
+        self: "BaseQueryTxContext[AsyncDriver]", settings: BaseRequestSettings | None
     ) -> Awaitable["BaseQueryTxContext[AsyncDriver]"]: ...
 
     def _begin_call(
-        self, settings: Optional[BaseRequestSettings]
-    ) -> "Union[BaseQueryTxContext[Any], Awaitable[BaseQueryTxContext[Any]]]":
+        self, settings: BaseRequestSettings | None
+    ) -> "BaseQueryTxContext[Any] | Awaitable[BaseQueryTxContext[Any]]":
         """Begin transaction. Returns Awaitable in async context."""
         self._tx_state._check_invalid_transition(QueryTxStateEnum.BEGINED)
 
@@ -334,17 +335,17 @@ class BaseQueryTxContext(base.CallbackHandler, Generic[DriverT]):
     # Overloads for _commit_call
     @overload
     def _commit_call(
-        self: "BaseQueryTxContext[SyncDriver]", settings: Optional[BaseRequestSettings]
+        self: "BaseQueryTxContext[SyncDriver]", settings: BaseRequestSettings | None
     ) -> "BaseQueryTxContext[SyncDriver]": ...
 
     @overload
     def _commit_call(
-        self: "BaseQueryTxContext[AsyncDriver]", settings: Optional[BaseRequestSettings]
+        self: "BaseQueryTxContext[AsyncDriver]", settings: BaseRequestSettings | None
     ) -> Awaitable["BaseQueryTxContext[AsyncDriver]"]: ...
 
     def _commit_call(
-        self, settings: Optional[BaseRequestSettings]
-    ) -> "Union[BaseQueryTxContext[Any], Awaitable[BaseQueryTxContext[Any]]]":
+        self, settings: BaseRequestSettings | None
+    ) -> "BaseQueryTxContext[Any] | Awaitable[BaseQueryTxContext[Any]]":
         """Commit transaction. Returns Awaitable in async context."""
         self._check_external_error_set()
         self._tx_state._check_invalid_transition(QueryTxStateEnum.COMMITTED)
@@ -362,17 +363,17 @@ class BaseQueryTxContext(base.CallbackHandler, Generic[DriverT]):
     # Overloads for _rollback_call
     @overload
     def _rollback_call(
-        self: "BaseQueryTxContext[SyncDriver]", settings: Optional[BaseRequestSettings]
+        self: "BaseQueryTxContext[SyncDriver]", settings: BaseRequestSettings | None
     ) -> "BaseQueryTxContext[SyncDriver]": ...
 
     @overload
     def _rollback_call(
-        self: "BaseQueryTxContext[AsyncDriver]", settings: Optional[BaseRequestSettings]
+        self: "BaseQueryTxContext[AsyncDriver]", settings: BaseRequestSettings | None
     ) -> Awaitable["BaseQueryTxContext[AsyncDriver]"]: ...
 
     def _rollback_call(
-        self, settings: Optional[BaseRequestSettings]
-    ) -> "Union[BaseQueryTxContext[Any], Awaitable[BaseQueryTxContext[Any]]]":
+        self, settings: BaseRequestSettings | None
+    ) -> "BaseQueryTxContext[Any] | Awaitable[BaseQueryTxContext[Any]]":
         """Rollback transaction. Returns Awaitable in async context."""
         self._check_external_error_set()
         self._tx_state._check_invalid_transition(QueryTxStateEnum.ROLLBACKED)
@@ -392,54 +393,54 @@ class BaseQueryTxContext(base.CallbackHandler, Generic[DriverT]):
     def _execute_call(
         self: "BaseQueryTxContext[SyncDriver]",
         query: str,
-        parameters: Optional[dict],
-        commit_tx: Optional[bool],
-        syntax: Optional[base.QuerySyntax],
-        exec_mode: Optional[base.QueryExecMode],
-        stats_mode: Optional[base.QueryStatsMode],
-        schema_inclusion_mode: Optional[base.QuerySchemaInclusionMode],
-        result_set_format: Optional[base.QueryResultSetFormat],
-        arrow_format_settings: Optional[base.ArrowFormatSettings],
-        concurrent_result_sets: Optional[bool],
-        settings: Optional[BaseRequestSettings],
-        pool_id: Optional[str],
+        parameters: dict | None,
+        commit_tx: bool | None,
+        syntax: base.QuerySyntax | None,
+        exec_mode: base.QueryExecMode | None,
+        stats_mode: base.QueryStatsMode | None,
+        schema_inclusion_mode: base.QuerySchemaInclusionMode | None,
+        result_set_format: base.QueryResultSetFormat | None,
+        arrow_format_settings: base.ArrowFormatSettings | None,
+        concurrent_result_sets: bool | None,
+        settings: BaseRequestSettings | None,
+        pool_id: str | None,
     ) -> Iterable[_apis.ydb_query.ExecuteQueryResponsePart]: ...
 
     @overload
     def _execute_call(
         self: "BaseQueryTxContext[AsyncDriver]",
         query: str,
-        parameters: Optional[dict],
-        commit_tx: Optional[bool],
-        syntax: Optional[base.QuerySyntax],
-        exec_mode: Optional[base.QueryExecMode],
-        stats_mode: Optional[base.QueryStatsMode],
-        schema_inclusion_mode: Optional[base.QuerySchemaInclusionMode],
-        result_set_format: Optional[base.QueryResultSetFormat],
-        arrow_format_settings: Optional[base.ArrowFormatSettings],
-        concurrent_result_sets: Optional[bool],
-        settings: Optional[BaseRequestSettings],
-        pool_id: Optional[str],
+        parameters: dict | None,
+        commit_tx: bool | None,
+        syntax: base.QuerySyntax | None,
+        exec_mode: base.QueryExecMode | None,
+        stats_mode: base.QueryStatsMode | None,
+        schema_inclusion_mode: base.QuerySchemaInclusionMode | None,
+        result_set_format: base.QueryResultSetFormat | None,
+        arrow_format_settings: base.ArrowFormatSettings | None,
+        concurrent_result_sets: bool | None,
+        settings: BaseRequestSettings | None,
+        pool_id: str | None,
     ) -> Awaitable[Iterable[_apis.ydb_query.ExecuteQueryResponsePart]]: ...
 
     def _execute_call(
         self,
         query: str,
-        parameters: Optional[dict],
-        commit_tx: Optional[bool],
-        syntax: Optional[base.QuerySyntax],
-        exec_mode: Optional[base.QueryExecMode],
-        stats_mode: Optional[base.QueryStatsMode],
-        schema_inclusion_mode: Optional[base.QuerySchemaInclusionMode],
-        result_set_format: Optional[base.QueryResultSetFormat],
-        arrow_format_settings: Optional[base.ArrowFormatSettings],
-        concurrent_result_sets: Optional[bool],
-        settings: Optional[BaseRequestSettings],
-        pool_id: Optional[str],
-    ) -> Union[
-        Iterable[_apis.ydb_query.ExecuteQueryResponsePart],
-        Awaitable[Iterable[_apis.ydb_query.ExecuteQueryResponsePart]],
-    ]:
+        parameters: dict | None,
+        commit_tx: bool | None,
+        syntax: base.QuerySyntax | None,
+        exec_mode: base.QueryExecMode | None,
+        stats_mode: base.QueryStatsMode | None,
+        schema_inclusion_mode: base.QuerySchemaInclusionMode | None,
+        result_set_format: base.QueryResultSetFormat | None,
+        arrow_format_settings: base.ArrowFormatSettings | None,
+        concurrent_result_sets: bool | None,
+        settings: BaseRequestSettings | None,
+        pool_id: str | None,
+    ) -> (
+        Iterable[_apis.ydb_query.ExecuteQueryResponsePart]
+        | Awaitable[Iterable[_apis.ydb_query.ExecuteQueryResponsePart]]
+    ):
         self._tx_state._check_tx_ready_to_use()
         self._check_external_error_set()
 
@@ -474,7 +475,7 @@ class BaseQueryTxContext(base.CallbackHandler, Generic[DriverT]):
             preferred_endpoint=self.session._endpoint_key,
         )
 
-    def _query_stream_callbacks(self, commit_tx: Optional[bool]):
+    def _query_stream_callbacks(self, commit_tx: bool | None):
         # The transaction owns the stream for draining. A strong reference back
         # would defer RPC cleanup to cyclic GC, possibly under a gRPC lock.
         tx_ref = weakref.ref(self)
@@ -618,7 +619,7 @@ class QueryTxContext(BaseQueryTxContext["SyncDriver"]):
                 self._execute_callbacks_sync(base.TxEvent.AFTER_COMMIT, exc=None)
             except BaseException as e:  # TODO: probably should be less wide
                 self._execute_callbacks_sync(base.TxEvent.AFTER_COMMIT, exc=e)
-                raise e
+                raise
 
     def rollback(self, settings: Optional[BaseRequestSettings] = None) -> None:
         """Calls rollback on a transaction if it is open otherwise is no-op. If transaction execution
@@ -650,7 +651,7 @@ class QueryTxContext(BaseQueryTxContext["SyncDriver"]):
                 self._execute_callbacks_sync(base.TxEvent.AFTER_ROLLBACK, exc=None)
             except BaseException as e:  # TODO: probably should be less wide
                 self._execute_callbacks_sync(base.TxEvent.AFTER_ROLLBACK, exc=e)
-                raise e
+                raise
 
     def execute(
         self,

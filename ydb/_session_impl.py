@@ -1,6 +1,8 @@
 import functools
+
 from google.protobuf.empty_pb2 import Empty
-from . import issues, types, _apis, convert, scheme, operation, _utilities
+
+from . import _apis, _utilities, convert, issues, operation, scheme, types
 
 X_YDB_SERVER_HINTS = "x-ydb-server-hints"
 X_YDB_SESSION_CLOSE = "session-close"
@@ -44,7 +46,7 @@ def prepare_request_factory(session_state, yql_text):
 
 class AlterTableOperation(operation.Operation):
     def __init__(self, rpc_state, response_pb, driver):
-        super(AlterTableOperation, self).__init__(rpc_state, response_pb, driver)
+        super().__init__(rpc_state, response_pb, driver)
         self.ready = response_pb.operation.ready
 
 
@@ -73,7 +75,7 @@ def explain_data_query_request_factory(session_state, yql_text):
     return request
 
 
-class _ExplainResponse(object):
+class _ExplainResponse:
     def __init__(self, ast, plan):
         self.query_ast = ast
         self.query_plan = plan
@@ -165,10 +167,9 @@ def explicit_partitions_factory(primary_key, columns, split_points):
     return explicit_partitions
 
 
-def create_table_request_factory(session_state, path, table_description):
+def create_table_request_factory(session_state, path, table_description):  # noqa: C901, PLR0912
     if isinstance(table_description, _apis.ydb_table.CreateTableRequest):
-        request = session_state.attach_request(table_description)
-        return request
+        return session_state.attach_request(table_description)
 
     request = _apis.ydb_table.CreateTableRequest()
     request.path = path
@@ -273,7 +274,7 @@ def describe_system_view_request_factory(path, settings=None):
     return request
 
 
-def alter_table_request_factory(
+def alter_table_request_factory(  # noqa: C901, PLR0912
     session_state,
     path,
     add_columns,
@@ -346,7 +347,7 @@ def alter_table_request_factory(
     return request
 
 
-def read_table_request_factory(
+def read_table_request_factory(  # noqa: C901, PLR0912
     session_state,
     path,
     key_range=None,
@@ -431,7 +432,7 @@ def wrap_read_table_response(response, type_mapping=None):
     )
 
 
-class SessionState(object):
+class SessionState:
     def __init__(self, table_client_settings, type_mapping=None):
         self._session_id = None
         self._query_cache = _utilities.LRUCache(1000)

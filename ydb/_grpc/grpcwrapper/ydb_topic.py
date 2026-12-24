@@ -4,31 +4,31 @@ import datetime
 import enum
 import typing
 from dataclasses import dataclass, field
-from typing import List, Union, Dict, Optional
+from typing import List, Optional, Union
 
 from google.protobuf.message import Message
 
+from ydb import issues, scheme
+
 from . import ydb_topic_public_types
-from ... import scheme
-from ... import issues
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from ..v4.protos import ydb_scheme_pb2, ydb_topic_pb2
+    from ydb._grpc.v4.protos import ydb_scheme_pb2, ydb_topic_pb2
 else:
-    from ..common.protos import ydb_scheme_pb2, ydb_topic_pb2
+    from ydb._grpc.common.protos import ydb_scheme_pb2, ydb_topic_pb2
 
 from .common_utils import (
     IFromProto,
     IFromProtoWithProtoType,
+    IFromPublic,
     IToProto,
     IToPublic,
-    IFromPublic,
     ServerStatus,
     UnknownGrpcMessageError,
+    datetime_from_proto_timestamp,
     proto_duration_from_timedelta,
     proto_timestamp_from_datetime,
-    datetime_from_proto_timestamp,
     timedelta_from_proto_duration,
 )
 
@@ -41,14 +41,14 @@ class Codec(int, IToPublic, IFromPublic):
     CODEC_ZSTD = 4
 
     @staticmethod
-    def from_proto_iterable(codecs: typing.Iterable[int]) -> List["Codec"]:
+    def from_proto_iterable(codecs: typing.Iterable[int]) -> list[Codec]:
         return [Codec(int(codec)) for codec in codecs]
 
     def to_public(self) -> ydb_topic_public_types.PublicCodec:
         return ydb_topic_public_types.PublicCodec(int(self))
 
     @staticmethod
-    def from_public(codec: Union[ydb_topic_public_types.PublicCodec, int]) -> "Codec":
+    def from_public(codec: ydb_topic_public_types.PublicCodec | int) -> Codec:
         return Codec(int(codec))
 
 
@@ -59,7 +59,7 @@ class SupportedCodecs(
     IToPublic,
     IFromPublic,
 ):
-    codecs: List[Codec]
+    codecs: list[Codec]
 
     def to_proto(self) -> ydb_topic_pb2.SupportedCodecs:
         return ydb_topic_pb2.SupportedCodecs(
@@ -67,7 +67,7 @@ class SupportedCodecs(
         )
 
     @staticmethod
-    def from_proto(msg: Optional[ydb_topic_pb2.SupportedCodecs]) -> "SupportedCodecs":
+    def from_proto(msg: ydb_topic_pb2.SupportedCodecs | None) -> SupportedCodecs:
         if msg is None:
             return SupportedCodecs(codecs=[])
 
@@ -75,13 +75,13 @@ class SupportedCodecs(
             codecs=Codec.from_proto_iterable(msg.codecs),
         )
 
-    def to_public(self) -> List[ydb_topic_public_types.PublicCodec]:
+    def to_public(self) -> list[ydb_topic_public_types.PublicCodec]:
         return list(map(Codec.to_public, self.codecs))
 
     @staticmethod
     def from_public(
-        codecs: Optional[List[Union[ydb_topic_public_types.PublicCodec, int]]],
-    ) -> Optional["SupportedCodecs"]:
+        codecs: list[ydb_topic_public_types.PublicCodec | int] | None,
+    ) -> SupportedCodecs | None:
         if codecs is None:
             return None
 
@@ -94,17 +94,18 @@ class OffsetsRange(IFromProto["ydb_topic_pb2.OffsetsRange", "OffsetsRange"], ITo
     half-opened interval, include [start, end) offsets
     """
 
-    __slots__ = ("start", "end")
+    __slots__ = ("end", "start")
 
     start: int  # first offset
     end: int  # offset after last, included to range
 
     def __post_init__(self):
         if self.end < self.start:
-            raise ValueError("offset end must be not less then start. Got start=%s end=%s" % (self.start, self.end))
+            error_message = f"offset end must be not less then start. Got start={self.start!s} end={self.end!s}"
+            raise ValueError(error_message)
 
     @staticmethod
-    def from_proto(msg: ydb_topic_pb2.OffsetsRange) -> "OffsetsRange":
+    def from_proto(msg: ydb_topic_pb2.OffsetsRange) -> OffsetsRange:
         return OffsetsRange(
             start=msg.start,
             end=msg.end,
@@ -116,7 +117,7 @@ class OffsetsRange(IFromProto["ydb_topic_pb2.OffsetsRange", "OffsetsRange"], ITo
             end=self.end,
         )
 
-    def is_intersected_with(self, other: "OffsetsRange") -> bool:
+    def is_intersected_with(self, other: OffsetsRange) -> bool:
         return (
             self.start <= other.start < self.end
             or self.start < other.end <= self.end
@@ -137,10 +138,10 @@ class UpdateTokenRequest(IToProto):
 
 @dataclass
 class UpdateTokenResponse(IFromProto["ydb_topic_pb2.UpdateTokenResponse", "UpdateTokenResponse"]):
-    status: Optional[ServerStatus] = None
+    status: ServerStatus | None = None
 
     @staticmethod
-    def from_proto(msg: ydb_topic_pb2.UpdateTokenResponse) -> "UpdateTokenResponse":
+    def from_proto(msg: ydb_topic_pb2.UpdateTokenResponse) -> UpdateTokenResponse:  # noqa: ARG004 - Required conversion signature.
         return UpdateTokenResponse()
 
 
@@ -150,7 +151,7 @@ class CommitOffsetRequest(IToProto):
     consumer: str
     partition_id: int
     offset: int
-    read_session_id: Optional[str]
+    read_session_id: str | None
 
     def to_proto(self) -> ydb_topic_pb2.CommitOffsetRequest:
         return ydb_topic_pb2.CommitOffsetRequest(
@@ -184,8 +185,8 @@ class StreamWriteMessage:
     class InitRequest(IToProto):
         path: str
         producer_id: str
-        write_session_meta: typing.Dict[str, str]
-        partitioning: "StreamWriteMessage.PartitioningType"
+        write_session_meta: dict[str, str]
+        partitioning: StreamWriteMessage.PartitioningType
         get_last_seq_no: bool
 
         def to_proto(self) -> ydb_topic_pb2.StreamWriteMessage.InitRequest:
@@ -211,20 +212,19 @@ class StreamWriteMessage:
 
     @dataclass
     class InitResponse(IFromProto["ydb_topic_pb2.StreamWriteMessage.InitResponse", "StreamWriteMessage.InitResponse"]):
-        last_seq_no: Union[int, None]
+        last_seq_no: int | None
         session_id: str
         partition_id: int
-        supported_codecs: typing.List[int]
-        status: Optional[ServerStatus] = None
+        supported_codecs: list[int]
+        status: ServerStatus | None = None
 
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamWriteMessage.InitResponse,
-        ) -> "StreamWriteMessage.InitResponse":
+        ) -> StreamWriteMessage.InitResponse:
             codecs = []  # type: typing.List[int]
             if msg.supported_codecs:
-                for codec in msg.supported_codecs.codecs:
-                    codecs.append(codec)
+                codecs.extend(msg.supported_codecs.codecs)
 
             return StreamWriteMessage.InitResponse(
                 last_seq_no=msg.last_seq_no,
@@ -235,9 +235,9 @@ class StreamWriteMessage:
 
     @dataclass
     class WriteRequest(IToProto):
-        messages: typing.List["StreamWriteMessage.WriteRequest.MessageData"]
+        messages: list[StreamWriteMessage.WriteRequest.MessageData]
         codec: int
-        tx_identity: Optional[TransactionIdentity]
+        tx_identity: TransactionIdentity | None
 
         @dataclass
         class MessageData(IToProto):
@@ -245,8 +245,8 @@ class StreamWriteMessage:
             created_at: datetime.datetime
             data: bytes
             uncompressed_size: int
-            partitioning: "StreamWriteMessage.PartitioningType"
-            metadata_items: Dict[str, bytes]
+            partitioning: StreamWriteMessage.PartitioningType
+            metadata_items: dict[str, bytes]
 
             def to_proto(
                 self,
@@ -290,14 +290,14 @@ class StreamWriteMessage:
         IFromProto["ydb_topic_pb2.StreamWriteMessage.WriteResponse", "StreamWriteMessage.WriteResponse"]
     ):
         partition_id: int
-        acks: typing.List["StreamWriteMessage.WriteResponse.WriteAck"]
-        write_statistics: "StreamWriteMessage.WriteResponse.WriteStatistics"
-        status: Optional[ServerStatus] = field(default=None)
+        acks: list[StreamWriteMessage.WriteResponse.WriteAck]
+        write_statistics: StreamWriteMessage.WriteResponse.WriteStatistics
+        status: ServerStatus | None = field(default=None)
 
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamWriteMessage.WriteResponse,
-        ) -> "StreamWriteMessage.WriteResponse":
+        ) -> StreamWriteMessage.WriteResponse:
             acks = []
             for proto_ack in msg.acks:
                 ack = StreamWriteMessage.WriteResponse.WriteAck.from_proto(proto_ack)
@@ -324,21 +324,23 @@ class StreamWriteMessage:
             ]
         ):
             seq_no: int
-            message_write_status: Union[
-                "StreamWriteMessage.WriteResponse.WriteAck.StatusWritten",
-                "StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped",
-                "StreamWriteMessage.WriteResponse.WriteAck.StatusWrittenInTx",
-                int,
-            ]
+            message_write_status: (
+                StreamWriteMessage.WriteResponse.WriteAck.StatusWritten
+                | StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped
+                | StreamWriteMessage.WriteResponse.WriteAck.StatusWrittenInTx
+                | int
+            )
 
             @classmethod
-            def from_proto(cls, proto_ack: ydb_topic_pb2.StreamWriteMessage.WriteResponse.WriteAck):
-                message_write_status: Union[
-                    StreamWriteMessage.WriteResponse.WriteAck.StatusWritten,
-                    StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped,
-                    StreamWriteMessage.WriteResponse.WriteAck.StatusWrittenInTx,
-                    int,
-                ]
+            def from_proto(
+                cls, proto_ack: ydb_topic_pb2.StreamWriteMessage.WriteResponse.WriteAck
+            ) -> StreamWriteMessage.WriteResponse.WriteAck:
+                message_write_status: (
+                    StreamWriteMessage.WriteResponse.WriteAck.StatusWritten
+                    | StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped
+                    | StreamWriteMessage.WriteResponse.WriteAck.StatusWrittenInTx
+                    | int
+                )
                 if proto_ack.HasField("written"):
                     message_write_status = StreamWriteMessage.WriteResponse.WriteAck.StatusWritten(
                         proto_ack.written.offset
@@ -372,10 +374,7 @@ class StreamWriteMessage:
 
             @dataclass
             class StatusSkipped:
-                reason: Union[
-                    "StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped.Reason",
-                    int,
-                ]
+                reason: StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped.Reason | int
 
                 class Reason(enum.Enum):
                     UNSPECIFIED = 0
@@ -384,7 +383,7 @@ class StreamWriteMessage:
                     @classmethod
                     def from_protobuf_code(
                         cls, code: int
-                    ) -> Union["StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped.Reason", int]:
+                    ) -> StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped.Reason | int:
                         try:
                             return StreamWriteMessage.WriteResponse.WriteAck.StatusSkipped.Reason(code)
                         except ValueError:
@@ -410,9 +409,9 @@ class StreamWriteMessage:
 
     @dataclass
     class FromClient(IToProto):
-        value: "WriterMessagesFromClientToServer"
+        value: WriterMessagesFromClientToServer
 
-        def __init__(self, value: "WriterMessagesFromClientToServer"):
+        def __init__(self, value: WriterMessagesFromClientToServer):
             self.value = value
 
         def to_proto(self) -> Message:
@@ -425,12 +424,13 @@ class StreamWriteMessage:
             elif isinstance(value, UpdateTokenRequest):
                 res.update_token_request.CopyFrom(value.to_proto())
             else:
-                raise Exception("Unknown outcoming grpc message: %s" % value)
+                error_message = f"Unknown outcoming grpc message: {value!s}"
+                raise Exception(error_message)
             return res
 
     class FromServer(IFromProto["ydb_topic_pb2.StreamWriteMessage.FromServer", "WriterMessagesFromServerToClient"]):
         @staticmethod
-        def from_proto(msg: ydb_topic_pb2.StreamWriteMessage.FromServer) -> "WriterMessagesFromServerToClient":
+        def from_proto(msg: ydb_topic_pb2.StreamWriteMessage.FromServer) -> WriterMessagesFromServerToClient:
             message_type = msg.WhichOneof("server_message")
             res: WriterMessagesFromServerToClient
             if message_type == "write_response":
@@ -440,8 +440,9 @@ class StreamWriteMessage:
             elif message_type == "update_token_response":
                 res = UpdateTokenResponse.from_proto(msg.update_token_response)
             else:
-                # todo log instead of exception - for allow add messages in the future
-                raise UnknownGrpcMessageError("Unexpected proto message: %s" % msg)
+                # TODO: log instead of exception - for allow add messages in the future
+                error_message = f"Unexpected proto message: {msg!s}"
+                raise UnknownGrpcMessageError(error_message)
 
             res.status = ServerStatus(msg.status, msg.issues)
             return res
@@ -474,7 +475,7 @@ class StreamReadMessage:
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamReadMessage.PartitionSession,
-        ) -> "StreamReadMessage.PartitionSession":
+        ) -> StreamReadMessage.PartitionSession:
             return StreamReadMessage.PartitionSession(
                 partition_session_id=msg.partition_session_id,
                 path=msg.path,
@@ -483,10 +484,10 @@ class StreamReadMessage:
 
     @dataclass
     class InitRequest(IToProto):
-        topics_read_settings: List["StreamReadMessage.InitRequest.TopicReadSettings"]
-        consumer: Optional[str]
+        topics_read_settings: list[StreamReadMessage.InitRequest.TopicReadSettings]
+        consumer: str | None
         auto_partitioning_support: bool
-        reader_name: Optional[str] = None
+        reader_name: str | None = None
 
         def to_proto(self) -> ydb_topic_pb2.StreamReadMessage.InitRequest:
             res = ydb_topic_pb2.StreamReadMessage.InitRequest()
@@ -502,9 +503,9 @@ class StreamReadMessage:
         @dataclass
         class TopicReadSettings(IToProto):
             path: str
-            partition_ids: List[int] = field(default_factory=list)
-            max_lag: Optional[datetime.timedelta] = None
-            read_from: Optional[datetime.datetime] = None
+            partition_ids: list[int] = field(default_factory=list)
+            max_lag: datetime.timedelta | None = None
+            read_from: datetime.datetime | None = None
 
             def to_proto(
                 self,
@@ -523,7 +524,7 @@ class StreamReadMessage:
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamReadMessage.InitResponse,
-        ) -> "StreamReadMessage.InitResponse":
+        ) -> StreamReadMessage.InitResponse:
             return StreamReadMessage.InitResponse(session_id=msg.session_id)
 
     @dataclass
@@ -537,13 +538,13 @@ class StreamReadMessage:
 
     @dataclass
     class ReadResponse(IFromProto["ydb_topic_pb2.StreamReadMessage.ReadResponse", "StreamReadMessage.ReadResponse"]):
-        partition_data: List["StreamReadMessage.ReadResponse.PartitionData"]
+        partition_data: list[StreamReadMessage.ReadResponse.PartitionData]
         bytes_size: int
 
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamReadMessage.ReadResponse,
-        ) -> "StreamReadMessage.ReadResponse":
+        ) -> StreamReadMessage.ReadResponse:
             partition_data = []
             for proto_partition_data in msg.partition_data:
                 partition_data.append(StreamReadMessage.ReadResponse.PartitionData.from_proto(proto_partition_data))
@@ -565,12 +566,12 @@ class StreamReadMessage:
             data: bytes
             uncompresed_size: int
             message_group_id: str
-            metadata_items: Dict[str, bytes]
+            metadata_items: dict[str, bytes]
 
             @staticmethod
             def from_proto(
                 msg: ydb_topic_pb2.StreamReadMessage.ReadResponse.MessageData,
-            ) -> "StreamReadMessage.ReadResponse.MessageData":
+            ) -> StreamReadMessage.ReadResponse.MessageData:
                 metadata_items = {meta.key: meta.value for meta in msg.metadata_items}
                 return StreamReadMessage.ReadResponse.MessageData(
                     offset=msg.offset,
@@ -589,16 +590,16 @@ class StreamReadMessage:
                 "StreamReadMessage.ReadResponse.Batch",
             ]
         ):
-            message_data: List["StreamReadMessage.ReadResponse.MessageData"]
+            message_data: list[StreamReadMessage.ReadResponse.MessageData]
             producer_id: str
-            write_session_meta: Dict[str, str]
+            write_session_meta: dict[str, str]
             codec: int
             written_at: datetime.datetime
 
             @staticmethod
             def from_proto(
                 msg: ydb_topic_pb2.StreamReadMessage.ReadResponse.Batch,
-            ) -> "StreamReadMessage.ReadResponse.Batch":
+            ) -> StreamReadMessage.ReadResponse.Batch:
                 message_data = []
                 for message in msg.message_data:
                     message_data.append(StreamReadMessage.ReadResponse.MessageData.from_proto(message))
@@ -618,12 +619,12 @@ class StreamReadMessage:
             ]
         ):
             partition_session_id: int
-            batches: List["StreamReadMessage.ReadResponse.Batch"]
+            batches: list[StreamReadMessage.ReadResponse.Batch]
 
             @staticmethod
             def from_proto(
                 msg: ydb_topic_pb2.StreamReadMessage.ReadResponse.PartitionData,
-            ) -> "StreamReadMessage.ReadResponse.PartitionData":
+            ) -> StreamReadMessage.ReadResponse.PartitionData:
                 batches = []
                 for proto_batch in msg.batches:
                     batches.append(StreamReadMessage.ReadResponse.Batch.from_proto(proto_batch))
@@ -637,7 +638,7 @@ class StreamReadMessage:
         commit_offsets: List["PartitionCommitOffset"]
 
         def to_proto(self) -> ydb_topic_pb2.StreamReadMessage.CommitOffsetRequest:
-            res = ydb_topic_pb2.StreamReadMessage.CommitOffsetRequest(
+            return ydb_topic_pb2.StreamReadMessage.CommitOffsetRequest(
                 commit_offsets=list(
                     map(
                         StreamReadMessage.CommitOffsetRequest.PartitionCommitOffset.to_proto,
@@ -645,21 +646,19 @@ class StreamReadMessage:
                     )
                 ),
             )
-            return res
 
         @dataclass
         class PartitionCommitOffset(IToProto):
             partition_session_id: int
-            offsets: List["OffsetsRange"]
+            offsets: list[OffsetsRange]
 
             def to_proto(
                 self,
             ) -> ydb_topic_pb2.StreamReadMessage.CommitOffsetRequest.PartitionCommitOffset:
-                res = ydb_topic_pb2.StreamReadMessage.CommitOffsetRequest.PartitionCommitOffset(
+                return ydb_topic_pb2.StreamReadMessage.CommitOffsetRequest.PartitionCommitOffset(
                     partition_session_id=self.partition_session_id,
                     offsets=list(map(OffsetsRange.to_proto, self.offsets)),
                 )
-                return res
 
     @dataclass
     class CommitOffsetResponse(
@@ -668,12 +667,12 @@ class StreamReadMessage:
             "StreamReadMessage.CommitOffsetResponse",
         ]
     ):
-        partitions_committed_offsets: List["StreamReadMessage.CommitOffsetResponse.PartitionCommittedOffset"]
+        partitions_committed_offsets: list[StreamReadMessage.CommitOffsetResponse.PartitionCommittedOffset]
 
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamReadMessage.CommitOffsetResponse,
-        ) -> "StreamReadMessage.CommitOffsetResponse":
+        ) -> StreamReadMessage.CommitOffsetResponse:
             return StreamReadMessage.CommitOffsetResponse(
                 partitions_committed_offsets=list(
                     map(
@@ -696,7 +695,7 @@ class StreamReadMessage:
             @staticmethod
             def from_proto(
                 msg: ydb_topic_pb2.StreamReadMessage.CommitOffsetResponse.PartitionCommittedOffset,
-            ) -> "StreamReadMessage.CommitOffsetResponse.PartitionCommittedOffset":
+            ) -> StreamReadMessage.CommitOffsetResponse.PartitionCommittedOffset:
                 return StreamReadMessage.CommitOffsetResponse.PartitionCommittedOffset(
                     partition_session_id=msg.partition_session_id,
                     committed_offset=msg.committed_offset,
@@ -719,14 +718,14 @@ class StreamReadMessage:
         ]
     ):
         partition_session_id: int
-        partition_offsets: "OffsetsRange"
+        partition_offsets: OffsetsRange
         committed_offset: int
-        write_time_high_watermark: Optional[datetime.datetime]
+        write_time_high_watermark: datetime.datetime | None
 
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamReadMessage.PartitionSessionStatusResponse,
-        ) -> "StreamReadMessage.PartitionSessionStatusResponse":
+        ) -> StreamReadMessage.PartitionSessionStatusResponse:
             return StreamReadMessage.PartitionSessionStatusResponse(
                 partition_session_id=msg.partition_session_id,
                 partition_offsets=OffsetsRange.from_proto(msg.partition_offsets),
@@ -741,14 +740,14 @@ class StreamReadMessage:
             "StreamReadMessage.StartPartitionSessionRequest",
         ]
     ):
-        partition_session: "StreamReadMessage.PartitionSession"
+        partition_session: StreamReadMessage.PartitionSession
         committed_offset: int
-        partition_offsets: "OffsetsRange"
+        partition_offsets: OffsetsRange
 
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamReadMessage.StartPartitionSessionRequest,
-        ) -> "StreamReadMessage.StartPartitionSessionRequest":
+        ) -> StreamReadMessage.StartPartitionSessionRequest:
             return StreamReadMessage.StartPartitionSessionRequest(
                 partition_session=StreamReadMessage.PartitionSession.from_proto(msg.partition_session),
                 committed_offset=msg.committed_offset,
@@ -758,8 +757,8 @@ class StreamReadMessage:
     @dataclass
     class StartPartitionSessionResponse(IToProto):
         partition_session_id: int
-        read_offset: Optional[int]
-        commit_offset: Optional[int]
+        read_offset: int | None
+        commit_offset: int | None
 
         def to_proto(
             self,
@@ -786,7 +785,7 @@ class StreamReadMessage:
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamReadMessage.StopPartitionSessionRequest,
-        ) -> "StreamReadMessage.StopPartitionSessionRequest":
+        ) -> StreamReadMessage.StopPartitionSessionRequest:
             return StreamReadMessage.StopPartitionSessionRequest(
                 partition_session_id=msg.partition_session_id,
                 graceful=msg.graceful,
@@ -810,13 +809,13 @@ class StreamReadMessage:
         ]
     ):
         partition_session_id: int
-        adjacent_partition_ids: List[int]
-        child_partition_ids: List[int]
+        adjacent_partition_ids: list[int]
+        child_partition_ids: list[int]
 
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.StreamReadMessage.EndPartitionSession,
-        ) -> "StreamReadMessage.EndPartitionSession":
+        ) -> StreamReadMessage.EndPartitionSession:
             return StreamReadMessage.EndPartitionSession(
                 partition_session_id=msg.partition_session_id,
                 adjacent_partition_ids=list(msg.adjacent_partition_ids),
@@ -825,9 +824,9 @@ class StreamReadMessage:
 
     @dataclass
     class FromClient(IToProto):
-        client_message: "ReaderMessagesFromClientToServer"
+        client_message: ReaderMessagesFromClientToServer
 
-        def __init__(self, client_message: "ReaderMessagesFromClientToServer"):
+        def __init__(self, client_message: ReaderMessagesFromClientToServer):
             self.client_message = client_message
 
         def to_proto(self) -> ydb_topic_pb2.StreamReadMessage.FromClient:
@@ -847,18 +846,19 @@ class StreamReadMessage:
             elif isinstance(self.client_message, StreamReadMessage.PartitionSessionStatusRequest):
                 res.partition_session_status_request.CopyFrom(self.client_message.to_proto())
             else:
-                raise NotImplementedError("Unknown message type: %s" % type(self.client_message))
+                error_message = f"Unknown message type: {type(self.client_message)!s}"
+                raise NotImplementedError(error_message)
             return res
 
     @dataclass
     class FromServer(IFromProto["ydb_topic_pb2.StreamReadMessage.FromServer", "StreamReadMessage.FromServer"]):
-        server_message: "ReaderMessagesFromServerToClient"
+        server_message: ReaderMessagesFromServerToClient
         server_status: ServerStatus
 
         @staticmethod
-        def from_proto(
+        def from_proto(  # noqa: PLR0911
             msg: ydb_topic_pb2.StreamReadMessage.FromServer,
-        ) -> "StreamReadMessage.FromServer":
+        ) -> StreamReadMessage.FromServer:
             mess_type = msg.WhichOneof("server_message")
             server_status = ServerStatus.from_proto(msg)
             if mess_type == "read_response":
@@ -866,53 +866,51 @@ class StreamReadMessage:
                     server_status=server_status,
                     server_message=StreamReadMessage.ReadResponse.from_proto(msg.read_response),
                 )
-            elif mess_type == "commit_offset_response":
+            if mess_type == "commit_offset_response":
                 return StreamReadMessage.FromServer(
                     server_status=server_status,
                     server_message=StreamReadMessage.CommitOffsetResponse.from_proto(msg.commit_offset_response),
                 )
-            elif mess_type == "init_response":
+            if mess_type == "init_response":
                 return StreamReadMessage.FromServer(
                     server_status=server_status,
                     server_message=StreamReadMessage.InitResponse.from_proto(msg.init_response),
                 )
-            elif mess_type == "start_partition_session_request":
+            if mess_type == "start_partition_session_request":
                 return StreamReadMessage.FromServer(
                     server_status=server_status,
                     server_message=StreamReadMessage.StartPartitionSessionRequest.from_proto(
                         msg.start_partition_session_request,
                     ),
                 )
-            elif mess_type == "stop_partition_session_request":
+            if mess_type == "stop_partition_session_request":
                 return StreamReadMessage.FromServer(
                     server_status=server_status,
                     server_message=StreamReadMessage.StopPartitionSessionRequest.from_proto(
                         msg.stop_partition_session_request
                     ),
                 )
-            elif mess_type == "update_token_response":
+            if mess_type == "update_token_response":
                 return StreamReadMessage.FromServer(
                     server_status=server_status,
                     server_message=UpdateTokenResponse.from_proto(msg.update_token_response),
                 )
-            elif mess_type == "partition_session_status_response":
+            if mess_type == "partition_session_status_response":
                 return StreamReadMessage.FromServer(
                     server_status=server_status,
                     server_message=StreamReadMessage.PartitionSessionStatusResponse.from_proto(
                         msg.partition_session_status_response
                     ),
                 )
-            elif mess_type == "end_partition_session":
+            if mess_type == "end_partition_session":
                 return StreamReadMessage.FromServer(
                     server_status=server_status,
                     server_message=StreamReadMessage.EndPartitionSession.from_proto(
                         msg.end_partition_session,
                     ),
                 )
-            else:
-                raise issues.UnexpectedGrpcMessage(
-                    "Unexpected message while parse ReaderMessagesFromServerToClient: '%s'" % mess_type
-                )
+            error_message = f"Unexpected message while parse ReaderMessagesFromServerToClient: '{mess_type!s}'"
+            raise issues.UnexpectedGrpcMessage(error_message)
 
 
 ReaderMessagesFromClientToServer = Union[
@@ -948,8 +946,8 @@ class MultipleWindowsStat(
 
     @staticmethod
     def from_proto(
-        msg: Optional[ydb_topic_pb2.MultipleWindowsStat],
-    ) -> Optional["MultipleWindowsStat"]:
+        msg: ydb_topic_pb2.MultipleWindowsStat | None,
+    ) -> MultipleWindowsStat | None:
         if msg is None:
             return None
         return MultipleWindowsStat(
@@ -975,10 +973,10 @@ class Consumer(
 ):
     name: str
     important: bool
-    read_from: typing.Optional[datetime.datetime]
+    read_from: datetime.datetime | None
     supported_codecs: SupportedCodecs
-    attributes: Dict[str, str]
-    consumer_stats: typing.Optional["Consumer.ConsumerStats"]
+    attributes: dict[str, str]
+    consumer_stats: Consumer.ConsumerStats | None
 
     def to_proto(self) -> ydb_topic_pb2.Consumer:
         return ydb_topic_pb2.Consumer(
@@ -991,7 +989,7 @@ class Consumer(
         )
 
     @staticmethod
-    def from_proto(msg: Optional[ydb_topic_pb2.Consumer]) -> Optional["Consumer"]:
+    def from_proto(msg: ydb_topic_pb2.Consumer | None) -> Consumer | None:
         if msg is None:
             return None
         return Consumer(
@@ -1004,11 +1002,11 @@ class Consumer(
         )
 
     @staticmethod
-    def from_public(consumer: ydb_topic_public_types.PublicConsumer):
+    def from_public(consumer: ydb_topic_public_types.PublicConsumer) -> Consumer | None:
         if consumer is None:
             return None
 
-        codecs: List[Codec] = []
+        codecs: list[Codec] = []
         if consumer.supported_codecs is not None:
             codecs = [Codec.from_public(c) for c in consumer.supported_codecs]
 
@@ -1037,15 +1035,15 @@ class Consumer(
         IFromProto["ydb_topic_pb2.Consumer.ConsumerStats", "Consumer.ConsumerStats"],
         IToPublic,
     ):
-        min_partitions_last_read_time: Optional[datetime.datetime]
-        max_read_time_lag: Optional[datetime.timedelta]
-        max_write_time_lag: Optional[datetime.timedelta]
-        bytes_read: Optional[MultipleWindowsStat]
+        min_partitions_last_read_time: datetime.datetime | None
+        max_read_time_lag: datetime.timedelta | None
+        max_write_time_lag: datetime.timedelta | None
+        bytes_read: MultipleWindowsStat | None
 
         @staticmethod
         def from_proto(
             msg: ydb_topic_pb2.Consumer.ConsumerStats,
-        ) -> "Consumer.ConsumerStats":
+        ) -> Consumer.ConsumerStats:
             return Consumer.ConsumerStats(
                 min_partitions_last_read_time=datetime_from_proto_timestamp(msg.min_partitions_last_read_time),
                 max_read_time_lag=timedelta_from_proto_duration(msg.max_read_time_lag),
@@ -1066,10 +1064,10 @@ class Consumer(
 @dataclass
 class AlterConsumer(IToProto, IFromPublic):
     name: str
-    set_important: Optional[bool]
-    set_read_from: Optional[datetime.datetime]
-    set_supported_codecs: Optional[SupportedCodecs]
-    alter_attributes: Optional[Dict[str, str]]
+    set_important: bool | None
+    set_read_from: datetime.datetime | None
+    set_supported_codecs: SupportedCodecs | None
+    alter_attributes: dict[str, str] | None
 
     def to_proto(self) -> ydb_topic_pb2.AlterConsumer:
         supported_codecs = None
@@ -1087,7 +1085,7 @@ class AlterConsumer(IToProto, IFromPublic):
         return proto
 
     @staticmethod
-    def from_public(alter_consumer: ydb_topic_public_types.PublicAlterConsumer) -> Optional["AlterConsumer"]:
+    def from_public(alter_consumer: ydb_topic_public_types.PublicAlterConsumer) -> AlterConsumer | None:
         if not alter_consumer:
             return None
 
@@ -1105,13 +1103,13 @@ class PartitioningSettings(
     IToProto,
     IFromProto["ydb_topic_pb2.PartitioningSettings", "PartitioningSettings"],
 ):
-    min_active_partitions: Optional[int]
-    partition_count_limit: Optional[int]
-    max_active_partitions: Optional[int]
-    auto_partitioning_settings: Optional[AutoPartitioningSettings]
+    min_active_partitions: int | None
+    partition_count_limit: int | None
+    max_active_partitions: int | None
+    auto_partitioning_settings: AutoPartitioningSettings | None
 
     @staticmethod
-    def from_proto(msg: ydb_topic_pb2.PartitioningSettings) -> "PartitioningSettings":
+    def from_proto(msg: ydb_topic_pb2.PartitioningSettings) -> PartitioningSettings:
         return PartitioningSettings(
             min_active_partitions=msg.min_active_partitions,
             partition_count_limit=msg.partition_count_limit,
@@ -1146,15 +1144,15 @@ class AutoPartitioningStrategy(
 
     @staticmethod
     def from_public(
-        strategy: Optional[ydb_topic_public_types.PublicAutoPartitioningStrategy],
-    ) -> Optional["AutoPartitioningStrategy"]:
+        strategy: ydb_topic_public_types.PublicAutoPartitioningStrategy | None,
+    ) -> AutoPartitioningStrategy | None:
         if strategy is None:
             return None
 
         return AutoPartitioningStrategy(strategy)
 
     @staticmethod
-    def from_proto(code: Optional[int]) -> Optional["AutoPartitioningStrategy"]:
+    def from_proto(code: int | None) -> AutoPartitioningStrategy | None:
         if code is None:
             return None
 
@@ -1177,13 +1175,13 @@ class AutoPartitioningSettings(
     IFromPublic,
     IToPublic,
 ):
-    strategy: Optional[AutoPartitioningStrategy]
-    partition_write_speed: Optional[AutoPartitioningWriteSpeedStrategy]
+    strategy: AutoPartitioningStrategy | None
+    partition_write_speed: AutoPartitioningWriteSpeedStrategy | None
 
     @staticmethod
     def from_public(
-        settings: Optional[ydb_topic_public_types.PublicAutoPartitioningSettings],
-    ) -> Optional["AutoPartitioningSettings"]:
+        settings: ydb_topic_public_types.PublicAutoPartitioningSettings | None,
+    ) -> AutoPartitioningSettings | None:
         if not settings:
             return None
 
@@ -1199,8 +1197,8 @@ class AutoPartitioningSettings(
 
     @staticmethod
     def from_proto(
-        msg: Optional[ydb_topic_pb2.AutoPartitioningSettings],
-    ) -> Optional["AutoPartitioningSettings"]:
+        msg: ydb_topic_pb2.AutoPartitioningSettings | None,
+    ) -> AutoPartitioningSettings | None:
         if msg is None:
             return None
 
@@ -1242,9 +1240,9 @@ class AutoPartitioningWriteSpeedStrategy(
         Optional["AutoPartitioningWriteSpeedStrategy"],
     ],
 ):
-    stabilization_window: Optional[datetime.timedelta]
-    up_utilization_percent: Optional[int]
-    down_utilization_percent: Optional[int]
+    stabilization_window: datetime.timedelta | None
+    up_utilization_percent: int | None
+    down_utilization_percent: int | None
 
     def to_proto(self):
         return ydb_topic_pb2.AutoPartitioningWriteSpeedStrategy(
@@ -1255,8 +1253,8 @@ class AutoPartitioningWriteSpeedStrategy(
 
     @staticmethod
     def from_proto(
-        msg: Optional[ydb_topic_pb2.AutoPartitioningWriteSpeedStrategy],
-    ) -> Optional["AutoPartitioningWriteSpeedStrategy"]:
+        msg: ydb_topic_pb2.AutoPartitioningWriteSpeedStrategy | None,
+    ) -> AutoPartitioningWriteSpeedStrategy | None:
         if msg is None:
             return None
 
@@ -1269,10 +1267,10 @@ class AutoPartitioningWriteSpeedStrategy(
 
 @dataclass
 class AlterPartitioningSettings(IToProto):
-    set_min_active_partitions: Optional[int]
-    set_partition_count_limit: Optional[int]
-    set_max_active_partitions: Optional[int]
-    alter_auto_partitioning_settings: Optional[AlterAutoPartitioningSettings]
+    set_min_active_partitions: int | None
+    set_partition_count_limit: int | None
+    set_max_active_partitions: int | None
+    alter_auto_partitioning_settings: AlterAutoPartitioningSettings | None
 
     def to_proto(self) -> ydb_topic_pb2.AlterPartitioningSettings:
         alter_auto_partitioning_settings = None
@@ -1289,13 +1287,13 @@ class AlterPartitioningSettings(IToProto):
 
 @dataclass
 class AlterAutoPartitioningSettings(IToProto, IFromPublic):
-    set_strategy: Optional[AutoPartitioningStrategy]
-    set_partition_write_speed: Optional[AlterAutoPartitioningWriteSpeedStrategy]
+    set_strategy: AutoPartitioningStrategy | None
+    set_partition_write_speed: AlterAutoPartitioningWriteSpeedStrategy | None
 
     @staticmethod
     def from_public(
-        settings: Optional[ydb_topic_public_types.PublicAlterAutoPartitioningSettings],
-    ) -> Optional[AlterAutoPartitioningSettings]:
+        settings: ydb_topic_public_types.PublicAlterAutoPartitioningSettings | None,
+    ) -> AlterAutoPartitioningSettings | None:
         if not settings:
             return None
 
@@ -1322,9 +1320,9 @@ class AlterAutoPartitioningSettings(IToProto, IFromPublic):
 
 @dataclass
 class AlterAutoPartitioningWriteSpeedStrategy(IToProto):
-    set_stabilization_window: Optional[datetime.timedelta]
-    set_up_utilization_percent: Optional[int]
-    set_down_utilization_percent: Optional[int]
+    set_stabilization_window: datetime.timedelta | None
+    set_up_utilization_percent: int | None
+    set_down_utilization_percent: int | None
 
     def to_proto(self) -> ydb_topic_pb2.AlterAutoPartitioningWriteSpeedStrategy:
         return ydb_topic_pb2.AlterAutoPartitioningWriteSpeedStrategy(
@@ -1346,15 +1344,15 @@ class MeteringMode(
 
     @staticmethod
     def from_public(
-        m: Optional[ydb_topic_public_types.PublicMeteringMode],
-    ) -> Optional["MeteringMode"]:
+        m: ydb_topic_public_types.PublicMeteringMode | None,
+    ) -> MeteringMode | None:
         if m is None:
             return None
 
         return MeteringMode(m)
 
     @staticmethod
-    def from_proto(code: Optional[int]) -> Optional["MeteringMode"]:
+    def from_proto(code: int | None) -> MeteringMode | None:
         if code is None:
             return None
 
@@ -1370,7 +1368,7 @@ class MeteringMode(
 @dataclass
 class UpdateOffsetsInTransactionRequest(IToProto):
     tx: TransactionIdentity
-    topics: List[UpdateOffsetsInTransactionRequest.TopicOffsets]
+    topics: list[UpdateOffsetsInTransactionRequest.TopicOffsets]
     consumer: str
 
     def to_proto(self):
@@ -1388,7 +1386,7 @@ class UpdateOffsetsInTransactionRequest(IToProto):
     @dataclass
     class TopicOffsets(IToProto):
         path: str
-        partitions: List[UpdateOffsetsInTransactionRequest.TopicOffsets.PartitionOffsets]
+        partitions: list[UpdateOffsetsInTransactionRequest.TopicOffsets.PartitionOffsets]
 
         def to_proto(self):
             return ydb_topic_pb2.UpdateOffsetsInTransactionRequest.TopicOffsets(
@@ -1404,7 +1402,7 @@ class UpdateOffsetsInTransactionRequest(IToProto):
         @dataclass
         class PartitionOffsets(IToProto):
             partition_id: int
-            partition_offsets: List[OffsetsRange]
+            partition_offsets: list[OffsetsRange]
 
             def to_proto(self) -> ydb_topic_pb2.UpdateOffsetsInTransactionRequest.TopicOffsets.PartitionOffsets:
                 return ydb_topic_pb2.UpdateOffsetsInTransactionRequest.TopicOffsets.PartitionOffsets(
@@ -1416,15 +1414,15 @@ class UpdateOffsetsInTransactionRequest(IToProto):
 @dataclass
 class CreateTopicRequest(IToProto, IFromPublic):
     path: str
-    partitioning_settings: "PartitioningSettings"
-    retention_period: typing.Optional[datetime.timedelta]
-    retention_storage_mb: typing.Optional[int]
-    supported_codecs: "SupportedCodecs"
-    partition_write_speed_bytes_per_second: typing.Optional[int]
-    partition_write_burst_bytes: typing.Optional[int]
-    attributes: Dict[str, str]
-    consumers: List["Consumer"]
-    metering_mode: Optional["MeteringMode"]
+    partitioning_settings: PartitioningSettings
+    retention_period: datetime.timedelta | None
+    retention_storage_mb: int | None
+    supported_codecs: SupportedCodecs
+    partition_write_speed_bytes_per_second: int | None
+    partition_write_burst_bytes: int | None
+    attributes: dict[str, str]
+    consumers: list[Consumer]
+    metering_mode: MeteringMode | None
 
     def to_proto(self) -> ydb_topic_pb2.CreateTopicRequest:
         partitioning_settings = None
@@ -1445,14 +1443,15 @@ class CreateTopicRequest(IToProto, IFromPublic):
         )
 
     @staticmethod
-    def from_public(req: ydb_topic_public_types.CreateTopicRequestParams):
-        codecs: List[Codec] = []
+    def from_public(req: ydb_topic_public_types.CreateTopicRequestParams) -> CreateTopicRequest:
+        codecs: list[Codec] = []
         if req.supported_codecs is not None:
             codecs = [Codec.from_public(c) for c in req.supported_codecs]
 
-        consumers: List[Consumer] = []
+        consumers: list[Consumer] = []
         if req.consumers is not None:
-            for consumer in req.consumers:
+            for item in req.consumers:
+                consumer = item
                 if isinstance(consumer, str):
                     consumer = ydb_topic_public_types.PublicConsumer(name=consumer)
                 converted = Consumer.from_public(consumer)
@@ -1492,17 +1491,17 @@ class CreateTopicResult:
 @dataclass
 class AlterTopicRequest(IToProto, IFromPublic):
     path: str
-    add_consumers: Optional[List["Consumer"]]
-    alter_partitioning_settings: Optional[AlterPartitioningSettings]
-    set_retention_period: Optional[datetime.timedelta]
-    set_retention_storage_mb: Optional[int]
-    set_supported_codecs: Optional[SupportedCodecs]
-    set_partition_write_burst_bytes: Optional[int]
-    set_partition_write_speed_bytes_per_second: Optional[int]
-    alter_attributes: Optional[Dict[str, str]]
-    alter_consumers: Optional[List[AlterConsumer]]
-    drop_consumers: Optional[List[str]]
-    set_metering_mode: Optional["MeteringMode"]
+    add_consumers: list[Consumer] | None
+    alter_partitioning_settings: AlterPartitioningSettings | None
+    set_retention_period: datetime.timedelta | None
+    set_retention_storage_mb: int | None
+    set_supported_codecs: SupportedCodecs | None
+    set_partition_write_burst_bytes: int | None
+    set_partition_write_speed_bytes_per_second: int | None
+    alter_attributes: dict[str, str] | None
+    alter_consumers: list[AlterConsumer] | None
+    drop_consumers: list[str] | None
+    set_metering_mode: MeteringMode | None
 
     def to_proto(self) -> ydb_topic_pb2.AlterTopicRequest:
         supported_codecs = None
@@ -1533,26 +1532,20 @@ class AlterTopicRequest(IToProto, IFromPublic):
 
     @staticmethod
     def from_public(req: ydb_topic_public_types.AlterTopicRequestParams) -> AlterTopicRequest:
-        add_consumers: List[Consumer] = []
+        add_consumers: list[Consumer] = []
         if req.add_consumers:
             for c in req.add_consumers:
                 pub_consumer: ydb_topic_public_types.PublicConsumer
-                if isinstance(c, str):
-                    pub_consumer = ydb_topic_public_types.PublicConsumer(name=c)
-                else:
-                    pub_consumer = c
+                pub_consumer = ydb_topic_public_types.PublicConsumer(name=c) if isinstance(c, str) else c
                 converted = Consumer.from_public(pub_consumer)
                 if converted is not None:
                     add_consumers.append(converted)
 
-        alter_consumers: List[AlterConsumer] = []
+        alter_consumers: list[AlterConsumer] = []
         if req.alter_consumers:
             for ac in req.alter_consumers:
                 pub_alter: ydb_topic_public_types.PublicAlterConsumer
-                if isinstance(ac, str):
-                    pub_alter = ydb_topic_public_types.PublicAlterConsumer(name=ac)
-                else:
-                    pub_alter = ac
+                pub_alter = ydb_topic_public_types.PublicAlterConsumer(name=ac) if isinstance(ac, str) else ac
                 converted_alter = AlterConsumer.from_public(pub_alter)
                 if converted_alter is not None:
                     alter_consumers.append(converted_alter)
@@ -1563,7 +1556,7 @@ class AlterTopicRequest(IToProto, IFromPublic):
                 req.alter_auto_partitioning_settings
             )
 
-        drop_consumers = req.drop_consumers if req.drop_consumers else []
+        drop_consumers = req.drop_consumers or []
 
         return AlterTopicRequest(
             path=req.path,
@@ -1599,19 +1592,19 @@ class DescribeTopicResult(
 ):
     self_proto: ydb_scheme_pb2.Entry
     partitioning_settings: PartitioningSettings
-    partitions: List[Optional["DescribeTopicResult.PartitionInfo"]]
-    retention_period: Optional[datetime.timedelta]
+    partitions: list[DescribeTopicResult.PartitionInfo | None]
+    retention_period: datetime.timedelta | None
     retention_storage_mb: int
     supported_codecs: SupportedCodecs
     partition_write_speed_bytes_per_second: int
     partition_write_burst_bytes: int
-    attributes: Dict[str, str]
-    consumers: List[Optional["Consumer"]]
-    metering_mode: Optional[MeteringMode]
-    topic_stats: Optional["DescribeTopicResult.TopicStats"]
+    attributes: dict[str, str]
+    consumers: list[Consumer | None]
+    metering_mode: MeteringMode | None
+    topic_stats: DescribeTopicResult.TopicStats | None
 
     @staticmethod
-    def from_proto(msg: ydb_topic_pb2.DescribeTopicResult) -> "DescribeTopicResult":
+    def from_proto(msg: ydb_topic_pb2.DescribeTopicResult) -> DescribeTopicResult:
         return DescribeTopicResult(
             self_proto=msg.self,
             partitioning_settings=PartitioningSettings.from_proto(msg.partitioning_settings),
@@ -1675,8 +1668,8 @@ class DescribeTopicResult(
 
         @staticmethod
         def from_proto(
-            msg: Optional[ydb_topic_pb2.PartitionKeyRange],
-        ) -> Optional["DescribeTopicResult.PartitionKeyRange"]:
+            msg: ydb_topic_pb2.PartitionKeyRange | None,
+        ) -> DescribeTopicResult.PartitionKeyRange | None:
             if msg is None:
                 return None
             return DescribeTopicResult.PartitionKeyRange(
@@ -1702,15 +1695,15 @@ class DescribeTopicResult(
     ):
         partition_id: int
         active: bool
-        child_partition_ids: List[int]
-        parent_partition_ids: List[int]
-        partition_stats: Optional["PartitionStats"]
-        key_range: Optional["DescribeTopicResult.PartitionKeyRange"]
+        child_partition_ids: list[int]
+        parent_partition_ids: list[int]
+        partition_stats: PartitionStats | None
+        key_range: DescribeTopicResult.PartitionKeyRange | None
 
         @staticmethod
         def from_proto(
-            msg: Optional[ydb_topic_pb2.DescribeTopicResult.PartitionInfo],
-        ) -> Optional["DescribeTopicResult.PartitionInfo"]:
+            msg: ydb_topic_pb2.DescribeTopicResult.PartitionInfo | None,
+        ) -> DescribeTopicResult.PartitionInfo | None:
             if msg is None:
                 return None
 
@@ -1754,14 +1747,14 @@ class DescribeTopicResult(
         IToPublic,
     ):
         store_size_bytes: int
-        min_last_write_time: Optional[datetime.datetime]
-        max_write_time_lag: Optional[datetime.timedelta]
-        bytes_written: Optional["MultipleWindowsStat"]
+        min_last_write_time: datetime.datetime | None
+        max_write_time_lag: datetime.timedelta | None
+        bytes_written: MultipleWindowsStat | None
 
         @staticmethod
         def from_proto(
-            msg: Optional[ydb_topic_pb2.DescribeTopicResult.TopicStats],
-        ) -> Optional["DescribeTopicResult.TopicStats"]:
+            msg: ydb_topic_pb2.DescribeTopicResult.TopicStats | None,
+        ) -> DescribeTopicResult.TopicStats | None:
             if msg is None:
                 return None
 
@@ -1791,15 +1784,15 @@ class PartitionStats(
 ):
     partition_offsets: OffsetsRange
     store_size_bytes: int
-    last_write_time: Optional[datetime.datetime]
-    max_write_time_lag: Optional[datetime.timedelta]
-    bytes_written: Optional["MultipleWindowsStat"]
+    last_write_time: datetime.datetime | None
+    max_write_time_lag: datetime.timedelta | None
+    bytes_written: MultipleWindowsStat | None
     partition_node_id: int
 
     @staticmethod
     def from_proto(
-        msg: Optional[ydb_topic_pb2.PartitionStats],
-    ) -> Optional["PartitionStats"]:
+        msg: ydb_topic_pb2.PartitionStats | None,
+    ) -> PartitionStats | None:
         if msg is None:
             return None
         return PartitionStats(
@@ -1831,8 +1824,8 @@ class PartitionLocation(IFromProto, IToPublic):
 
     @staticmethod
     def from_proto(
-        msg: Optional[ydb_topic_pb2.PartitionLocation],
-    ) -> Optional["PartitionLocation"]:
+        msg: ydb_topic_pb2.PartitionLocation | None,
+    ) -> PartitionLocation | None:
         if msg is None:
             return None
         return PartitionLocation(
@@ -1852,19 +1845,19 @@ class PartitionConsumerStats(IFromProto, IToPublic):
     last_read_offset: int
     committed_offset: int
     read_session_id: str
-    partition_read_session_create_time: Optional[datetime.datetime]
-    last_read_time: Optional[datetime.datetime]
-    max_read_time_lag: Optional[datetime.timedelta]
-    max_write_time_lag: Optional[datetime.timedelta]
-    max_committed_time_lag: Optional[datetime.timedelta]
-    bytes_read: Optional["MultipleWindowsStat"]
+    partition_read_session_create_time: datetime.datetime | None
+    last_read_time: datetime.datetime | None
+    max_read_time_lag: datetime.timedelta | None
+    max_write_time_lag: datetime.timedelta | None
+    max_committed_time_lag: datetime.timedelta | None
+    bytes_read: MultipleWindowsStat | None
     reader_name: str
     connection_node_id: int
 
     @staticmethod
     def from_proto(
-        msg: Optional[ydb_topic_pb2.DescribeConsumerResult.PartitionConsumerStats],
-    ) -> Optional["PartitionConsumerStats"]:
+        msg: ydb_topic_pb2.DescribeConsumerResult.PartitionConsumerStats | None,
+    ) -> PartitionConsumerStats | None:
         if msg is None:
             return None
         return PartitionConsumerStats(
@@ -1918,10 +1911,10 @@ class PartitionConsumerStats(IFromProto, IToPublic):
 class DescribeConsumerResult(IFromProtoWithProtoType, IToPublic):
     self_proto: ydb_scheme_pb2.Entry
     consumer: Consumer
-    partitions: List["DescribeConsumerResult.PartitionInfo"]
+    partitions: list[DescribeConsumerResult.PartitionInfo]
 
     @staticmethod
-    def from_proto(msg: ydb_topic_pb2.DescribeConsumerResult) -> "DescribeConsumerResult":
+    def from_proto(msg: ydb_topic_pb2.DescribeConsumerResult) -> DescribeConsumerResult:
         consumer = Consumer.from_proto(msg.consumer)
         if consumer is None:
             raise TypeError("DescribeConsumerResult.consumer must not be None")
@@ -1948,16 +1941,16 @@ class DescribeConsumerResult(IFromProtoWithProtoType, IToPublic):
     class PartitionInfo(IFromProto, IToPublic):
         partition_id: int
         active: bool
-        child_partition_ids: List[int]
-        parent_partition_ids: List[int]
-        partition_stats: Optional["PartitionStats"]
-        partition_consumer_stats: Optional["PartitionConsumerStats"]
-        partition_location: Optional["PartitionLocation"]
+        child_partition_ids: list[int]
+        parent_partition_ids: list[int]
+        partition_stats: PartitionStats | None
+        partition_consumer_stats: PartitionConsumerStats | None
+        partition_location: PartitionLocation | None
 
         @staticmethod
         def from_proto(
-            msg: Optional[ydb_topic_pb2.DescribeConsumerResult.PartitionInfo],
-        ) -> Optional["DescribeConsumerResult.PartitionInfo"]:
+            msg: ydb_topic_pb2.DescribeConsumerResult.PartitionInfo | None,
+        ) -> DescribeConsumerResult.PartitionInfo | None:
             if msg is None:
                 return None
 

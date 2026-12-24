@@ -1,12 +1,11 @@
 import json
-
-import pytest
-import ydb
 import time
 from concurrent import futures
+from contextlib import suppress
 
-from typing import Optional
+import pytest
 
+import ydb
 from ydb import QueryExplainResultFormat
 from ydb.query.pool import QuerySessionPool
 from ydb.query.session import QuerySession
@@ -76,19 +75,19 @@ class TestQuerySessionPool:
         def callee(session: QuerySession):
             with session.transaction() as tx:
                 iterator = tx.execute("select 1;", commit_tx=True)
-                return [result_set for result_set in iterator]
+                return list(iterator)
 
         res = pool.retry_operation_sync(callee)
         assert len(res) == 1
 
     def test_retry_op_raises(self, pool: QuerySessionPool):
-        class CustomException(Exception):
+        class CustomError(Exception):
             pass
 
         def callee(session: QuerySession):
-            raise CustomException()
+            raise CustomError
 
-        with pytest.raises(CustomException):
+        with pytest.raises(CustomError):
             pool.retry_operation_sync(callee)
 
     @pytest.mark.parametrize(
@@ -102,7 +101,7 @@ class TestQuerySessionPool:
             (ydb.QueryStaleReadOnly()),
         ],
     )
-    def test_retry_tx_normal(self, pool: QuerySessionPool, tx_mode: Optional[ydb.BaseQueryTxMode]):
+    def test_retry_tx_normal(self, pool: QuerySessionPool, tx_mode: ydb.BaseQueryTxMode | None):
         retry_no = 0
 
         def callee(tx: QueryTxContext):
@@ -111,20 +110,20 @@ class TestQuerySessionPool:
                 retry_no += 1
                 raise ydb.Unavailable("Fake fast backoff error")
             result_stream = tx.execute("SELECT 1")
-            return [result_set for result_set in result_stream]
+            return list(result_stream)
 
         result = pool.retry_tx_sync(callee=callee, tx_mode=tx_mode)
         assert len(result) == 1
         assert retry_no == 2
 
     def test_retry_tx_raises(self, pool: QuerySessionPool):
-        class CustomException(Exception):
+        class CustomError(Exception):
             pass
 
         def callee(tx: QueryTxContext):
-            raise CustomException()
+            raise CustomError
 
-        with pytest.raises(CustomException):
+        with pytest.raises(CustomError):
             pool.retry_tx_sync(callee)
 
     def test_pool_size_limit_logic(self, pool: QuerySessionPool):
@@ -174,10 +173,8 @@ class TestQuerySessionPool:
     def test_no_session_leak(self, driver_sync, docker_project):
         pool = ydb.QuerySessionPool(driver_sync, 1)
         docker_project.stop()
-        try:
+        with suppress(ydb.Error):
             pool.acquire(timeout=0.1)
-        except ydb.Error:
-            pass
         assert pool._current_size == 0
 
         docker_project.start()
@@ -192,7 +189,7 @@ class TestQuerySessionPool:
         def callee(session: QuerySession):
             with session.transaction() as tx:
                 iterator = tx.execute("select 1;", commit_tx=True)
-                return [result_set for result_set in iterator]
+                return list(iterator)
 
         fut = pool.retry_operation_async(callee)
         res = fut.result()
@@ -207,7 +204,7 @@ class TestQuerySessionPool:
                 retry_no += 1
                 raise ydb.Unavailable("Fake fast backoff error")
             result_stream = tx.execute("SELECT 1")
-            return [result_set for result_set in result_stream]
+            return list(result_stream)
 
         result = pool.retry_tx_async(callee=callee).result()
         assert len(result) == 1
@@ -223,7 +220,7 @@ class TestQuerySessionPool:
             time.sleep(0.1)
             with session.transaction() as tx:
                 it = tx.execute("select 1;", commit_tx=True)
-                return [rs for rs in it]
+                return list(it)
 
         fut = pool.retry_operation_async(callee)
         pool.stop()

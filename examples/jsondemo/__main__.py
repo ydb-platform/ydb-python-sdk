@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 import argparse
+
 import jsondemo
 
 if __name__ == "__main__":

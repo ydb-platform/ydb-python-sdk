@@ -1,12 +1,13 @@
-import pytest
-import time
-import grpc
-import threading
-import tempfile
-import os
-import json
 import asyncio
-from unittest.mock import patch, AsyncMock, MagicMock
+import json
+import tempfile
+import threading
+import time
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import grpc
+import pytest
 
 import tests.auth.test_credentials
 import tests.oauth2_token_exchange
@@ -129,13 +130,11 @@ async def test_oauth2_token_exchange_credentials_file():
         ],
     }
 
-    temp_cfg_file = tempfile.NamedTemporaryFile(delete=False)
-    cfg_file_name = temp_cfg_file.name
+    with tempfile.NamedTemporaryFile(delete=False) as temp_cfg_file:
+        cfg_file_name = temp_cfg_file.name
+        temp_cfg_file.write(json.dumps(cfg, indent=4).encode("utf-8"))
 
     try:
-        temp_cfg_file.write(json.dumps(cfg, indent=4).encode("utf-8"))
-        temp_cfg_file.close()
-
         credentials = Oauth2TokenExchangeCredentialsForTest.from_file(
             cfg_file=cfg_file_name, iam_endpoint=server.endpoint()
         )
@@ -145,10 +144,8 @@ async def test_oauth2_token_exchange_credentials_file():
         assert credentials.get_expire_time() <= 42
 
         serve_thread.join()
-        os.remove(cfg_file_name)
-    except Exception:
-        os.remove(cfg_file_name)
-        raise
+    finally:
+        Path(cfg_file_name).unlink()  # noqa: ASYNC240 - Remove the local temporary file before returning.
 
 
 @pytest.mark.asyncio
@@ -250,7 +247,7 @@ async def test_token_refresh_error_handling():
 
     credentials._make_token_request = AsyncMock(side_effect=Exception("Network error"))
 
-    with pytest.raises(Exception) as exc_info:
+    with pytest.raises(Exception, match="Network error") as exc_info:
         await credentials.token()
 
     assert "Network error" in str(exc_info.value)

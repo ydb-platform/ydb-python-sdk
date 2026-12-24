@@ -10,17 +10,17 @@ import asyncio
 import os
 import uuid
 
+from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics._internal.export import PeriodicExportingMetricReader
-
-import ydb
-from ydb.opentelemetry import enable_metrics, enable_tracing
-from opentelemetry import trace
-from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+import ydb
+from ydb.opentelemetry import enable_metrics, enable_tracing
 
 
 def _env(name: str, default: str) -> str:
@@ -127,7 +127,7 @@ async def main() -> None:
             await asyncio.gather(*(concurrent_task(i) for i in range(10)))
 
             final_rows = await pool.execute_with_retries("SELECT amount FROM bank WHERE id = 1")
-            amount = int(list(final_rows[0].rows)[0]["amount"])
+            amount = int(final_rows[0].rows[0]["amount"])
             print(f"Final amount (after serializable retries): {amount}")
 
         print("Emitting topic metrics...")

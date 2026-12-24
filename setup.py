@@ -1,13 +1,14 @@
-# -*- coding: utf-8 -*-
+from pathlib import Path
+
 import setuptools
 
-with open("README.md", "r") as r:
+with Path("README.md").open() as r:
     long_description = r.read()
 
-with open("requirements.txt") as r:
+with Path("requirements.txt").open() as r:
     requirements = []
-    for line in r.readlines():
-        line = line.strip()
+    for raw_line in r:
+        line = raw_line.strip()
         if line != "":
             requirements.append(line)
 
@@ -21,7 +22,7 @@ setuptools.setup(
     license="Apache 2.0",
     package_dir={"": "."},
     long_description=long_description,
-    long_description_content_type='text/markdown',
+    long_description_content_type="text/markdown",
     packages=setuptools.find_packages("."),
     package_data={"ydb": ["py.typed"]},
     classifiers=[
@@ -37,7 +38,7 @@ setuptools.setup(
     python_requires=">=3.10",
     install_requires=requirements,  # requirements.txt
     extras_require={
-        "yc": ["yandexcloud", ],
+        "yc": ["yandexcloud" ],
         "opentelemetry": ["opentelemetry-api>=1.12.0"],
     }
 )

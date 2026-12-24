@@ -1,23 +1,21 @@
-# -*- coding: utf-8 -*-
 import atexit
-import concurrent.futures
-import importlib.util
-import threading
 import codecs
-from concurrent import futures
+import collections
+import concurrent.futures
 import functools
 import hashlib
-import collections
-import socket
-import sys
+import importlib.util
 import logging
 import random
+import socket
+import threading
 import time
-import urllib.parse
-from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING, TypeVar, cast
-from . import ydb_version
-
 import typing
+import urllib.parse
+from concurrent import futures
+from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, cast
+
+from . import ydb_version
 
 if TYPE_CHECKING:
     from . import resolver
@@ -92,7 +90,7 @@ def wrap_async_call_exceptions(f: CallableT) -> CallableT:
         except Exception as e:
             return wrap_exception_in_future(e)
 
-    return cast(CallableT, decorator)
+    return cast("CallableT", decorator)
 
 
 def check_module_exists(path: str) -> bool:
@@ -111,7 +109,7 @@ def get_query_hash(yql_text):
         return hashlib.sha256(str(yql_text).encode("utf-8")).hexdigest()
 
 
-class LRUCache(object):
+class LRUCache:
     def __init__(self, capacity=1000):
         self.items = collections.OrderedDict()
         self.capacity = capacity
@@ -144,7 +142,7 @@ def from_bytes(val):
         return val
 
 
-class AsyncResponseIterator(object):
+class AsyncResponseIterator:
     def __init__(self, it, wrapper):
         self.it = it
         self.wrapper = wrapper
@@ -166,7 +164,7 @@ class AsyncResponseIterator(object):
         return self._next()
 
 
-class SyncResponseIterator(object):
+class SyncResponseIterator:
     def __init__(self, it, wrapper):
         self.it = it
         self.wrapper = wrapper
@@ -267,14 +265,11 @@ def _get_executor() -> concurrent.futures.ThreadPoolExecutor:
 def _shutdown_executor():
     """Shutdown the executor if it was created."""
     if _TCP_RACE_EXECUTOR is not None:
-        if sys.version_info >= (3, 9):
-            _TCP_RACE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
-        else:
-            _TCP_RACE_EXECUTOR.shutdown(wait=False)
+        _TCP_RACE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
-def _check_fastest_endpoint(
-    endpoints: List["resolver.EndpointInfo"], timeout: float = 5.0
+def _check_fastest_endpoint(  # noqa: C901
+    endpoints: list["resolver.EndpointInfo"], timeout: float = 5.0
 ) -> Optional["resolver.EndpointInfo"]:
     """
     Perform TCP race using a bounded thread pool and return the fastest endpoint.
@@ -295,7 +290,7 @@ def _check_fastest_endpoint(
 
     if len(endpoints) > _TCP_RACE_MAX_WORKERS:
         endpoints_by_location = _split_endpoints_by_location(endpoints)
-        endpoints = [random.choice(location_eps) for location_eps in endpoints_by_location.values()]
+        endpoints = [random.choice(location_eps) for location_eps in endpoints_by_location.values()]  # noqa: S311 - Endpoint sampling.
 
         if len(endpoints) > _TCP_RACE_MAX_WORKERS:
             endpoints = random.sample(endpoints, _TCP_RACE_MAX_WORKERS)
@@ -327,7 +322,7 @@ def _check_fastest_endpoint(
                     return endpoint
             finally:
                 sock.close()
-        except (OSError, socket.timeout):
+        except OSError:
             # Ignore expected connection errors; endpoints that fail simply lose the TCP race.
             return None
         except Exception as e:
@@ -335,7 +330,7 @@ def _check_fastest_endpoint(
             return None
 
     executor = _get_executor()
-    futures_list: List[concurrent.futures.Future] = [executor.submit(try_connect, ep) for ep in endpoints]
+    futures_list: list[concurrent.futures.Future] = [executor.submit(try_connect, ep) for ep in endpoints]
 
     try:
         for fut in concurrent.futures.as_completed(futures_list, timeout=timeout):
@@ -352,14 +347,14 @@ def _check_fastest_endpoint(
     return None
 
 
-def _split_endpoints_by_location(endpoints: List["resolver.EndpointInfo"]) -> Dict[str, List["resolver.EndpointInfo"]]:
+def _split_endpoints_by_location(endpoints: list["resolver.EndpointInfo"]) -> dict[str, list["resolver.EndpointInfo"]]:
     """
     Group endpoints by their location.
 
     :param endpoints: List of resolver.EndpointInfo objects
     :return: Dictionary mapping location -> list of resolver.EndpointInfo
     """
-    result: Dict[str, List["resolver.EndpointInfo"]] = {}
+    result: dict[str, list[resolver.EndpointInfo]] = {}
     for endpoint in endpoints:
         location = endpoint.location
         if location not in result:
@@ -368,7 +363,7 @@ def _split_endpoints_by_location(endpoints: List["resolver.EndpointInfo"]) -> Di
     return result
 
 
-def _get_random_endpoints(endpoints: List["resolver.EndpointInfo"], count: int) -> List["resolver.EndpointInfo"]:
+def _get_random_endpoints(endpoints: list["resolver.EndpointInfo"], count: int) -> list["resolver.EndpointInfo"]:
     """
     Get random sample of endpoints.
 
@@ -382,8 +377,8 @@ def _get_random_endpoints(endpoints: List["resolver.EndpointInfo"], count: int) 
 
 
 def detect_local_dc(
-    endpoints: List["resolver.EndpointInfo"], max_per_location: int = 3, timeout: float = 5.0
-) -> Optional[str]:
+    endpoints: list["resolver.EndpointInfo"], max_per_location: int = 3, timeout: float = 5.0
+) -> str | None:
     """
     Detect nearest datacenter by performing TCP race between endpoints.
 
@@ -408,9 +403,11 @@ def detect_local_dc(
     if not endpoints:
         raise ValueError("Empty endpoints list for local DC detection")
     if max_per_location < 1:
-        raise ValueError(f"max_per_location must be >= 1, got {max_per_location}")
+        error_message = f"max_per_location must be >= 1, got {max_per_location}"
+        raise ValueError(error_message)
     if timeout <= 0:
-        raise ValueError(f"timeout must be > 0, got {timeout}")
+        error_message = f"timeout must be > 0, got {timeout}"
+        raise ValueError(error_message)
 
     endpoints_by_location = _split_endpoints_by_location(endpoints)
 
@@ -421,7 +418,7 @@ def detect_local_dc(
     )
 
     if len(endpoints_by_location) == 1:
-        location = list(endpoints_by_location.keys())[0]
+        location = next(iter(endpoints_by_location))
         logger.debug("Only one location found: %s", location)
         return location
 

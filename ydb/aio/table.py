@@ -3,32 +3,29 @@ import logging
 import time
 import typing
 import warnings
-
 from typing import (
+    TYPE_CHECKING,
     Any,
     Dict,
     List,
     Optional,
     Tuple,
-    TYPE_CHECKING,
 )
 
 import ydb
-
-from ydb import issues, settings as settings_impl, table
-
+from ydb import _apis, _session_impl, issues, settings as settings_impl, table
 from ydb.table import (
+    _SCAN_QUERY_DEPRECATION_MESSAGE,
     BaseSession,
     BaseTableClient,
-    _SCAN_QUERY_DEPRECATION_MESSAGE,
-    _scan_query_request_factory,
-    _wrap_scan_query_response,
     BaseTxContext,
     TableClientSettings,
     TableDescription,
+    _scan_query_request_factory,
+    _wrap_scan_query_response,
 )
+
 from . import _utilities
-from ydb import _apis, _session_impl
 
 if TYPE_CHECKING:
     from .driver import Driver as AsyncDriver
@@ -167,13 +164,13 @@ class Session(BaseSession):
 class TableClient(BaseTableClient["AsyncDriver"]):
     def __init__(self, driver: "AsyncDriver", table_client_settings: Optional[TableClientSettings] = None) -> None:
         super().__init__(driver=driver, table_client_settings=table_client_settings)
-        self._pool: Optional[SessionPool] = None
+        self._pool: SessionPool | None = None
 
     def __del__(self):
         if self._pool is not None and not self._pool._terminating:
             try:
                 asyncio.get_running_loop().create_task(self._stop_pool_if_needed())
-            except Exception:
+            except Exception:  # noqa: S110 - Best-effort cleanup.
                 pass
 
     def session(self):
@@ -209,9 +206,10 @@ class TableClient(BaseTableClient["AsyncDriver"]):
             lambda resp: _wrap_scan_query_response(resp, self._table_client_settings, self._type_mapping),
         )
 
-    def _init_pool_if_needed(self) -> None:
+    def _init_pool_if_needed(self) -> "SessionPool":
         if self._pool is None:
             self._pool = SessionPool(self._driver, 10)
+        return self._pool
 
     async def _stop_pool_if_needed(self, timeout=10):
         if self._pool is not None and not self._pool._terminating:
@@ -234,13 +232,12 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         async def callee(session: Session):
             return await session.create_table(path=path, table_description=table_description, settings=settings)
 
-        return await self._pool.retry_operation(callee)
+        return await pool.retry_operation(callee)
 
     async def drop_table(
         self,
@@ -256,13 +253,12 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         async def callee(session: Session):
             return await session.drop_table(path=path, settings=settings)
 
-        return await self._pool.retry_operation(callee)
+        return await pool.retry_operation(callee)
 
     async def alter_table(
         self,
@@ -270,7 +266,7 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         add_columns: Optional[List["ydb.Column"]] = None,
         drop_columns: Optional[List[str]] = None,
         settings: Optional["settings_impl.BaseRequestSettings"] = None,
-        alter_attributes: Optional[Optional[Dict[str, str]]] = None,
+        alter_attributes: typing.Optional[Dict[str, str]] = None,
         add_indexes: Optional[List["ydb.TableIndex"]] = None,
         drop_indexes: Optional[List[str]] = None,
         set_ttl_settings: Optional["ydb.TtlSettings"] = None,
@@ -307,8 +303,7 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         async def callee(session: Session):
             return await session.alter_table(
@@ -331,7 +326,7 @@ class TableClient(BaseTableClient["AsyncDriver"]):
                 rename_indexes=rename_indexes,
             )
 
-        return await self._pool.retry_operation(callee)
+        return await pool.retry_operation(callee)
 
     async def describe_table(
         self,
@@ -347,13 +342,12 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         :return: TableSchemeEntry or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         async def callee(session: Session):
             return await session.describe_table(path=path, settings=settings)
 
-        return await self._pool.retry_operation(callee)
+        return await pool.retry_operation(callee)
 
     async def copy_table(
         self,
@@ -371,8 +365,7 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         async def callee(session: Session):
             return await session.copy_table(
@@ -381,7 +374,7 @@ class TableClient(BaseTableClient["AsyncDriver"]):
                 settings=settings,
             )
 
-        return await self._pool.retry_operation(callee)
+        return await pool.retry_operation(callee)
 
     async def copy_tables(
         self,
@@ -397,13 +390,12 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         async def callee(session: Session):
             return await session.copy_tables(source_destination_pairs=source_destination_pairs, settings=settings)
 
-        return await self._pool.retry_operation(callee)
+        return await pool.retry_operation(callee)
 
     async def rename_tables(
         self,
@@ -419,13 +411,12 @@ class TableClient(BaseTableClient["AsyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         async def callee(session: Session):
             return await session.rename_tables(rename_items=rename_items, settings=settings)
 
-        return await self._pool.retry_operation(callee)
+        return await pool.retry_operation(callee)
 
 
 class TxContext(BaseTxContext):
@@ -493,6 +484,7 @@ async def retry_operation(callee, retry_settings=None, *args, **kwargs):  # pyli
                 return await next_opt.result
             except BaseException as e:  # pylint: disable=W0703
                 next_opt.set_exception(e)
+    return None
 
 
 class SessionCheckout:
@@ -562,11 +554,10 @@ class SessionPool:
         self._logger.debug("Created session %s", session)
         return session
 
-    async def _init_session_logic(self, session: ydb.ISession) -> typing.Optional[ydb.ISession]:
+    async def _init_session_logic(self, session: ydb.ISession) -> ydb.ISession | None:
         try:
             await self._driver.wait(self._driver_await_timeout)
-            session = await session.create(self._req_settings)
-            return session
+            return await session.create(self._req_settings)
         except issues.Error as e:
             self._logger.error("Failed to create session. Reason: %s", str(e))
         except Exception as e:  # pylint: disable=W0703
@@ -577,9 +568,7 @@ class SessionPool:
 
         return None
 
-    async def _init_session(
-        self, session: ydb.ISession, retry_num: typing.Optional[int] = None
-    ) -> typing.Optional[ydb.ISession]:
+    async def _init_session(self, session: ydb.ISession, retry_num: int | None = None) -> ydb.ISession | None:
         """
         :param retry_num: Number of retries. If None - retries until success.
         :return:
@@ -592,21 +581,20 @@ class SessionPool:
             i += 1
         return None
 
-    async def _prepare_session(
-        self, timeout: typing.Optional[float], retry_num: typing.Optional[int]
-    ) -> typing.Optional[ydb.ISession]:
+    async def _prepare_session(self, timeout: float | None, retry_num: int | None) -> ydb.ISession | None:
         session = self._create()
         try:
             new_sess = await asyncio.wait_for(self._init_session(session, retry_num=retry_num), timeout=timeout)
             if not new_sess:
                 self._destroy(session)
                 return None
-            return new_sess
-        except BaseException as e:
+        except BaseException:
             self._destroy(session)
-            raise e
+            raise
+        else:
+            return new_sess
 
-    async def _get_session_from_queue(self, timeout: typing.Optional[float]) -> Session:
+    async def _get_session_from_queue(self, timeout: float | None) -> Session:
         task_wait = asyncio.ensure_future(asyncio.wait_for(self._active_queue.get(), timeout=timeout))
         task_should_stop = asyncio.ensure_future(self._should_stop.wait())
         try:
@@ -640,9 +628,10 @@ class SessionPool:
         try:
             _, session = self._active_queue.get_nowait()
             self._logger.debug("Acquired active session from queue: %s", session.session_id)
-            return session
         except asyncio.QueueEmpty:
             pass
+        else:
+            return session
 
         if self._active_count < self._size:
             self._logger.debug(
@@ -657,12 +646,11 @@ class SessionPool:
 
             if prepared_session is not None:
                 self._logger.debug("Acquired new created session: %s", prepared_session.session_id)
-                return typing.cast(Session, prepared_session)
+                return typing.cast("Session", prepared_session)
 
         try:
             self._waiters += 1
-            session = await self._get_session_from_queue(timeout)
-            return session
+            return await self._get_session_from_queue(timeout)
         except asyncio.TimeoutError:
             raise issues.SessionPoolEmpty("Timeout when wait") from None
         finally:
@@ -687,15 +675,14 @@ class SessionPool:
         )
 
         if self._waiters > 0 or not self._is_min_pool_size_satisfied():
-            asyncio.ensure_future(self._init_and_put(self._init_session_timeout))
+            asyncio.ensure_future(self._init_and_put(self._init_session_timeout))  # noqa: RUF006 - Keep the existing background task lifetime.
 
         if session.initialized():
             coro = session.delete(self._req_settings)
             if wait_for_del:
                 self._logger.debug("Sent delete on session %s", session)
                 return coro
-            else:
-                asyncio.ensure_future(coro)
+            asyncio.ensure_future(coro)  # noqa: RUF006 - Keep the existing background task lifetime.
         return None
 
     async def release(self, session: Session):
@@ -717,6 +704,7 @@ class SessionPool:
         # self._active_queue has no size limit, it means that put_nowait will be successfully always
         self._active_queue.put_nowait((time.time() + 10 * 60, session))
         self._logger.debug("Session returned to queue: %s", session.session_id)
+        return None
 
     async def _pick_for_keepalive(self):
         try:
@@ -730,7 +718,7 @@ class SessionPool:
         await self._active_queue.put((priority, session))
         return None
 
-    async def _send_keep_alive(self, session: typing.Optional[ydb.ISession]) -> bool:
+    async def _send_keep_alive(self, session: ydb.ISession | None) -> bool:
         if session is None:
             return False
         if self._should_stop.is_set():
@@ -738,7 +726,7 @@ class SessionPool:
             return False
         try:
             await session.keep_alive(self._req_settings)
-            await self.release(typing.cast(Session, session))
+            await self.release(typing.cast("Session", session))
         except BaseException:  # pylint: disable=W0703
             self._destroy(session)
         return True
@@ -753,7 +741,7 @@ class SessionPool:
                     session = await self._pick_for_keepalive()
                     if not session:
                         break
-                    asyncio.ensure_future(self._send_keep_alive(session))
+                    asyncio.ensure_future(self._send_keep_alive(session))  # noqa: RUF006 - Keep the existing background task lifetime.
 
     async def stop(self, timeout=None):
         self._logger.debug("Requested session pool stop.")

@@ -1,16 +1,17 @@
 import datetime
-import typing
-import ydb
-from utils import session_pool_context, make_driver_config
+
 from config import Config
+from utils import make_driver_config, session_pool_context
+
+import ydb
 
 
-class Storage(object):
+class Storage:
     def __init__(self, *, endpoint: str, database: str, path: str):
         self._database = database
         self._driver_config = make_driver_config(endpoint, database, path)
 
-    def list_table_ids(self, *, cnt: int = 0) -> typing.List[int]:
+    def list_table_ids(self, *, cnt: int = 0) -> list[int]:
         query = f"""PRAGMA TablePathPrefix("{self._database}");
         DECLARE $cnt as Uint64;
         SELECT table_id FROM tables WHERE cnt >= $cnt;
@@ -24,9 +25,9 @@ class Storage(object):
 
         with session_pool_context(self._driver_config) as session_pool:
             tables = session_pool.retry_operation_sync(transaction)
-            return list(map(lambda x: getattr(x, "table_id"), tables))
+            return [table.table_id for table in tables]
 
-    def find_reserved_table_ids(self, *, cnt: int, dt: datetime.datetime) -> typing.List[int]:
+    def find_reserved_table_ids(self, *, cnt: int, dt: datetime.datetime) -> list[int]:
         query = f"""PRAGMA TablePathPrefix("{self._database}");
         DECLARE $dt AS DateTime;
         DECLARE $reservation_period_minutes AS Int32;
@@ -55,7 +56,7 @@ class Storage(object):
 
         with session_pool_context(self._driver_config) as session_pool:
             tables = session_pool.retry_operation_sync(transaction)
-            return list(map(lambda x: getattr(x, "table_id"), tables))
+            return [table.table_id for table in tables]
 
     def save_reservation(
         self,

@@ -4,60 +4,59 @@ import asyncio
 import concurrent.futures
 import datetime
 import gzip
+import logging
 import time
 import typing
 from collections import deque
 from itertools import chain
-from typing import Deque, AsyncIterator, Union, List, Optional, Dict, Callable, Tuple
-
-import logging
+from typing import AsyncIterator, Callable, List, Optional, Union
 
 import ydb
-from .topic_writer import (
-    PublicWriterSettings,
-    WriterSettings,
-    PublicMessage,
-    PublicWriterInitInfo,
-    InternalMessage,
-    TopicWriterStopped,
-    TopicWriterError,
-    TopicWriterPartitionSplitError,
-    TopicWriterClosedError,
-    TopicWriterBufferFullError,
-    internal_message_size_bytes,
-    messages_to_proto_requests,
-    PublicWriteResult,
-    PublicWriteResultTypes,
-    Message,
-)
-from .. import (
+from ydb import (
     _apis,
     issues,
 )
-from .._utilities import AtomicCounter
-from .._errors import ErrorRetryInfo, check_retriable_error
-from ..retries import RetrySettings
-from ..observability.metrics import TopicWriterMetrics, create_topic_writer_metrics
-from .._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
-from .._grpc.grpcwrapper.ydb_topic import (
-    UpdateTokenRequest,
-    UpdateTokenResponse,
-    StreamWriteMessage,
-    TransactionIdentity,
-    WriterMessagesFromServerToClient,
-)
-from .._grpc.grpcwrapper.common_utils import (
+from ydb._errors import ErrorRetryInfo, check_retriable_error
+from ydb._grpc.grpcwrapper.common_utils import (
+    GrpcWrapperAsyncIO,
     IGrpcWrapperAsyncIO,
     SupportedDriverType,
-    GrpcWrapperAsyncIO,
+)
+from ydb._grpc.grpcwrapper.ydb_topic import (
+    StreamWriteMessage,
+    TransactionIdentity,
+    UpdateTokenRequest,
+    UpdateTokenResponse,
+    WriterMessagesFromServerToClient,
+)
+from ydb._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
+from ydb._utilities import AtomicCounter
+from ydb.observability.metrics import TopicWriterMetrics, create_topic_writer_metrics
+from ydb.query.base import TxEvent
+from ydb.retries import RetrySettings
+
+from .topic_writer import (
+    InternalMessage,
+    Message,
+    PublicMessage,
+    PublicWriteResult,
+    PublicWriteResultTypes,
+    PublicWriterInitInfo,
+    PublicWriterSettings,
+    TopicWriterBufferFullError,
+    TopicWriterClosedError,
+    TopicWriterError,
+    TopicWriterPartitionSplitError,
+    TopicWriterStopped,
+    WriterSettings,
+    internal_message_size_bytes,
+    messages_to_proto_requests,
 )
 
-from ..query.base import TxEvent
-
 if typing.TYPE_CHECKING:
-    from ..query.transaction import BaseQueryTxContext
+    from ydb.query.transaction import BaseQueryTxContext
 
-from .._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
+from ydb._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -78,13 +77,13 @@ class _TopicWriterInitTimeout(TopicWriterError):
     pass
 
 
-def _writer_codec_name(codec: Optional[int]) -> str:
+def _writer_codec_name(codec: int | None) -> str:
     if codec is None:
         return "unspecified"
     return _WRITER_CODEC_NAMES.get(codec, str(codec))
 
 
-def _check_unkeyed(messages: Union[Message, List[Message]]) -> None:
+def _check_unkeyed(messages: Message | list[Message]) -> None:
     batch = messages if isinstance(messages, list) else (messages,)
     for message in batch:
         if isinstance(message, PublicMessage) and message.key is not None:
@@ -94,7 +93,7 @@ def _check_unkeyed(messages: Union[Message, List[Message]]) -> None:
 class WriterBuffer:
     """Track the soft limits for accepted messages until delivery completes."""
 
-    def __init__(self, max_bytes: Optional[int], max_messages: Optional[int], timeout: Optional[float]):
+    def __init__(self, max_bytes: int | None, max_messages: int | None, timeout: float | None):
         self.max_bytes = max_bytes
         self.max_messages = max_messages
         self.timeout = timeout
@@ -107,10 +106,10 @@ class WriterBuffer:
             self.max_messages is not None and self.messages >= self.max_messages
         )
 
-    def deadline(self) -> Optional[float]:
+    def deadline(self) -> float | None:
         return None if self.timeout is None else asyncio.get_running_loop().time() + self.timeout
 
-    async def wait_for_space(self, check_open: Callable[[], None], deadline: Optional[float]) -> None:
+    async def wait_for_space(self, check_open: Callable[[], None], deadline: float | None) -> None:
         while self.is_full():
             check_open()
             self.updated.clear()
@@ -120,11 +119,11 @@ class WriterBuffer:
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 assert self.timeout is not None
-                raise TopicWriterBufferFullError(
-                    "Topic writer buffer full: no free space within %.1f s"
-                    " (buffer_bytes=%d, max_bytes=%s, buffer_msgs=%d, max_msgs=%s)"
-                    % (self.timeout, self.bytes, self.max_bytes, self.messages, self.max_messages)
+                error_message = (
+                    f"Topic writer buffer full: no free space within {self.timeout:.1f} s (buffer_bytes={self.bytes}"
+                    f", max_bytes={self.max_bytes!s}, buffer_msgs={self.messages}, max_msgs={self.max_messages!s})"
                 )
+                raise TopicWriterBufferFullError(error_message)
             try:
                 await asyncio.wait_for(self.updated.wait(), remaining)
             except asyncio.TimeoutError:
@@ -152,7 +151,7 @@ class _TimedEncoderError(Exception):
         super().__init__(duration, error)
 
 
-def _encode_with_duration(encoder: Callable[[bytes], bytes], data: bytes) -> Tuple[bytes, float]:
+def _encode_with_duration(encoder: Callable[[bytes], bytes], data: bytes) -> tuple[bytes, float]:
     started_at = time.monotonic()
     try:
         encoded = encoder(data)
@@ -162,12 +161,12 @@ def _encode_with_duration(encoder: Callable[[bytes], bytes], data: bytes) -> Tup
 
 
 def _select_codec_by_compressed_size(
-    available_codecs: List[PublicCodec],
-    encoders: Dict[PublicCodec, Callable[[bytes], bytes]],
-    test_data: List[bytes],
+    available_codecs: list[PublicCodec],
+    encoders: dict[PublicCodec, Callable[[bytes], bytes]],
+    test_data: list[bytes],
 ) -> PublicCodec:
     min_codec = available_codecs[0]
-    min_size: Optional[int] = None
+    min_size: int | None = None
     for codec in available_codecs:
         encoder = encoders[codec]
         size = sum(len(encoder(data)) for data in test_data)
@@ -228,7 +227,7 @@ class WriterAsyncIO:
             self._reconnector._stop(TopicWriterStopped())
             try:
                 await self._reconnector.close(flush=False)
-            except BaseException:
+            except BaseException:  # noqa: S110 - Best-effort cleanup.
                 pass
             raise
         if first_close:
@@ -236,7 +235,7 @@ class WriterAsyncIO:
 
     def _check_closed(self) -> None:
         if self._closed:
-            raise TopicWriterClosedError()
+            raise TopicWriterClosedError
 
     async def write_with_ack(
         self,
@@ -288,8 +287,7 @@ class WriterAsyncIO:
         futures = await self._reconnector.write_with_ack_future(converted_messages)
         if input_single_message:
             return futures[0]
-        else:
-            return futures
+        return futures
 
     async def write(
         self,
@@ -374,12 +372,12 @@ class TxWriterAsyncIO(WriterAsyncIO):
             return await super().write_with_ack(messages)
         return await super().write(messages)
 
-    async def _on_before_commit(self, tx: "BaseQueryTxContext"):
+    async def _on_before_commit(self, tx: BaseQueryTxContext):
         if self._is_implicit:
             return
         await self.close()
 
-    async def _on_before_rollback(self, tx: "BaseQueryTxContext"):
+    async def _on_before_rollback(self, tx: BaseQueryTxContext):
         if self._is_implicit:
             return
         await self.close(flush=False)
@@ -389,41 +387,39 @@ class WriterAsyncIOReconnector:
     _static_id_counter = AtomicCounter()
 
     _closed: bool
-    _close_task: Optional[asyncio.Task]
+    _close_task: asyncio.Task | None
     _loop: asyncio.AbstractEventLoop
-    _credentials: Union[ydb.credentials.Credentials, None]
+    _credentials: ydb.credentials.Credentials | None
     _driver: ydb.aio.Driver
     _init_message: StreamWriteMessage.InitRequest
     _stream_connected: asyncio.Event
     _settings: WriterSettings
     _metrics: TopicWriterMetrics
-    _codec: Optional[PublicCodec]
-    _codec_functions: Dict[PublicCodec, Callable[[bytes], bytes]]
-    _encode_executor: Optional[concurrent.futures.Executor]
+    _codec: PublicCodec | None
+    _codec_functions: dict[PublicCodec, Callable[[bytes], bytes]]
+    _encode_executor: concurrent.futures.Executor | None
     _codec_selector_batch_num: int
-    _codec_selector_last_codec: Optional[PublicCodec]
+    _codec_selector_last_codec: PublicCodec | None
     _codec_selector_check_batches_interval: int
-    _tx: Optional["BaseQueryTxContext"]
+    _tx: BaseQueryTxContext | None
 
     if typing.TYPE_CHECKING:
-        _messages_for_encode: asyncio.Queue[List[InternalMessage]]
+        _messages_for_encode: asyncio.Queue[list[InternalMessage]]
     else:
         _messages_for_encode: asyncio.Queue
-    _messages: Deque[InternalMessage]
-    _messages_future: Deque[asyncio.Future]
+    _messages: deque[InternalMessage]
+    _messages_future: deque[asyncio.Future]
     _new_messages: asyncio.Queue
-    _background_tasks: List[asyncio.Task]
+    _background_tasks: list[asyncio.Task]
 
     _state_changed: asyncio.Event
     if typing.TYPE_CHECKING:
         _stop_reason: asyncio.Future[BaseException]
     else:
         _stop_reason: asyncio.Future
-    _init_info: Optional[PublicWriterInitInfo]
+    _init_info: PublicWriterInitInfo | None
 
-    def __init__(
-        self, driver: SupportedDriverType, settings: WriterSettings, tx: Optional["BaseQueryTxContext"] = None
-    ):
+    def __init__(self, driver: SupportedDriverType, settings: WriterSettings, tx: BaseQueryTxContext | None = None):
         self._closed = False
         self._close_task = None
         self._id = WriterAsyncIOReconnector._static_id_counter.inc_and_get()
@@ -437,7 +433,7 @@ class WriterAsyncIOReconnector:
         self._settings = settings
         self._tx = tx
 
-        self._codec_functions: Dict[PublicCodec, Callable[[bytes], bytes]] = {
+        self._codec_functions: dict[PublicCodec, Callable[[bytes], bytes]] = {
             PublicCodec(PublicCodec.RAW): _identity_encoder,
             PublicCodec(PublicCodec.GZIP): gzip.compress,
         }
@@ -451,16 +447,17 @@ class WriterAsyncIOReconnector:
         self._codec_selector_last_codec = None
         self._codec_selector_check_batches_interval = 10000
 
-        self._codec: Optional[PublicCodec] = self._settings.codec
+        self._codec: PublicCodec | None = self._settings.codec
         if self._codec is not None and self._codec not in self._codec_functions:
             known_codecs = sorted(self._codec_functions.keys())
-            raise ValueError("Unknown codec for writer: %s, supported codecs: %s" % (self._codec, known_codecs))
+            error_message = f"Unknown codec for writer: {self._codec!s}, supported codecs: {known_codecs!s}"
+            raise ValueError(error_message)
 
         self._last_known_seq_no = 0
         self._messages_for_encode = asyncio.Queue()
         self._messages = deque()
         self._messages_future = deque()
-        self._flush_waiters: Dict[asyncio.Future, asyncio.Future] = {}
+        self._flush_waiters: dict[asyncio.Future, asyncio.Future] = {}
         self._new_messages = asyncio.Queue()
         self._buffer = None
         if settings.max_buffer_size_bytes is not None or settings.max_buffer_messages is not None:
@@ -498,7 +495,7 @@ class WriterAsyncIOReconnector:
 
         drained = await asyncio.shield(close_task)
         if flush and not drained:
-            raise TopicWriterStopped()
+            raise TopicWriterStopped
 
     async def _close(self, flush: bool):
         logger.debug("Close writer reconnector id=%s", self._id)
@@ -556,7 +553,7 @@ class WriterAsyncIOReconnector:
         except BaseException as stop_reason:
             return stop_reason
 
-    async def write_with_ack_future(self, messages: List[PublicMessage]) -> List[asyncio.Future]:
+    async def write_with_ack_future(self, messages: list[PublicMessage]) -> list[asyncio.Future]:
         self._check_closed()
         self._check_stop()
 
@@ -588,7 +585,7 @@ class WriterAsyncIOReconnector:
 
         return messages_future
 
-    async def _acquire_buffer_space(self, internal_messages: List[InternalMessage]) -> None:
+    async def _acquire_buffer_space(self, internal_messages: list[InternalMessage]) -> None:
         """Wait until the buffer is below its limit, then admit the batch (soft-limit semantics).
 
         Blocking starts only when the buffer is already at or above the limit at call time.
@@ -612,20 +609,20 @@ class WriterAsyncIOReconnector:
         if wait_started_at is not None:
             self._metrics.record_buffer_wait_duration(wait_started_at)
 
-    def _add_messages_to_send_queue(self, internal_messages: List[InternalMessage]):
+    def _add_messages_to_send_queue(self, internal_messages: list[InternalMessage]):
         self._messages.extend(internal_messages)
         for m in internal_messages:
             self._new_messages.put_nowait(m)
 
     def _record_message_processing(
         self,
-        messages: List[InternalMessage],
-        codec: Optional[PublicCodec],
-        error: Optional[BaseException] = None,
+        messages: list[InternalMessage],
+        codec: PublicCodec | None,
+        error: BaseException | None = None,
     ) -> None:
         if not self._metrics.is_instrumented or codec == PublicCodec.RAW:
             return
-        codec_name: Optional[str] = None
+        codec_name: str | None = None
         for message in messages:
             if message._accepted_at is None:
                 continue
@@ -633,11 +630,8 @@ class WriterAsyncIOReconnector:
                 codec_name = _writer_codec_name(codec)
             self._metrics.record_message_processing_duration(message._accepted_at, codec_name, error)
 
-    def _prepare_internal_messages(self, messages: List[PublicMessage]) -> List[InternalMessage]:
-        if self._settings.auto_created_at:
-            now = datetime.datetime.now(datetime.timezone.utc)
-        else:
-            now = None
+    def _prepare_internal_messages(self, messages: list[PublicMessage]) -> list[InternalMessage]:
+        now = datetime.datetime.now(datetime.timezone.utc) if self._settings.auto_created_at else None
 
         res = []
         for m in messages:
@@ -648,21 +642,20 @@ class WriterAsyncIOReconnector:
                     internal_message.seq_no = self._last_known_seq_no
                 else:
                     raise TopicWriterError("Explicit seqno and auto_seq setting is mutual exclusive")
+            elif internal_message.seq_no is None or internal_message.seq_no == 0:
+                raise TopicWriterError("Empty seqno and auto_seq setting is disabled")
+            elif internal_message.seq_no <= self._last_known_seq_no:
+                error_message = f"Message seqno is duplicated: {internal_message.seq_no!s}"
+                raise TopicWriterError(error_message)
             else:
-                if internal_message.seq_no is None or internal_message.seq_no == 0:
-                    raise TopicWriterError("Empty seqno and auto_seq setting is disabled")
-                elif internal_message.seq_no <= self._last_known_seq_no:
-                    raise TopicWriterError("Message seqno is duplicated: %s" % internal_message.seq_no)
-                else:
-                    self._last_known_seq_no = internal_message.seq_no
+                self._last_known_seq_no = internal_message.seq_no
 
             if self._settings.auto_created_at:
                 if internal_message.created_at is not None:
                     raise TopicWriterError(
                         "Explicit set auto_created_at and setting auto_created_at is mutual exclusive"
                     )
-                else:
-                    internal_message.created_at = now
+                internal_message.created_at = now
 
             res.append(internal_message)
 
@@ -674,14 +667,14 @@ class WriterAsyncIOReconnector:
 
     def _check_closed(self) -> None:
         if self._closed:
-            raise TopicWriterClosedError()
+            raise TopicWriterClosedError
 
     def _check_open(self) -> None:
         self._check_closed()
         self._check_stop()
 
-    async def _connection_loop(self):
-        retry_settings = RetrySettings(retry_cancelled=True)  # todo
+    async def _connection_loop(self):  # noqa: C901, PLR0912, PLR0915
+        retry_settings = RetrySettings(retry_cancelled=True)  # TODO: Review retries on cancellation.
         attempt = 0
 
         while True:
@@ -818,7 +811,7 @@ class WriterAsyncIOReconnector:
         except BaseException as err:
             self._stop(err)
 
-    async def _encode_data_inplace(self, codec: PublicCodec, messages: List[InternalMessage]):
+    async def _encode_data_inplace(self, codec: PublicCodec, messages: list[InternalMessage]):  # noqa: C901
         if codec == PublicCodec.RAW:
             return
 
@@ -892,7 +885,7 @@ class WriterAsyncIOReconnector:
             message.codec = codec
             message.data = data
 
-    async def _codec_selector(self, messages: List[InternalMessage]) -> PublicCodec:
+    async def _codec_selector(self, messages: list[InternalMessage]) -> PublicCodec:
         if self._codec is not None:
             return self._codec
 
@@ -913,7 +906,7 @@ class WriterAsyncIOReconnector:
         self._codec_selector_batch_num += 1
         return codec
 
-    async def _get_available_codecs(self) -> List[PublicCodec]:
+    async def _get_available_codecs(self) -> list[PublicCodec]:
         # Codec selection is part of draining already accepted messages during close(flush=True).
         info = await self._wait_init(allow_closed=True)
         topic_supported_codecs = info.supported_codecs
@@ -932,7 +925,7 @@ class WriterAsyncIOReconnector:
 
         return res
 
-    async def _codec_selector_by_check_compress(self, messages: List[InternalMessage]) -> PublicCodec:
+    async def _codec_selector_by_check_compress(self, messages: list[InternalMessage]) -> PublicCodec:
         """
         Try to compress messages and choose codec with the smallest result size.
         """
@@ -942,16 +935,15 @@ class WriterAsyncIOReconnector:
             return available_codecs[0]
 
         loop = asyncio.get_running_loop()
-        codec = await loop.run_in_executor(
+        return await loop.run_in_executor(
             self._encode_executor,
             _select_codec_by_compressed_size,
             available_codecs,
             {codec: self._codec_functions[codec] for codec in available_codecs},
             [message.get_data_bytes() for message in messages[:10]],
         )
-        return codec
 
-    async def _read_loop(self, writer: "WriterAsyncIOStream"):
+    async def _read_loop(self, writer: WriterAsyncIOStream):
         while True:
             resp = await writer.receive()
 
@@ -965,10 +957,8 @@ class WriterAsyncIOReconnector:
     def _handle_receive_ack(self, ack):
         current_message = self._messages[0]
         if current_message.seq_no != ack.seq_no:
-            raise TopicWriterError(
-                "internal error - receive unexpected ack. Expected seqno: %s, received seqno: %s"
-                % (current_message.seq_no, ack.seq_no)
-            )
+            error_message = f"internal error - receive unexpected ack. Expected seqno: {current_message.seq_no!s}, received seqno: {ack.seq_no!s}"
+            raise TopicWriterError(error_message)
         write_ack_msg = StreamWriteMessage.WriteResponse.WriteAck
         status = ack.message_write_status
         if isinstance(status, write_ack_msg.StatusSkipped):
@@ -993,7 +983,7 @@ class WriterAsyncIOReconnector:
         if waiter is not None:
             waiter.set_result(None)
 
-    def _capture_first_send(self, messages: List[InternalMessage]) -> None:
+    def _capture_first_send(self, messages: list[InternalMessage]) -> None:
         if not self._metrics.is_instrumented:
             return
         unsent_messages = [message for message in messages if message._first_sent_at is None]
@@ -1003,7 +993,7 @@ class WriterAsyncIOReconnector:
         for message in unsent_messages:
             message._first_sent_at = first_sent_at
 
-    async def _send_loop(self, writer: "WriterAsyncIOStream"):
+    async def _send_loop(self, writer: WriterAsyncIOStream):
         try:
             logger.debug("writer reconnector %s send loop start", self._id)
             messages = list(self._messages)
@@ -1077,7 +1067,7 @@ class WriterAsyncIOReconnector:
             self._buffer.messages = 0
             self._buffer.updated.set()
         self._state_changed.set()
-        logger.info("Stop topic writer %s: %s" % (self._id, reason))
+        logger.info("Stop topic writer %s: %s", self._id, reason)
 
     async def flush(self):
         self._check_stop()
@@ -1096,28 +1086,28 @@ class WriterAsyncIOReconnector:
 class WriterAsyncIOStream:
     _static_id_counter = AtomicCounter()
 
-    # todo slots
+    # TODO: slots
     _closed: bool
 
     last_seqno: int
-    supported_codecs: Optional[List[PublicCodec]]
+    supported_codecs: list[PublicCodec] | None
 
     _stream: IGrpcWrapperAsyncIO
     _requests: asyncio.Queue
     _responses: AsyncIterator
 
     _update_token_interval: Optional[Union[int, float]]
-    _update_token_task: Optional[asyncio.Task]
+    _update_token_task: asyncio.Task | None
     _update_token_event: asyncio.Event
-    _get_token_function: Optional[Callable[[], str]]
+    _get_token_function: Callable[[], str] | None
 
-    _tx_identity: Optional[TransactionIdentity]
+    _tx_identity: TransactionIdentity | None
 
     def __init__(
         self,
         update_token_interval: Optional[Union[int, float]] = None,
-        get_token_function: Optional[Callable[[], str]] = None,
-        tx_identity: Optional[TransactionIdentity] = None,
+        get_token_function: Callable[[], str] | None = None,
+        tx_identity: TransactionIdentity | None = None,
     ):
         self._closed = False
         self._id = WriterAsyncIOStream._static_id_counter.inc_and_get()
@@ -1148,8 +1138,8 @@ class WriterAsyncIOStream:
         driver: SupportedDriverType,
         init_request: StreamWriteMessage.InitRequest,
         update_token_interval: Optional[Union[int, float]] = None,
-        tx_identity: Optional[TransactionIdentity] = None,
-    ) -> "WriterAsyncIOStream":
+        tx_identity: TransactionIdentity | None = None,
+    ) -> WriterAsyncIOStream:
         stream = GrpcWrapperAsyncIO(StreamWriteMessage.FromServer.from_proto)
 
         writer = None
@@ -1190,8 +1180,9 @@ class WriterAsyncIOStream:
                 self._update_token_event.set()
                 continue
 
-            # todo log unknown messages instead of raise exception
-            raise Exception("Unknown message while read writer answers: %s" % item)
+            # TODO: log unknown messages instead of raise exception
+            error_message = f"Unknown message while read writer answers: {item!s}"
+            raise Exception(error_message)
 
     async def _start(self, stream: IGrpcWrapperAsyncIO, init_message: StreamWriteMessage.InitRequest):
         # Assign before the init handshake (mirrors ReaderStream._start) so that if _start
@@ -1208,7 +1199,8 @@ class WriterAsyncIOStream:
 
         self._ensure_ok(resp)
         if not isinstance(resp, StreamWriteMessage.InitResponse):
-            raise TopicWriterError("Unexpected answer for init request: %s" % resp)
+            error_message = f"Unexpected answer for init request: {resp!s}"
+            raise TopicWriterError(error_message)
 
         self.last_seqno = resp.last_seq_no if resp.last_seq_no is not None else 0
         self.supported_codecs = [PublicCodec(codec) for codec in resp.supported_codecs]
@@ -1226,9 +1218,10 @@ class WriterAsyncIOStream:
     @staticmethod
     def _ensure_ok(message: WriterMessagesFromServerToClient):
         if message.status is None or not message.status.is_success():
-            raise TopicWriterError(f"status error from server in writer: {message.status}")
+            error_message = f"status error from server in writer: {message.status}"
+            raise TopicWriterError(error_message)
 
-    def write(self, messages: List[InternalMessage]):
+    def write(self, messages: list[InternalMessage]):
         if self._closed:
             raise _TopicWriterStreamClosedError("Can not write on closed stream.")
 

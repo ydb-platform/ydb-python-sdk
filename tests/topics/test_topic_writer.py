@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-from typing import List  # noqa: F401
+from contextlib import suppress
 
 import pytest
 
@@ -14,12 +14,12 @@ import ydb.aio
 class TestTopicWriterAsyncIO:
     async def test_send_message(self, driver: ydb.aio.Driver, topic_path):
         writer = driver.topic_client.writer(topic_path, producer_id="test")
-        await writer.write(ydb.TopicWriterMessage(data="123".encode()))
+        await writer.write(ydb.TopicWriterMessage(data=b"123"))
         await writer.close()
 
     async def test_send_message_with_metadata(self, driver: ydb.aio.Driver, topic_path):
         writer = driver.topic_client.writer(topic_path, producer_id="test")
-        await writer.write(ydb.TopicWriterMessage(data="123".encode(), metadata_items={"key": "value"}))
+        await writer.write(ydb.TopicWriterMessage(data=b"123", metadata_items={"key": "value"}))
         await writer.close()
 
     async def test_wait_last_seqno(self, driver: ydb.aio.Driver, topic_path):
@@ -28,7 +28,7 @@ class TestTopicWriterAsyncIO:
             producer_id="test",
             auto_seqno=False,
         ) as writer:
-            ret = await writer.write_with_ack(ydb.TopicWriterMessage(data="123".encode(), seqno=5))
+            ret = await writer.write_with_ack(ydb.TopicWriterMessage(data=b"123", seqno=5))
             assert ret.offset == 0
 
         async with driver.topic_client.writer(
@@ -44,9 +44,9 @@ class TestTopicWriterAsyncIO:
 
     async def test_random_producer_id(self, driver: ydb.aio.Driver, topic_path, topic_reader: ydb.TopicReaderAsyncIO):
         async with driver.topic_client.writer(topic_path) as writer:
-            await writer.write(ydb.TopicWriterMessage(data="123".encode()))
+            await writer.write(ydb.TopicWriterMessage(data=b"123"))
         async with driver.topic_client.writer(topic_path) as writer:
-            await writer.write(ydb.TopicWriterMessage(data="123".encode()))
+            await writer.write(ydb.TopicWriterMessage(data=b"123"))
 
         msg1 = await topic_reader.receive_message()
         msg2 = await topic_reader.receive_message()
@@ -77,8 +77,8 @@ class TestTopicWriterAsyncIO:
         async with driver.topic_client.writer(topic_path) as writer:
             res1, res2 = await writer.write_with_ack(
                 [
-                    ydb.TopicWriterMessage(data="123".encode()),
-                    ydb.TopicWriterMessage(data="456".encode()),
+                    ydb.TopicWriterMessage(data=b"123"),
+                    ydb.TopicWriterMessage(data=b"456"),
                 ]
             )
             assert res1.offset == 0
@@ -89,11 +89,11 @@ class TestTopicWriterAsyncIO:
 
         assert msg1.offset == 0
         assert msg1.seqno == 1
-        assert msg1.data == "123".encode()
+        assert msg1.data == b"123"
 
         assert msg2.offset == 1
         assert msg2.seqno == 2
-        assert msg2.data == "456".encode()
+        assert msg2.data == b"456"
 
     async def test_writer_metrics_e2e(self, driver: ydb.aio.Driver, topic_path):
         from opentelemetry.sdk.metrics import MeterProvider
@@ -215,10 +215,10 @@ class TestTopicWriterAsyncIO:
             await writer.write_with_ack("123")
 
     async def test_preserve_exception_on_cm_close(self, driver: ydb.aio.Driver, topic_path: str):
-        class TestException(Exception):
+        class TestError(Exception):
             pass
 
-        with pytest.raises(TestException):
+        with pytest.raises(TestError):
             async with driver.topic_client.writer(topic_path) as writer:
                 await writer.wait_init()
                 await driver.stop()  # will raise exception on topic writer __exit__
@@ -227,7 +227,7 @@ class TestTopicWriterAsyncIO:
                 with pytest.raises((ydb.Error, asyncio.CancelledError)):
                     await writer.write_with_ack("123")
 
-                raise TestException()
+                raise TestError
 
 
 @pytest.mark.asyncio
@@ -280,12 +280,12 @@ class TestTopicWriterBackpressureSync:
 class TestTopicWriterSync:
     def test_send_message(self, driver_sync: ydb.Driver, topic_path):
         writer = driver_sync.topic_client.writer(topic_path, producer_id="test")
-        writer.write(ydb.TopicWriterMessage(data="123".encode()))
+        writer.write(ydb.TopicWriterMessage(data=b"123"))
         writer.close()
 
     def test_send_message_with_metadata(self, driver_sync: ydb.Driver, topic_path):
         writer = driver_sync.topic_client.writer(topic_path, producer_id="test")
-        writer.write(ydb.TopicWriterMessage(data="123".encode(), metadata_items={"key": "value"}))
+        writer.write(ydb.TopicWriterMessage(data=b"123", metadata_items={"key": "value"}))
         writer.close()
 
     def test_wait_last_seqno(self, driver_sync: ydb.Driver, topic_path):
@@ -294,7 +294,7 @@ class TestTopicWriterSync:
             producer_id="test",
             auto_seqno=False,
         ) as writer:
-            writer.write_with_ack(ydb.TopicWriterMessage(data="123".encode(), seqno=5))
+            writer.write_with_ack(ydb.TopicWriterMessage(data=b"123", seqno=5))
 
         with driver_sync.topic_client.writer(
             topic_path,
@@ -332,9 +332,9 @@ class TestTopicWriterSync:
         topic_reader_sync: ydb.TopicReader,
     ):
         with driver_sync.topic_client.writer(topic_path) as writer:
-            writer.write(ydb.TopicWriterMessage(data="123".encode()))
+            writer.write(ydb.TopicWriterMessage(data=b"123"))
         with driver_sync.topic_client.writer(topic_path) as writer:
-            writer.write(ydb.TopicWriterMessage(data="123".encode()))
+            writer.write(ydb.TopicWriterMessage(data=b"123"))
 
         msg1 = topic_reader_sync.receive_message()
         msg2 = topic_reader_sync.receive_message()
@@ -347,8 +347,8 @@ class TestTopicWriterSync:
         with driver_sync.topic_client.writer(topic_path) as writer:
             writer.write_with_ack(
                 [
-                    ydb.TopicWriterMessage(data="123".encode()),
-                    ydb.TopicWriterMessage(data="456".encode()),
+                    ydb.TopicWriterMessage(data=b"123"),
+                    ydb.TopicWriterMessage(data=b"456"),
                 ]
             )
 
@@ -357,11 +357,11 @@ class TestTopicWriterSync:
 
         assert msg1.offset == 0
         assert msg1.seqno == 1
-        assert msg1.data == "123".encode()
+        assert msg1.data == b"123"
 
         assert msg2.offset == 1
         assert msg2.seqno == 2
-        assert msg2.data == "456".encode()
+        assert msg2.data == b"456"
 
     @pytest.mark.parametrize(
         "codec",
@@ -379,8 +379,8 @@ class TestTopicWriterSync:
 
     def test_start_many_sync_writers_in_parallel(self, driver_sync: ydb.Driver, topic_path):
         target_count = 100
-        writers = []  # type: List[ydb.TopicWriter]
-        for i in range(target_count):
+        writers: list[ydb.TopicWriter] = []
+        for _ in range(target_count):
             writer = driver_sync.topic_client.writer(topic_path)
             writers.append(writer)
 
@@ -392,9 +392,8 @@ class TestTopicWriterSync:
 
     def test_create_writer_after_stop(self, driver_sync: ydb.Driver, topic_path: str):
         driver_sync.stop()
-        with pytest.raises(ydb.Error):
-            with driver_sync.topic_client.writer(topic_path) as writer:
-                writer.write_with_ack("123")
+        with pytest.raises(ydb.Error), driver_sync.topic_client.writer(topic_path) as writer:
+            writer.write_with_ack("123")
 
     @pytest.mark.skip(reason="something wrong with this test, need to assess")
     def test_send_message_after_stop(self, driver_sync: ydb.Driver, topic_path: str):
@@ -404,19 +403,18 @@ class TestTopicWriterSync:
             writer.write_with_ack("123")
 
     def test_preserve_exception_on_cm_close(self, driver_sync: ydb.Driver, topic_path: str):
-        class TestException(Exception):
+        class TestError(Exception):
             pass
 
-        with pytest.raises(TestException):
-            with driver_sync.topic_client.writer(topic_path) as writer:
-                writer.wait_init()
-                driver_sync.stop()  # will raise exception on topic writer __exit__
+        with pytest.raises(TestError), driver_sync.topic_client.writer(topic_path) as writer:
+            writer.wait_init()
+            driver_sync.stop()  # will raise exception on topic writer __exit__
 
-                # ensure writer has exception internally
-                with pytest.raises(ydb.Error):
-                    writer.write_with_ack("123")
+            # ensure writer has exception internally
+            with pytest.raises(ydb.Error):
+                writer.write_with_ack("123")
 
-                raise TestException()
+            raise TestError
 
 
 @pytest.mark.asyncio
@@ -445,10 +443,8 @@ class TestTopicMultiWriterAsyncIO:
             await writer.close(flush=False)
 
     async def _recreate(self, driver, path, consumer, **kwargs):
-        try:
+        with suppress(ydb.SchemeError):
             await driver.topic_client.drop_topic(path)
-        except ydb.SchemeError:
-            pass
         await driver.topic_client.create_topic(path=path, consumers=[consumer], **kwargs)
 
     def _auto_partitioning(self):
@@ -483,7 +479,7 @@ class TestTopicMultiWriterAsyncIO:
             assert isinstance(writer._chooser, ydb.TopicWriterPartitionByKeyKafka)
             for i in range(per_key):
                 for key in keys:
-                    await writer.write(ydb.TopicWriterMessage(data=("%s:%d" % (key, i)).encode(), key=key))
+                    await writer.write(ydb.TopicWriterMessage(data=(f"{key!s}:{i}").encode(), key=key))
             await writer.flush()
 
         total = per_key * len(keys)
@@ -518,7 +514,7 @@ class TestTopicMultiWriterAsyncIO:
             for i in range(per_key):
                 for key in keys:
                     # write_with_ack verifies the server accepts bound-routed writes
-                    await writer.write_with_ack(ydb.TopicWriterMessage(data=("%s:%d" % (key, i)).encode(), key=key))
+                    await writer.write_with_ack(ydb.TopicWriterMessage(data=(f"{key!s}:{i}").encode(), key=key))
 
         total = per_key * len(keys)
         seen = 0
@@ -552,15 +548,13 @@ class TestTopicMultiWriterAsyncIO:
                 active = [partition for partition in description.partitions if partition.active]
                 if len(active) == expected:
                     return description
-                assert asyncio.get_running_loop().time() < deadline, (
-                    "topic did not reach %d active partitions" % expected
-                )
+                assert asyncio.get_running_loop().time() < deadline, f"topic did not reach {expected} active partitions"
                 await asyncio.sleep(0.1)
 
         description = await wait_for_partitions(1)
         assert len(description.partitions) == 1
 
-        keys = ["k%d" % i for i in range(32)]
+        keys = [f"k{i}" for i in range(32)]
         written = 0
         async with driver.topic_client.multiwriter(path, producer_id_prefix="mw-split") as writer:
             await writer.wait_init()
@@ -570,7 +564,7 @@ class TestTopicMultiWriterAsyncIO:
                 nonlocal written
                 for _ in range(count):
                     key = keys[written % len(keys)]
-                    await writer.write(ydb.TopicWriterMessage(data=("%d:%s" % (written, key)).encode(), key=key))
+                    await writer.write(ydb.TopicWriterMessage(data=(f"{written}:{key!s}").encode(), key=key))
                     written += 1
                 await writer.flush()
 
@@ -606,8 +600,8 @@ class TestTopicMultiWriterAsyncIO:
                 index_raw, key_raw = message.data.split(b":", 1)
                 index = int(index_raw)
                 key = key_raw.decode()
-                assert index not in seen, "resend produced duplicate message %d" % index
-                assert index > last_by_key.get(key, -1), "messages for key %s were reordered" % key
+                assert index not in seen, f"resend produced duplicate message {index}"
+                assert index > last_by_key.get(key, -1), f"messages for key {key!s} were reordered"
                 last_by_key[key] = index
                 seen.add(index)
                 reader.commit(message)
@@ -628,10 +622,8 @@ class TestTopicMultiWriterSync:
 
     def test_flush_and_close_report_encoder_errors(self, driver_sync, database, topic_consumer):
         path = database + "/mw-sync-encoder-error"
-        try:
+        with suppress(ydb.SchemeError):
             driver_sync.topic_client.drop_topic(path)
-        except ydb.SchemeError:
-            pass
         driver_sync.topic_client.create_topic(path=path, consumers=[topic_consumer])
 
         def failing_encoder(data):
@@ -654,10 +646,8 @@ class TestTopicMultiWriterSync:
 
     def test_write_by_key_preserves_per_key_order(self, driver_sync, database, topic_consumer):
         path = database + "/mw-sync"
-        try:
+        with suppress(ydb.SchemeError):
             driver_sync.topic_client.drop_topic(path)
-        except ydb.SchemeError:
-            pass
         driver_sync.topic_client.create_topic(path=path, consumers=[topic_consumer], min_active_partitions=3)
 
         keys = ["a", "b", "c"]
@@ -665,7 +655,7 @@ class TestTopicMultiWriterSync:
         with driver_sync.topic_client.multiwriter(path, producer_id_prefix="mw-sync") as writer:
             for i in range(per_key):
                 for key in keys:
-                    writer.write(ydb.TopicWriterMessage(data=("%s:%d" % (key, i)).encode(), key=key))
+                    writer.write(ydb.TopicWriterMessage(data=(f"{key!s}:{i}").encode(), key=key))
             writer.flush()
 
         total = per_key * len(keys)

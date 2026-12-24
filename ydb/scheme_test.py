@@ -1,10 +1,10 @@
+from ._apis import ydb_scheme
 from .scheme import (
     SchemeEntryType,
     _wrap_describe_path_response,
-    _wrap_scheme_entry,
     _wrap_list_directory_response,
+    _wrap_scheme_entry,
 )
-from ._apis import ydb_scheme
 
 
 def test_wrap_scheme_entry():
@@ -78,3 +78,27 @@ def test_streaming_query_directory_and_description():
     description.self.type = 1001
     describe_response.operation.result.Pack(description)
     assert _wrap_describe_path_response(None, describe_response).type is SchemeEntryType.TYPE_UNSPECIFIED
+
+
+async def test_async_scheme_forwards_settings_and_result():
+    from unittest.mock import AsyncMock
+
+    from .aio.scheme import SchemeClient
+    from .scheme import ModifyPermissionsSettings
+
+    driver = AsyncMock()
+    client = SchemeClient(driver)
+    settings = ModifyPermissionsSettings().grant_permissions("user", ["ydb.tables.read"])
+    for method, name in [
+        (client.remove_directory, "RemoveDirectory"),
+        (client.list_directory, "ListDirectory"),
+        (client.modify_permissions, "ModifyPermissions"),
+    ]:
+        driver.reset_mock()
+        result = await method("/local/test", settings)
+        driver.assert_awaited_once()
+        request, _, rpc, _, passed_settings = driver.await_args.args
+        assert request.path == "/local/test"
+        assert rpc == name
+        assert passed_settings is settings
+        assert result is driver.return_value

@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated
 
 import pytest
+
 import ydb
 
 query_template = "DECLARE $a as %s; SELECT $a AS value"

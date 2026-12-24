@@ -1,8 +1,10 @@
 import asyncio
 import gc
 import weakref
+from contextlib import suppress
 
 import pytest
+
 import ydb
 
 
@@ -15,7 +17,7 @@ class BadRequestError(Exception):
     pass
 
 
-class CException(Exception):
+class CError(Exception):
     # Simulate an exception that might not participate well in GC
     pass
 
@@ -31,14 +33,12 @@ async def test_retry_operation_memory_leak():
         # We simulate a reference cycle without relying on Pydantic's Rust-based errors.
         # By chaining exceptions, we build a traceback that points back to this frame.
         try:
-            raise CException("inner")
-        except CException as e:
+            raise CError("inner")
+        except CError as e:
             raise BadRequestError("bad request") from e
 
-    try:
+    with suppress(BadRequestError):
         await ydb.aio.retry_operation(my_coro)
-    except BadRequestError:
-        pass
 
     # Run the event loop briefly and trigger garbage collection
     for _ in range(3):

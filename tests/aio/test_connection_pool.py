@@ -1,9 +1,11 @@
 import asyncio
+from contextlib import suppress
 from unittest.mock import MagicMock
 
-from ydb.aio.driver import Driver
 import pytest
+
 import ydb
+from ydb.aio.driver import Driver
 
 
 @pytest.mark.asyncio
@@ -144,10 +146,8 @@ async def test_disconnect_by_call(endpoint, database, docker_project):
 
     docker_project.stop()
 
-    try:
+    with suppress(Exception):
         await driver.scheme_client.make_directory("/local/lol")
-    except Exception:
-        pass
 
     await asyncio.sleep(5)
     assert len(driver._store.connections) == 0

@@ -8,19 +8,17 @@ def connect():
         connection_string="grpc://localhost:2135?database=/local",
         credentials=ydb.credentials.AnonymousCredentials(),
     )
-    reader = db.topic_client.reader(
+    return db.topic_client.reader(
         "/local/topic",
         consumer="consumer",
         reader_name="payments-worker",
     )
-    return reader
 
 
 def create_reader_and_close_with_context_manager(db: ydb.Driver):
     with db.topic_client.reader("/database/topic/path", consumer="consumer", buffer_size_bytes=123) as reader:
         while True:
-            message = reader.receive_message()  # noqa
-            pass
+            reader.receive_message()
 
 
 def print_message_content(reader: ydb.TopicReader):
@@ -58,7 +56,7 @@ def get_all_messages_with_small_wait(reader: ydb.TopicReader):
 
 
 def get_a_message_from_external_loop(reader: ydb.TopicReader):
-    for i in range(10):
+    for _ in range(10):
         try:
             message = reader.receive_message(timeout=1)
         except TimeoutError:
@@ -67,7 +65,7 @@ def get_a_message_from_external_loop(reader: ydb.TopicReader):
 
 
 def get_one_batch_from_external_loop(reader: ydb.TopicReader):
-    for i in range(10):
+    for _ in range(10):
         try:
             batch = reader.receive_batch(timeout=2)
         except TimeoutError:
@@ -111,4 +109,4 @@ def handle_partition_graceful_stop_batch(reader: ydb.TopicReader):
 
 
 def _process(msg):
-    raise NotImplementedError()
+    raise NotImplementedError

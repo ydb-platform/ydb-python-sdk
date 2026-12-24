@@ -1,6 +1,8 @@
-import asyncio
 import argparse
+import asyncio
 import logging
+from contextlib import suppress
+
 import ydb
 
 
@@ -13,10 +15,8 @@ async def connect(endpoint: str, database: str) -> ydb.aio.Driver:
 
 
 async def create_topic(driver: ydb.aio.Driver, topic: str, consumer: str):
-    try:
+    with suppress(ydb.SchemeError):
         await driver.topic_client.drop_topic(topic)
-    except ydb.SchemeError:
-        pass
 
     await driver.topic_client.create_topic(topic, consumers=[consumer])
 
@@ -38,15 +38,14 @@ async def write_with_tx_example(driver: ydb.aio.Driver, topic: str, message_coun
 
 
 async def read_with_tx_example(driver: ydb.aio.Driver, topic: str, consumer: str, message_count: int = 10):
-    async with driver.topic_client.reader(topic, consumer) as reader:
-        async with ydb.aio.QuerySessionPool(driver) as session_pool:
-            for _ in range(message_count):
+    async with driver.topic_client.reader(topic, consumer) as reader, ydb.aio.QuerySessionPool(driver) as session_pool:
+        for _ in range(message_count):
 
-                async def callee(tx: ydb.aio.QueryTxContext):
-                    batch = await reader.receive_batch_with_tx(tx, max_messages=1)
-                    print(f"Message {batch.messages[0].data.decode()} was read with tx.")
+            async def callee(tx: ydb.aio.QueryTxContext):
+                batch = await reader.receive_batch_with_tx(tx, max_messages=1)
+                print(f"Message {batch.messages[0].data.decode()} was read with tx.")
 
-                await session_pool.retry_tx_async(callee)
+            await session_pool.retry_tx_async(callee)
 
 
 async def main():

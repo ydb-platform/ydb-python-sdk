@@ -1,31 +1,29 @@
-# -*- coding: utf-8 -*-
-from ydb import credentials, tracing
-import grpc
-import time
 import abc
-from datetime import datetime, timezone
 import json
 import os
+import time
+from datetime import datetime, timezone
+
+import grpc
+
+from ydb import credentials, tracing
 
 try:
-    from yandex.cloud.iam.v1 import iam_token_service_pb2_grpc
-    from yandex.cloud.iam.v1 import iam_token_service_pb2
+    from yandex.cloud.iam.v1 import iam_token_service_pb2, iam_token_service_pb2_grpc
 except ImportError:
     try:
         # This attempt is to enable the IAM auth inside the YDB repository on GitHub
-        from ydb.public.api.client.yc_public.iam import iam_token_service_pb2_grpc
-        from ydb.public.api.client.yc_public.iam import iam_token_service_pb2
+        from ydb.public.api.client.yc_public.iam import iam_token_service_pb2, iam_token_service_pb2_grpc
     except ImportError:
         try:
             # This attempt is to enable the IAM auth inside the YDB repository on Arcadia
-            from contrib.ydb.public.api.client.yc_public.iam import iam_token_service_pb2_grpc
-            from contrib.ydb.public.api.client.yc_public.iam import iam_token_service_pb2
+            from contrib.ydb.public.api.client.yc_public.iam import iam_token_service_pb2, iam_token_service_pb2_grpc
         except ImportError:
             iam_token_service_pb2_grpc = None
             iam_token_service_pb2 = None
 
 DEFAULT_METADATA_URL = "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"
-YANDEX_CLOUD_IAM_TOKEN_SERVICE_URL = "https://iam.api.cloud.yandex.net/iam/v1/tokens"
+YANDEX_CLOUD_IAM_TOKEN_SERVICE_URL = "https://iam.api.cloud.yandex.net/iam/v1/tokens"  # noqa: S105 - Public IAM endpoint.
 YANDEX_CLOUD_JWT_ALGORITHM = "PS256"
 
 
@@ -55,7 +53,7 @@ def get_jwt(account_id, access_key_id, private_key, jwt_expiration_timeout, algo
 
 class TokenServiceCredentials(credentials.AbstractExpiringTokenCredentials):
     def __init__(self, iam_endpoint=None, iam_channel_credentials=None, tracer=None):
-        super(TokenServiceCredentials, self).__init__(tracer)
+        super().__init__(tracer)
         assert iam_token_service_pb2_grpc is not None, 'run pip install "ydb[yc]" to use service account credentials'
         self._get_token_request_timeout = 10
         self._iam_token_service_pb2 = iam_token_service_pb2
@@ -100,7 +98,7 @@ class BaseJWTCredentials(abc.ABC):
 
     @classmethod
     def from_file(cls, key_file, iam_endpoint=None, iam_channel_credentials=None):
-        with open(os.path.expanduser(key_file), "r") as r:
+        with open(os.path.expanduser(key_file), "r") as r:  # noqa: UP015, PTH111, PTH123 - Keep bytes paths and the explicit open mode.
             key = r.read()
 
         return cls.from_content(key, iam_endpoint=iam_endpoint, iam_channel_credentials=iam_channel_credentials)
@@ -157,7 +155,7 @@ class YandexPassportOAuthIamCredentials(TokenServiceCredentials):
         iam_channel_credentials=None,
     ):
         self._yandex_passport_oauth_token = yandex_passport_oauth_token
-        super(YandexPassportOAuthIamCredentials, self).__init__(iam_endpoint, iam_channel_credentials)
+        super().__init__(iam_endpoint, iam_channel_credentials)
 
     def _get_token_request(self):
         return iam_token_service_pb2.CreateIamTokenRequest(
@@ -171,7 +169,7 @@ class MetadataUrlCredentials(credentials.AbstractExpiringTokenCredentials):
         :param metadata_url: Metadata url
         :param ydb.Tracer tracer: ydb tracer
         """
-        super(MetadataUrlCredentials, self).__init__(tracer)
+        super().__init__(tracer)
         try:
             import requests  # noqa: F401
         except ImportError as e:
@@ -199,7 +197,7 @@ class ServiceAccountCredentials(JWTIamCredentials):
         iam_endpoint=None,
         iam_channel_credentials=None,
     ):
-        super(ServiceAccountCredentials, self).__init__(
+        super().__init__(
             service_account_id,
             access_key_id,
             private_key,

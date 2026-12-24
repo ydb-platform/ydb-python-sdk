@@ -1,18 +1,19 @@
 import logging
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
-from .._grpc.grpcwrapper.ydb_coordination import (
+from ydb._grpc.grpcwrapper.ydb_coordination import (
+    AlterNodeRequest,
     CreateNodeRequest,
     DescribeNodeRequest,
-    AlterNodeRequest,
     DropNodeRequest,
 )
-from .._grpc.grpcwrapper.ydb_coordination_public_types import NodeConfig
+from ydb._grpc.grpcwrapper.ydb_coordination_public_types import NodeConfig
+
 from .base import BaseCoordinationClient
 from .session import CoordinationSession
 
 if TYPE_CHECKING:
-    from ..driver import Driver as SyncDriver  # noqa: F401
+    from ydb.driver import Driver as SyncDriver  # noqa: F401
 
 logger = logging.getLogger(__name__)
 

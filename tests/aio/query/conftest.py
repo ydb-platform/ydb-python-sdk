@@ -1,11 +1,12 @@
+from contextlib import suppress
 from unittest import mock
 
 import grpc
 import pytest
 from grpc._cython import cygrpc
 
-from ydb.aio.query.session import QuerySession
 from ydb.aio.query.pool import QuerySessionPool
+from ydb.aio.query.session import QuerySession
 
 
 @pytest.fixture
@@ -14,10 +15,8 @@ async def session(driver):
 
     yield session
 
-    try:
+    with suppress(BaseException):
         await session.delete()
-    except BaseException:
-        pass
 
 
 @pytest.fixture
@@ -27,10 +26,8 @@ async def tx(session):
 
     yield transaction
 
-    try:
+    with suppress(BaseException):
         await transaction.rollback()
-    except BaseException:
-        pass
 
 
 @pytest.fixture

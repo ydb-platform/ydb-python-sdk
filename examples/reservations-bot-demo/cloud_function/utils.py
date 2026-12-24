@@ -1,5 +1,6 @@
-import logging
 import contextlib
+import logging
+
 import ydb
 
 
@@ -20,11 +21,11 @@ def session_pool_context(driver_config: ydb.DriverConfig, size=1, workers_thread
             driver.wait(timeout=15)
         except TimeoutError:
             logging.critical(
-                f"connection failed\nlast reported errors by discovery: {driver.discovery_debug_details()}"
+                "connection failed\nlast reported errors by discovery: %s", driver.discovery_debug_details()
             )
             raise
         with ydb.SessionPool(driver, size=size, workers_threads_count=workers_threads_count) as session_pool:
             try:
                 yield session_pool
             except Exception as e:
-                logging.critical(f"failed to create session pool due to {repr(e)}")
+                logging.critical("failed to create session pool due to %r", e)

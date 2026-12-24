@@ -1,13 +1,13 @@
-# -*- coding: utf-8 -*-
 import collections
-from concurrent import futures
 import queue
-import time
 import threading
-from . import settings, issues, _utilities, tracing
+import time
+from concurrent import futures
+
+from . import _utilities, issues, settings, tracing
 
 
-class SessionPoolImpl(object):
+class SessionPoolImpl:
     def __init__(
         self,
         logger,
@@ -82,12 +82,12 @@ class SessionPoolImpl(object):
 
     def _terminate_event(self):
         self._logger.debug("Terminated session pool.")
-        raise StopIteration()
+        raise StopIteration
 
     def _delayed_prepare(self, session):
         try:
             self._driver.wait(self._driver_await_timeout, fail_fast=False)
-        except Exception:
+        except Exception:  # noqa: S110 - Pool initialization tolerates an unavailable driver.
             pass
 
         self._prepare(session)
@@ -228,11 +228,12 @@ class SessionPoolImpl(object):
                 self._prepare(session)
 
         init_f.add_done_callback(_on_initialize)
+        return None
 
     def _prepare(self, session):
         if self._should_stop.is_set():
             self._destroy(session, "session-pool-terminated")
-            return
+            return None
 
         with self._lock:
             self._logger.debug("Preparing session %s", session)
@@ -242,13 +243,14 @@ class SessionPoolImpl(object):
 
             f = session.async_create(self._req_settings)
             f.add_done_callback(lambda _: self._on_session_create(session, _))
+        return None
 
     def _waiter_cleanup(self, w):
         with self._lock:
             try:
                 self._waiters.pop(w)
             except KeyError:
-                return None
+                return
 
     def subscribe(self):
         with self._lock:
@@ -346,10 +348,11 @@ class SessionPoolImpl(object):
                 tracing.trace(self.tracer, {"acquire.blocking.wait": True})
                 session = waiter.result(timeout=timeout)
                 has_result = True
-                return session
             except futures.TimeoutError:
                 tracing.trace(self.tracer, {"acquire.blocking.timeout": True})
                 raise issues.SessionPoolEmpty("Timeout on session acquire.")
+            else:
+                return session
             finally:
                 if not has_result:
                     self.unsubscribe(waiter)
@@ -359,9 +362,10 @@ class SessionPoolImpl(object):
             try:
                 session = waiter.result(timeout=-1)
                 has_result = True
-                return session
             except futures.TimeoutError:
                 raise issues.SessionPoolEmpty("Session pool is empty.")
+            else:
+                return session
             finally:
                 if not has_result:
                     self.unsubscribe(waiter)

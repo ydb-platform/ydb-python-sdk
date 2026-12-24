@@ -1,4 +1,2 @@
-# -*- coding: utf-8 -*-
-from .token_source import FixedTokenSource  # noqa
-from .token_source import JwtTokenSource  # noqa
-from .token_exchange import Oauth2TokenExchangeCredentials  # noqa
+from .token_exchange import Oauth2TokenExchangeCredentials as Oauth2TokenExchangeCredentials
+from .token_source import FixedTokenSource as FixedTokenSource, JwtTokenSource as JwtTokenSource

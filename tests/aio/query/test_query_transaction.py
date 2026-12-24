@@ -40,11 +40,14 @@ class TestAsyncQueryTransaction:
         assert explicit < streamed
 
         def commit_sync():
-            with ydb.QuerySessionPool(driver_sync) as pool, pool.checkout() as sync_session:
-                with sync_session.transaction(mode) as tx:
-                    with tx.execute(f"UPSERT INTO {table} (id, i64Val) VALUES (3, 33);", commit_tx=True):
-                        pass
-                    return tx.commit_timestamp
+            with (
+                ydb.QuerySessionPool(driver_sync) as pool,
+                pool.checkout() as sync_session,
+                sync_session.transaction(mode) as tx,
+            ):
+                with tx.execute(f"UPSERT INTO {table} (id, i64Val) VALUES (3, 33);", commit_tx=True):
+                    pass
+                return tx.commit_timestamp
 
         assert streamed < await asyncio.to_thread(commit_sync)
 
@@ -120,12 +123,12 @@ class TestAsyncQueryTransaction:
 
     @pytest.mark.asyncio
     async def test_context_manager_does_not_hide_exceptions(self, tx: QueryTxContext):
-        class CustomException(Exception):
+        class CustomError(Exception):
             pass
 
-        with pytest.raises(CustomException):
+        with pytest.raises(CustomError):
             async with tx:
-                raise CustomException()
+                raise CustomError
 
     @pytest.mark.asyncio
     async def test_execute_as_context_manager(self, tx: QueryTxContext):
@@ -249,10 +252,9 @@ class TestAsyncQueryTransaction:
         async def raising_next(self):
             raise asyncio.CancelledError("simulated grpc.aio call cancellation")
 
-        with mock.patch.object(AsyncResponseIterator, "_next", raising_next):
-            with pytest.raises(asyncio.CancelledError):
-                async for _ in results:
-                    pass
+        with mock.patch.object(AsyncResponseIterator, "_next", raising_next), pytest.raises(asyncio.CancelledError):
+            async for _ in results:
+                pass
 
         assert not tx.session.is_active
 
@@ -270,10 +272,9 @@ class TestAsyncQueryTransaction:
         async def raising_next(self):
             raise ydb.issues.SessionBusy("simulated SessionBusy from stream")
 
-        with mock.patch.object(AsyncResponseIterator, "_next", raising_next):
-            with pytest.raises(ydb.issues.SessionBusy):
-                async for _ in results:
-                    pass
+        with mock.patch.object(AsyncResponseIterator, "_next", raising_next), pytest.raises(ydb.issues.SessionBusy):
+            async for _ in results:
+                pass
 
         assert not tx.session.is_active
 

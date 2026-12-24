@@ -1,7 +1,6 @@
 import datetime
 import enum
 from dataclasses import dataclass
-from typing import List
 
 
 @dataclass
@@ -33,4 +32,4 @@ class Entry:
 @dataclass
 class Permissions:
     subject: str
-    permission_names: List[str]
+    permission_names: list[str]

@@ -1,21 +1,19 @@
 __all__ = [
-    "CoordinationClient",
-    "NodeConfig",
     "ConsistencyMode",
-    "RateLimiterCountersMode",
-    "DescribeResult",
+    "CoordinationClient",
     "CreateSemaphoreResult",
     "DescribeLockResult",
+    "DescribeResult",
+    "NodeConfig",
+    "RateLimiterCountersMode",
 ]
 
-from .client import CoordinationClient
-
-
-from .._grpc.grpcwrapper.ydb_coordination_public_types import (
-    NodeConfig,
+from ydb._grpc.grpcwrapper.ydb_coordination_public_types import (
     ConsistencyMode,
-    RateLimiterCountersMode,
-    DescribeResult,
     CreateSemaphoreResult,
     DescribeLockResult,
+    DescribeResult,
+    NodeConfig,
+    RateLimiterCountersMode,
 )
+from .client import CoordinationClient

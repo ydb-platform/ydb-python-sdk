@@ -1,18 +1,18 @@
 import ydb
 
 
-def main():
+def main():  # noqa: C901, PLR0915
     driver_config = ydb.DriverConfig(
         endpoint="grpc://localhost:2136",
         database="/local",
-        # credentials=ydb.credentials_from_env_variables(),
-        # root_certificates=ydb.load_ydb_root_certificate(),
+        # For authenticated connections, pass credentials from ydb.credentials_from_env_variables().
+        # For TLS, pass root certificates from ydb.load_ydb_root_certificate().
     )
     try:
         driver = ydb.Driver(driver_config)
         driver.wait(timeout=5)
-    except TimeoutError:
-        raise RuntimeError("Connect failed to YDB")
+    except TimeoutError as exc:
+        raise RuntimeError("Connect failed to YDB") from exc
 
     pool = ydb.QuerySessionPool(driver)
 
@@ -34,7 +34,7 @@ def main():
         print("BEFORE ACTION")
         with session.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
             for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
         print("=" * 50)
         print("INSERT WITH COMMIT TX")
@@ -47,7 +47,7 @@ def main():
 
             with tx.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
                 for result_set in results:
-                    print(f"rows: {str(result_set.rows)}")
+                    print(f"rows: {result_set.rows!s}")
 
             tx.commit()
 
@@ -61,7 +61,7 @@ def main():
 
         with session.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
             for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
         print("=" * 50)
         print("INSERT WITH ROLLBACK TX")
@@ -74,7 +74,7 @@ def main():
 
             with tx.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
                 for result_set in results:
-                    print(f"rows: {str(result_set.rows)}")
+                    print(f"rows: {result_set.rows!s}")
 
             tx.rollback()
 
@@ -83,7 +83,7 @@ def main():
 
         with session.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
             for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
     pool.retry_operation_sync(callee)
 
@@ -110,7 +110,7 @@ def main():
                 commit_tx=True,
             ) as results:
                 for result_set in results:
-                    print(f"rows: {str(result_set.rows)}")
+                    print(f"rows: {result_set.rows!s}")
 
         print("=" * 50)
         print("Check typed parameters as tuple pair")
@@ -124,7 +124,7 @@ def main():
             commit_tx=True,
         ) as results:
             for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
         print("=" * 50)
         print("Check typed parameters as ydb.TypedValue")
@@ -138,7 +138,7 @@ def main():
             commit_tx=True,
         ) as results:
             for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
     pool.retry_operation_sync(callee)
 

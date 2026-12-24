@@ -1,13 +1,13 @@
+from datetime import date, datetime, timedelta
+
 import pytest
 
 import ydb
 
-from datetime import date, datetime, timedelta
-
 
 @pytest.fixture
 def settings_on():
-    settings = (
+    return (
         ydb.QueryClientSettings()
         .with_native_date_in_result_sets(True)
         .with_native_datetime_in_result_sets(True)
@@ -15,12 +15,11 @@ def settings_on():
         .with_native_interval_in_result_sets(True)
         .with_native_json_in_result_sets(True)
     )
-    return settings
 
 
 @pytest.fixture
 def settings_off():
-    settings = (
+    return (
         ydb.QueryClientSettings()
         .with_native_date_in_result_sets(False)
         .with_native_datetime_in_result_sets(False)
@@ -28,7 +27,6 @@ def settings_off():
         .with_native_interval_in_result_sets(False)
         .with_native_json_in_result_sets(False)
     )
-    return settings
 
 
 params = pytest.mark.parametrize(

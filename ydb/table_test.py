@@ -5,30 +5,29 @@ import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal, Inexact, Rounded, localcontext
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, ClassVar
+from unittest import mock
 
 import pytest
 
-from unittest import mock
-from . import issues, convert, models, types, _apis, scheme, _session_impl, _utilities
+from . import _apis, _session_impl, _utilities, convert, global_settings, issues, models, scheme, table, types
 from .aio import _utilities as _aio_utilities
 from .aio.table import TableClient as AioTableClient
 from .driver import Driver, DriverConfig
-from .table import ScanQueryResult, SystemViewSchemeEntry, TableClient, TableClientSettings, TableSchemeEntry
-
 from .retries import (
-    retry_operation_impl,
+    RetrySettings,
     YdbRetryOperationFinalResult,
     YdbRetryOperationSleepOpt,
-    RetrySettings,
+    retry_operation_impl,
 )
+from .table import ScanQueryResult, SystemViewSchemeEntry, TableClient, TableClientSettings, TableSchemeEntry
 
 
 def _build_int_result_set(n_rows, n_cols):
     result_set = _apis.ydb_value.ResultSet()
     for col_idx in range(n_cols):
         column = result_set.columns.add()
-        column.name = "column_%d" % col_idx
+        column.name = f"column_{col_idx}"
         column.type.type_id = types.PrimitiveType.Int64._idn_
     for row_idx in range(n_rows):
         row = result_set.rows.add()
@@ -110,7 +109,7 @@ def test_result_set_row_missing_attribute_raises_attribute_error():
 
     assert not hasattr(row, "definitely_missing")
     with pytest.raises(AttributeError):
-        row.definitely_missing
+        _ = row.definitely_missing
 
 
 def test_result_set_row_missing_attribute_is_also_key_error():
@@ -121,10 +120,10 @@ def test_result_set_row_missing_attribute_is_also_key_error():
     row = convert.ResultSet.from_message(message).rows[0]
 
     with pytest.raises(KeyError):
-        row.definitely_missing
+        _ = row.definitely_missing
 
     try:
-        row.definitely_missing
+        _ = row.definitely_missing
     except Exception as e:
         assert isinstance(e, AttributeError)
         assert isinstance(e, KeyError)
@@ -339,7 +338,7 @@ def test_model_conversion_errors_are_contextual():
         adapter.get_field_value(order, "unknown")
     with pytest.raises(models.ModelConversionError, match="Expected a mapping"):
         adapter.from_row([], strict_columns=False)
-    with pytest.raises(models.ModelConversionError, match="Required column 'order.id'"):
+    with pytest.raises(models.ModelConversionError, match=r"Required column 'order\.id'"):
         adapter.from_row({}, strict_columns=False, path="order")
     with pytest.raises(models.ModelConversionError, match="is NULL"):
         adapter.from_row(
@@ -389,11 +388,13 @@ def test_model_definition_validation():
         models.get_model_adapter(int)
     with pytest.raises(models.ModelDefinitionError, match="Could not map Python annotation"):
         models.get_value_adapter(complex)
+    with pytest.raises(models.ModelDefinitionError, match="Could not map Python annotation"):
+        models.get_value_adapter(int | str)
     with pytest.raises(models.ModelDefinitionError, match="exactly one item type"):
         models.get_value_adapter(typing.List)
     with pytest.raises(models.ModelDefinitionError, match="key and value types"):
         models.get_value_adapter(typing.Dict)
-    with pytest.raises(models.ModelDefinitionError, match="ModelField.ydb_type"):
+    with pytest.raises(models.ModelDefinitionError, match=r"ModelField\.ydb_type"):
         models.get_value_adapter(Annotated[int, models.ModelField(ydb_type="Int64")])
 
     @dataclass
@@ -466,7 +467,7 @@ def test_pydantic_providers_without_optional_dependency():
 
     class V2Model:
         __annotations__ = {"value": int}
-        model_fields = {"value": V2Field()}
+        model_fields: ClassVar = {"value": V2Field()}
 
         @classmethod
         def model_validate(cls, values, by_name, by_alias):
@@ -477,7 +478,7 @@ def test_pydantic_providers_without_optional_dependency():
     assert provider_v2.construct({"value": 3}) == (3, True, False)
 
     class LegacyV2Model(V2Model):
-        model_fields = {"value": SimpleNamespace(validation_alias="identifier")}
+        model_fields: ClassVar = {"value": SimpleNamespace(validation_alias="identifier")}
 
         @classmethod
         def model_validate(cls, values):
@@ -493,7 +494,7 @@ def test_pydantic_providers_without_optional_dependency():
 
     class V1Model:
         __annotations__ = {"value": int}
-        __fields__ = {"value": V1Field()}
+        __fields__: ClassVar = {"value": V1Field()}
 
         @classmethod
         def parse_obj(cls, values):
@@ -514,7 +515,7 @@ def test_pydantic_v1_provider_respects_allow_none(monkeypatch):
 
     class V1Model:
         __annotations__ = {"id": int}
-        __fields__ = {"id": V1Field()}
+        __fields__: ClassVar = {"id": V1Field()}
 
         @classmethod
         def parse_obj(cls, values):
@@ -539,7 +540,7 @@ def test_pydantic_provider_detection(monkeypatch):
         pass
 
     class CurrentV2Model(CurrentBase):
-        model_fields = {}
+        model_fields: ClassVar = {}
 
         @staticmethod
         def model_validate(values):
@@ -686,9 +687,7 @@ def test_explicit_struct_skips_unrelated_invalid_hints_and_unhashable_types():
 def test_optional_annotated_alias_round_trip():
     @dataclass
     class Order:
-        order_id: typing.Optional[
-            Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)]
-        ] = None
+        order_id: Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)] | None = None
 
     _check_optional_alias(Order)
 
@@ -1150,9 +1149,7 @@ def test_pydantic_v2_result_conversion():
     assert (result.left, result.right) == (1, 2)
 
     class OptionalOrder(pydantic.BaseModel):
-        order_id: typing.Optional[
-            Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)]
-        ] = None
+        order_id: Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)] | None = None
 
     _check_optional_alias(OptionalOrder)
 
@@ -1176,9 +1173,7 @@ def test_pydantic_v1_result_conversion():
     assert order.customer == "alice"
 
     class NullableOrder(pydantic_v1.BaseModel):
-        order_id: Annotated[
-            typing.Optional[int], models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)
-        ] = None
+        order_id: Annotated[int | None, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)] = None
 
     assert result_set.rows_as(NullableOrder)[0].order_id == 42
     value = convert.query_parameters_to_pb({"$order": NullableOrder()})["$order"]
@@ -1188,14 +1183,12 @@ def test_pydantic_v1_result_conversion():
     assert convert.to_native_value(value) == {"id": None}
 
     class OptionalOrder(pydantic_v1.BaseModel):
-        order_id: typing.Optional[
-            Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)]
-        ] = None
+        order_id: Annotated[int, models.ModelField(column_name="id", ydb_type=types.PrimitiveType.Uint64)] | None = None
 
     _check_optional_alias(OptionalOrder)
 
 
-def test_retry_operation_impl(monkeypatch):
+def test_retry_operation_impl(monkeypatch):  # noqa: C901
     monkeypatch.setattr("random.random", lambda: 0.5)
     monkeypatch.setattr(
         issues.Error,
@@ -1225,7 +1218,7 @@ def test_retry_operation_impl(monkeypatch):
 
     class TestException(Exception):
         def __init__(self, message):
-            super(TestException, self).__init__(message)
+            super().__init__(message)
             self.message = message
 
         def __eq__(self, other):
@@ -1339,7 +1332,7 @@ def test_wrap_describe_table_response_preserves_store_type(entry_type, store_typ
     response.operation.status = _apis.StatusIds.SUCCESS
     response.operation.result.Pack(result)
 
-    rpc_state = SimpleNamespace(trailing_metadata=lambda: {})
+    rpc_state = SimpleNamespace(trailing_metadata=dict)
     entry = _session_impl.wrap_describe_table_response(rpc_state, response, None, TableSchemeEntry)
 
     assert entry.type == entry_type
@@ -1434,7 +1427,7 @@ class _EmptyAsyncStream:
 def test_scan_query_warns_and_still_returns_iterator():
     driver = _FakeScanQueryDriver()
 
-    with pytest.warns(DeprecationWarning) as record:
+    with pytest.warns(DeprecationWarning, match="scan_query is deprecated") as record:
         stream = TableClient(driver).scan_query("SELECT 1")
 
     assert str(record[0].message) == (
@@ -1448,7 +1441,7 @@ def test_scan_query_warns_and_still_returns_iterator():
 def test_async_scan_query_warns_and_still_returns_iterator():
     driver = _FakeScanQueryDriver()
 
-    with pytest.warns(DeprecationWarning) as record:
+    with pytest.warns(DeprecationWarning, match="scan_query is deprecated") as record:
         stream = TableClient(driver).async_scan_query("SELECT 1")
 
     assert str(record[0].message) == (
@@ -1463,7 +1456,7 @@ def test_async_scan_query_warns_and_still_returns_iterator():
 async def test_aio_scan_query_warns_and_points_to_async_pool():
     driver = _FakeAsyncScanQueryDriver()
 
-    with pytest.warns(DeprecationWarning) as record:
+    with pytest.warns(DeprecationWarning, match="scan_query is deprecated") as record:
         stream = await AioTableClient(driver).scan_query("SELECT 1")
 
     # The async client must not send users to the sync session pool.
@@ -1624,3 +1617,220 @@ def test_read_table_request_not_null_as_optional_raw_status():
         return_not_null_data_as_optional=_apis.FeatureFlag.DISABLED,
     )
     assert request.return_not_null_data_as_optional == _apis.FeatureFlag.DISABLED
+
+
+def test_lazy_result_set_preserves_slice_and_column_order():
+    rows = convert.ResultSet.lazy_from_message(_build_int_result_set(n_rows=2, n_cols=3)).rows
+    assert [row[::-1] for row in rows.fetchall()] == [(2, 1, 0), (1002, 1001, 1000)]
+    assert list(rows.fetchone()) == ["column_0", "column_1", "column_2"]
+
+
+def test_parameters_accept_primitive_builder_and_proto():
+    primitive = types.PrimitiveType.Int64
+    parameters = convert.parameters_to_pb(
+        {"$int": primitive, "$optional": types.OptionalType(primitive), "$proto": primitive.proto},
+        {"$int": 11, "$optional": 22, "$proto": 33},
+    )
+    assert {name: convert.to_native_value(value) for name, value in parameters.items()} == {
+        "$int": 11,
+        "$optional": 22,
+        "$proto": 33,
+    }
+
+
+@pytest.mark.parametrize(
+    "module, setting, setter",
+    [
+        (convert, "_default_allow_truncated_result", global_settings.global_allow_truncated_result),
+        (table, "_default_allow_split_transaction", global_settings.global_allow_split_transactions),
+    ],
+)
+def test_legacy_global_switch_warns_only_when_enabled(monkeypatch, module, setting, setter):
+    monkeypatch.setattr(module, setting, False)
+    import warnings
+
+    with pytest.warns(UserWarning, match="deprecated behaviour"):
+        setter(True)
+    assert getattr(module, setting)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        setter(True)
+        setter(False)
+    assert not getattr(module, setting)
+
+
+def test_key_bound_rejects_non_iterable_values():
+    with pytest.raises(AssertionError, match="value must be iterable"):
+        table.KeyBound(1)
+
+
+def test_session_pool_initializes_session_before_checkout():
+    from concurrent.futures import Future
+
+    session = mock.Mock()
+    session.initialized.return_value = True
+    session.pending_query.return_value = False
+    session.closing.return_value = False
+    created = Future()
+    created.set_result(session)
+    session.async_create.return_value = created
+    driver = SimpleNamespace(table_client=mock.Mock())
+    driver.table_client.session.return_value = session
+    initialize = mock.Mock()
+
+    with table.SessionPool(driver, size=1, initializer=initialize) as pool:
+        with pool.checkout(timeout=5) as acquired:
+            assert acquired is session
+            initialize.assert_called_once_with(session)
+        with pool.checkout(blocking=False) as reused:
+            assert reused is session
+            initialize.assert_called_once_with(session)
+
+    session.async_delete.assert_called_once()
+
+
+def test_stopped_session_pool_discards_session_after_initializer_failure():
+    from concurrent.futures import Future
+    from threading import Event
+
+    created = Future()
+    deleted = Event()
+    session = mock.Mock()
+    session.async_create.return_value = created
+    session.initialized.return_value = True
+    session.async_delete.side_effect = lambda settings: deleted.set()
+    driver = SimpleNamespace(table_client=mock.Mock())
+    driver.table_client.session.return_value = session
+    initialize = mock.Mock(side_effect=RuntimeError("initialization failed"))
+
+    pool = table.SessionPool(driver, size=1, min_pool_size=1, initializer=initialize)
+    pool.stop()
+    created.set_result(session)
+
+    assert deleted.wait(timeout=5)
+    session.async_delete.assert_called_once()
+    session.async_create.assert_called_once()
+    assert pool.active_size == 0
+
+
+def test_session_pool_retries_creation_after_driver_wait_failure():
+    from concurrent.futures import Future
+
+    failed = Future()
+    failed.set_exception(issues.Unavailable("session creation failed"))
+    ready = Future()
+    session = mock.Mock()
+    ready.set_result(session)
+    session.async_create.side_effect = [failed, ready]
+    session.initialized.return_value = True
+    session.pending_query.return_value = False
+    session.closing.return_value = False
+    driver = SimpleNamespace(table_client=mock.Mock(), wait=mock.Mock(side_effect=TimeoutError))
+    driver.table_client.session.return_value = session
+
+    with table.SessionPool(driver, size=1) as pool, pool.checkout(timeout=5) as acquired:
+        assert acquired is session
+        driver.wait.assert_called_once()
+        assert session.async_create.call_count == 2
+
+    session.async_delete.assert_called_once()
+
+
+async def test_async_pool_returns_renewed_session_to_queue():
+    import asyncio
+
+    from .aio.table import SessionPool
+
+    renewed = asyncio.Event()
+    session = mock.Mock()
+    session.initialized.return_value = True
+    session.closing.return_value = False
+    session.pending_query.return_value = False
+    session.create = mock.AsyncMock(return_value=session)
+    session.keep_alive = mock.AsyncMock(side_effect=lambda settings: renewed.set())
+    session.delete = mock.AsyncMock()
+    driver = SimpleNamespace(table_client=mock.Mock(), wait=mock.AsyncMock())
+    driver.table_client.session.return_value = session
+
+    async with SessionPool(driver, size=1) as pool:
+        # Use the shortest nonzero polling interval and a session already due for renewal.
+        pool._keep_alive_threshold = 4
+        acquired = await pool.acquire(timeout=5)
+        pool._active_queue.put_nowait((0, acquired))
+        await asyncio.wait_for(renewed.wait(), timeout=5)
+        async with pool.checkout(timeout=5) as reused:
+            assert reused is session
+            session.keep_alive.assert_awaited_once()
+            session.create.assert_awaited_once()
+
+    session.delete.assert_awaited_once()
+
+
+def test_async_table_client_cleanup_after_event_loop_shutdown():
+    client = AioTableClient(mock.Mock())
+    pool = mock.Mock(_terminating=False)
+    client._pool = pool
+    client.__del__()
+    pool.stop.assert_not_called()
+
+
+def test_table_client_reuses_pool_for_copy_and_rename(monkeypatch):
+    session = mock.Mock()
+    pool = mock.Mock()
+    pool.retry_operation_sync.side_effect = lambda callee: callee(session)
+    factory = mock.Mock(return_value=pool)
+    monkeypatch.setattr(table, "SessionPool", factory)
+    client = TableClient(mock.Mock())
+    pairs = [("src", "dst")]
+    settings = mock.sentinel.settings
+
+    assert client.copy_tables(pairs, settings) is session.copy_tables.return_value
+    assert client.rename_tables(pairs) is session.rename_tables.return_value
+    factory.assert_called_once()
+    session.copy_tables.assert_called_once_with(source_destination_pairs=pairs, settings=settings)
+    session.rename_tables.assert_called_once_with(rename_items=pairs, settings=None)
+
+
+async def test_async_table_client_reuses_pool_for_copy_and_rename(monkeypatch):
+    session = mock.AsyncMock()
+    pool = mock.Mock()
+    pool.retry_operation.side_effect = lambda callee: callee(session)
+    factory = mock.Mock(return_value=pool)
+    monkeypatch.setattr("ydb.aio.table.SessionPool", factory)
+    client = AioTableClient(mock.Mock())
+    pairs = [("src", "dst")]
+    settings = mock.sentinel.settings
+
+    assert await client.copy_tables(pairs, settings) is session.copy_tables.return_value
+    assert await client.rename_tables(pairs) is session.rename_tables.return_value
+    factory.assert_called_once()
+    session.copy_tables.assert_awaited_once_with(source_destination_pairs=pairs, settings=settings)
+    session.rename_tables.assert_awaited_once_with(rename_items=pairs, settings=None)
+
+
+def test_create_table_attaches_session_to_existing_request():
+    state = _session_impl.SessionState(TableClientSettings())
+    state.set_id("session-1")
+    request = _apis.ydb_table.CreateTableRequest(path="original")
+    attached = _session_impl.create_table_request_factory(state, "ignored", request)
+    assert attached is request
+    assert attached.session_id == "session-1"
+    assert attached.path == "original"
+
+
+def test_key_range_displays_both_bound_types():
+    bounds = table.KeyRange(table.KeyBound((1,), inclusive=True), table.KeyBound((2,)))
+    assert repr(bounds) == "KeyRange(InclusiveKeyBound(Tuple(1,)), ExclusiveKeyBound(Tuple(2,)))"
+
+
+def test_default_retry_callbacks_accept_keyword_errors():
+    settings = RetrySettings()
+    assert settings.on_ydb_error_callback(e=issues.Unavailable("busy")) is None
+    assert settings.unknown_error_handler(e=ValueError("unexpected")) is None
+
+
+def test_retry_diagnostics_include_timeout_and_failure():
+    assert repr(YdbRetryOperationSleepOpt(0.25)) == "YdbRetryOperationSleepOpt(0.25)"
+    result = YdbRetryOperationFinalResult(None)
+    result.set_exception(ValueError("failed"))
+    assert repr(result) == "YdbRetryOperationFinalResult(None, exc=failed)"

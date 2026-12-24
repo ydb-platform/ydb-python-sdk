@@ -16,11 +16,15 @@ from opentelemetry.metrics import (
     Observation,
 )
 
-from ydb.observability import enable_metrics as _observability_enable_metrics
-from ydb.observability import disable_metrics as _observability_disable_metrics
+from ydb.observability import (
+    disable_metrics as _observability_disable_metrics,
+    enable_metrics as _observability_enable_metrics,
+)
 from ydb.observability.metrics import (
+    ATTEMPT_BUCKETS,
     CLIENT_OPERATION_DURATION,
     CLIENT_OPERATION_FAILED,
+    DURATION_BUCKETS_SECONDS,
     QUERY_SESSION_CLOSED,
     QUERY_SESSION_COUNT,
     QUERY_SESSION_CREATE_TIME,
@@ -30,6 +34,7 @@ from ydb.observability.metrics import (
     QUERY_SESSION_TIMEOUTS,
     RETRY_ATTEMPTS,
     RETRY_DURATION,
+    RETRY_DURATION_BUCKETS_SECONDS,
     TOPIC_READER_COMMIT_ACKNOWLEDGED,
     TOPIC_READER_COMMIT_OFFSET_LAG_MAX,
     TOPIC_READER_COMMIT_QUEUED,
@@ -54,10 +59,7 @@ from ydb.observability.metrics import (
     TOPIC_WRITER_SENDING_OLDEST_AGE,
     TOPIC_WRITER_SESSION_ERRORS,
     TOPIC_WRITER_WRITTEN_MESSAGES,
-    ATTEMPT_BUCKETS,
-    DURATION_BUCKETS_SECONDS,
     GaugeCallback,
-    RETRY_DURATION_BUCKETS_SECONDS,
     _get_metrics_provider,
 )
 
@@ -123,7 +125,7 @@ class OtelMetricsProvider:
 
     def __init__(self, meter: Meter) -> None:
         self._meter = meter
-        self._histograms: Dict[str, Histogram] = {
+        self._histograms: dict[str, Histogram] = {
             CLIENT_OPERATION_DURATION: _create_histogram(
                 meter,
                 CLIENT_OPERATION_DURATION,
@@ -201,7 +203,7 @@ class OtelMetricsProvider:
                 bucket_boundaries=DURATION_BUCKETS_SECONDS,
             ),
         }
-        self._counters: Dict[str, Any] = {
+        self._counters: dict[str, Any] = {
             CLIENT_OPERATION_FAILED: meter.create_counter(
                 CLIENT_OPERATION_FAILED,
                 unit="{command}",
@@ -303,7 +305,7 @@ class OtelMetricsProvider:
         )
 
 
-def _enable_metrics(meter_provider: Optional[MeterProvider]) -> None:
+def _enable_metrics(meter_provider: MeterProvider | None) -> None:
     """Build an :class:`OtelMetricsProvider` from an OTel MeterProvider and install it.
 
     Called by :func:`ydb.opentelemetry.enable_metrics`. Idempotent: if metrics are

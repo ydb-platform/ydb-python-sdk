@@ -4,37 +4,33 @@ import json
 import logging
 import threading
 from typing import (
+    TYPE_CHECKING,
+    Any,
     Awaitable,
+    Dict,
     Generic,
     Iterable,
     Optional,
-    Dict,
-    Any,
-    TYPE_CHECKING,
     Union,
     overload,
 )
 
+from ydb import _apis, _utilities, issues
+from ydb._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT, DEFAULT_LONG_STREAM_TIMEOUT
+from ydb._grpc.grpcwrapper import common_utils, ydb_query as _ydb_query, ydb_query_public_types as _ydb_query_public
+from ydb._typing import DriverT, GrpcStreamCall, SupportedDriverType
+from ydb.connection import EndpointKey, _RpcState as RpcState
+from ydb.observability.metrics import _NOOP_SESSION_METRICS, SessionMetrics, create_session_metrics
+from ydb.observability.tracing import SpanName, create_ydb_span, set_peer_attributes, span_finish_callback
+from ydb.settings import BaseRequestSettings
+
 from . import base
 from .base import QueryExplainResultFormat
-
-from .. import _apis, issues, _utilities
-from ..observability.tracing import SpanName, create_ydb_span, set_peer_attributes, span_finish_callback
-from ..observability.metrics import SessionMetrics, _NOOP_SESSION_METRICS, create_session_metrics
-from ..settings import BaseRequestSettings
-from ..connection import _RpcState as RpcState, EndpointKey
-from .._grpc.grpcwrapper import common_utils
-from .._grpc.grpcwrapper import ydb_query as _ydb_query
-from .._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
-from .._typing import DriverT, GrpcStreamCall, SupportedDriverType
-
 from .transaction import QueryTxContext
 
-from .._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT, DEFAULT_LONG_STREAM_TIMEOUT
-
 if TYPE_CHECKING:
-    from ..driver import Driver as SyncDriver, DriverConfig
-    from ..aio.driver import Driver as AsyncDriver
+    from ydb.aio.driver import Driver as AsyncDriver
+    from ydb.driver import Driver as SyncDriver, DriverConfig
 
 
 logger = logging.getLogger(__name__)
@@ -128,7 +124,7 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
         return self._session_id is not None and not self._closed
 
     @property
-    def _endpoint_key(self) -> Optional[EndpointKey]:
+    def _endpoint_key(self) -> EndpointKey | None:
         if self._node_id is None:
             return None
         return EndpointKey(endpoint=None, node_id=self._node_id)
@@ -144,7 +140,7 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
     def _get_client_settings(
         self,
         driver: SupportedDriverType,
-        settings: Optional[base.QueryClientSettings] = None,
+        settings: base.QueryClientSettings | None = None,
     ) -> base.QueryClientSettings:
         if settings is not None:
             return settings
@@ -156,9 +152,11 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
         if self._session_id is None:
             raise RuntimeError("Session is not initialized")
         if self._invalidated:
-            raise issues.BadSession(f"Session is not active, session_id: {self._session_id}, closed: {self._closed}")
+            error_message = f"Session is not active, session_id: {self._session_id}, closed: {self._closed}"
+            raise issues.BadSession(error_message)
         if self._closed:
-            raise RuntimeError(f"Session is not active, session_id: {self._session_id}, closed: {self._closed}")
+            error_message = f"Session is not active, session_id: {self._session_id}, closed: {self._closed}"
+            raise RuntimeError(error_message)
 
     def _attach_stream_wrapper(self, response_pb):
         """Map attach-stream protobuf frames to ServerStatus and handle session hints."""
@@ -178,7 +176,7 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
             case "session_shutdown":
                 self._close_session(invalidate=True, reason="session_shutdown")
 
-    def _close_session(self, invalidate: bool = False, reason: Optional[str] = None) -> None:
+    def _close_session(self, invalidate: bool = False, reason: str | None = None) -> None:
         if self._closed:
             return
         self._session_metrics.count_closed(reason)
@@ -189,11 +187,11 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
         if self._stream is not None:
             try:
                 self._stream.cancel()
-            except Exception:
+            except Exception:  # noqa: S110 - Best-effort cleanup.
                 pass
 
     def _on_attach_stream_status_error(self, e: BaseException) -> None:
-        reason: Optional[str]
+        reason: str | None
         match e:
             case issues.BadSession() | issues.SessionExpired():
                 reason = "bad_session"
@@ -239,17 +237,17 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
     # Overloads for _create_call
     @overload
     def _create_call(
-        self: "BaseQuerySession[SyncDriver]", settings: Optional[BaseRequestSettings] = None
+        self: "BaseQuerySession[SyncDriver]", settings: BaseRequestSettings | None = None
     ) -> "BaseQuerySession[SyncDriver]": ...
 
     @overload
     def _create_call(
-        self: "BaseQuerySession[AsyncDriver]", settings: Optional[BaseRequestSettings] = None
+        self: "BaseQuerySession[AsyncDriver]", settings: BaseRequestSettings | None = None
     ) -> Awaitable["BaseQuerySession[AsyncDriver]"]: ...
 
     def _create_call(
-        self, settings: Optional[BaseRequestSettings] = None
-    ) -> "Union[BaseQuerySession[Any], Awaitable[BaseQuerySession[Any]]]":
+        self, settings: BaseRequestSettings | None = None
+    ) -> "BaseQuerySession[Any] | Awaitable[BaseQuerySession[Any]]":
         """Create session. Returns Awaitable in async context."""
         return self._driver(
             _apis.ydb_query.CreateSessionRequest(),
@@ -263,17 +261,17 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
     # Overloads for _delete_call
     @overload
     def _delete_call(
-        self: "BaseQuerySession[SyncDriver]", settings: Optional[BaseRequestSettings] = None
+        self: "BaseQuerySession[SyncDriver]", settings: BaseRequestSettings | None = None
     ) -> "BaseQuerySession[SyncDriver]": ...
 
     @overload
     def _delete_call(
-        self: "BaseQuerySession[AsyncDriver]", settings: Optional[BaseRequestSettings] = None
+        self: "BaseQuerySession[AsyncDriver]", settings: BaseRequestSettings | None = None
     ) -> Awaitable["BaseQuerySession[AsyncDriver]"]: ...
 
     def _delete_call(
-        self, settings: Optional[BaseRequestSettings] = None
-    ) -> "Union[BaseQuerySession[Any], Awaitable[BaseQuerySession[Any]]]":
+        self, settings: BaseRequestSettings | None = None
+    ) -> "BaseQuerySession[Any] | Awaitable[BaseQuerySession[Any]]":
         """Delete session. Returns Awaitable in async context."""
         return self._driver(
             _apis.ydb_query.DeleteSessionRequest(session_id=self._session_id),
@@ -298,7 +296,7 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
 
     def _attach_call(
         self,
-    ) -> Union[GrpcStreamCall[_apis.ydb_query.SessionState], Awaitable[GrpcStreamCall[_apis.ydb_query.SessionState]]]:
+    ) -> GrpcStreamCall[_apis.ydb_query.SessionState] | Awaitable[GrpcStreamCall[_apis.ydb_query.SessionState]]:
         """Attach to session. Returns Awaitable in async context."""
         return self._driver(
             _apis.ydb_query.AttachSessionRequest(session_id=self._session_id),
@@ -313,54 +311,54 @@ class BaseQuerySession(abc.ABC, Generic[DriverT]):
     def _execute_call(
         self: "BaseQuerySession[SyncDriver]",
         query: str,
-        parameters: Optional[dict] = None,
+        parameters: dict | None = None,
         commit_tx: bool = False,
-        syntax: Optional[base.QuerySyntax] = None,
-        exec_mode: Optional[base.QueryExecMode] = None,
-        stats_mode: Optional[base.QueryStatsMode] = None,
-        schema_inclusion_mode: Optional[base.QuerySchemaInclusionMode] = None,
-        result_set_format: Optional[base.QueryResultSetFormat] = None,
-        arrow_format_settings: Optional[base.ArrowFormatSettings] = None,
+        syntax: base.QuerySyntax | None = None,
+        exec_mode: base.QueryExecMode | None = None,
+        stats_mode: base.QueryStatsMode | None = None,
+        schema_inclusion_mode: base.QuerySchemaInclusionMode | None = None,
+        result_set_format: base.QueryResultSetFormat | None = None,
+        arrow_format_settings: base.ArrowFormatSettings | None = None,
         concurrent_result_sets: bool = False,
-        settings: Optional[BaseRequestSettings] = None,
-        pool_id: Optional[str] = None,
+        settings: BaseRequestSettings | None = None,
+        pool_id: str | None = None,
     ) -> Iterable[_apis.ydb_query.ExecuteQueryResponsePart]: ...
 
     @overload
     def _execute_call(
         self: "BaseQuerySession[AsyncDriver]",
         query: str,
-        parameters: Optional[dict] = None,
+        parameters: dict | None = None,
         commit_tx: bool = False,
-        syntax: Optional[base.QuerySyntax] = None,
-        exec_mode: Optional[base.QueryExecMode] = None,
-        stats_mode: Optional[base.QueryStatsMode] = None,
-        schema_inclusion_mode: Optional[base.QuerySchemaInclusionMode] = None,
-        result_set_format: Optional[base.QueryResultSetFormat] = None,
-        arrow_format_settings: Optional[base.ArrowFormatSettings] = None,
+        syntax: base.QuerySyntax | None = None,
+        exec_mode: base.QueryExecMode | None = None,
+        stats_mode: base.QueryStatsMode | None = None,
+        schema_inclusion_mode: base.QuerySchemaInclusionMode | None = None,
+        result_set_format: base.QueryResultSetFormat | None = None,
+        arrow_format_settings: base.ArrowFormatSettings | None = None,
         concurrent_result_sets: bool = False,
-        settings: Optional[BaseRequestSettings] = None,
-        pool_id: Optional[str] = None,
+        settings: BaseRequestSettings | None = None,
+        pool_id: str | None = None,
     ) -> Awaitable[Iterable[_apis.ydb_query.ExecuteQueryResponsePart]]: ...
 
     def _execute_call(
         self,
         query: str,
-        parameters: Optional[dict] = None,
+        parameters: dict | None = None,
         commit_tx: bool = False,
-        syntax: Optional[base.QuerySyntax] = None,
-        exec_mode: Optional[base.QueryExecMode] = None,
-        stats_mode: Optional[base.QueryStatsMode] = None,
-        schema_inclusion_mode: Optional[base.QuerySchemaInclusionMode] = None,
-        result_set_format: Optional[base.QueryResultSetFormat] = None,
-        arrow_format_settings: Optional[base.ArrowFormatSettings] = None,
+        syntax: base.QuerySyntax | None = None,
+        exec_mode: base.QueryExecMode | None = None,
+        stats_mode: base.QueryStatsMode | None = None,
+        schema_inclusion_mode: base.QuerySchemaInclusionMode | None = None,
+        result_set_format: base.QueryResultSetFormat | None = None,
+        arrow_format_settings: base.ArrowFormatSettings | None = None,
         concurrent_result_sets: bool = False,
-        settings: Optional[BaseRequestSettings] = None,
-        pool_id: Optional[str] = None,
-    ) -> Union[
-        Iterable[_apis.ydb_query.ExecuteQueryResponsePart],
-        Awaitable[Iterable[_apis.ydb_query.ExecuteQueryResponsePart]],
-    ]:
+        settings: BaseRequestSettings | None = None,
+        pool_id: str | None = None,
+    ) -> (
+        Iterable[_apis.ydb_query.ExecuteQueryResponsePart]
+        | Awaitable[Iterable[_apis.ydb_query.ExecuteQueryResponsePart]]
+    ):
         self._last_query_stats = None
 
         if self._session_id is None:
@@ -457,7 +455,7 @@ class QuerySession(BaseQuerySession["SyncDriver"]):
         if self._session_id:
             try:
                 self._delete_call(settings=settings)
-            except Exception:
+            except Exception:  # noqa: S110 - Best-effort cleanup.
                 pass
 
     def create(self, settings: Optional[BaseRequestSettings] = None) -> "QuerySession":
@@ -493,7 +491,7 @@ class QuerySession(BaseQuerySession["SyncDriver"]):
         """
         self._check_session_ready_to_use()
 
-        tx_mode = tx_mode if tx_mode else _ydb_query_public.QuerySerializableReadWrite()
+        tx_mode = tx_mode or _ydb_query_public.QuerySerializableReadWrite()
 
         return QueryTxContext(
             self._driver,

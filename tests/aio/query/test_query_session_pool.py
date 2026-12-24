@@ -1,11 +1,10 @@
 import asyncio
 import json
+from contextlib import suppress
 
 import pytest
+
 import ydb
-
-from typing import Optional
-
 from ydb import QueryExplainResultFormat
 from ydb.aio.query.pool import QuerySessionPool
 from ydb.aio.query.session import QuerySession
@@ -85,13 +84,13 @@ class TestQuerySessionPool:
 
     @pytest.mark.asyncio
     async def test_retry_op_raises(self, pool: QuerySessionPool):
-        class CustomException(Exception):
+        class CustomError(Exception):
             pass
 
         async def callee(session: QuerySession):
-            raise CustomException()
+            raise CustomError
 
-        with pytest.raises(CustomException):
+        with pytest.raises(CustomError):
             await pool.retry_operation_async(callee)
 
     @pytest.mark.parametrize(
@@ -106,7 +105,7 @@ class TestQuerySessionPool:
         ],
     )
     @pytest.mark.asyncio
-    async def test_retry_tx_normal(self, pool: QuerySessionPool, tx_mode: Optional[ydb.BaseQueryTxMode]):
+    async def test_retry_tx_normal(self, pool: QuerySessionPool, tx_mode: ydb.BaseQueryTxMode | None):
         retry_no = 0
 
         async def callee(tx: QueryTxContext):
@@ -123,13 +122,13 @@ class TestQuerySessionPool:
 
     @pytest.mark.asyncio
     async def test_retry_tx_raises(self, pool: QuerySessionPool):
-        class CustomException(Exception):
+        class CustomError(Exception):
             pass
 
         async def callee(tx: QueryTxContext):
-            raise CustomException()
+            raise CustomError
 
-        with pytest.raises(CustomException):
+        with pytest.raises(CustomError):
             await pool.retry_tx_async(callee)
 
     @pytest.mark.asyncio
@@ -190,10 +189,8 @@ class TestQuerySessionPool:
     async def test_no_session_leak(self, driver, docker_project):
         pool = ydb.aio.QuerySessionPool(driver, 1)
         docker_project.stop()
-        try:
+        with suppress(ydb.Error):
             await asyncio.wait_for(pool.acquire(), timeout=0.1)
-        except ydb.Error:
-            pass
         assert pool._current_size == 0
 
         docker_project.start()

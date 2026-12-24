@@ -32,7 +32,6 @@ class TopicRunner(BaseRunner):
 
                 self.logger.info("Topic created successfully: %s", args.path)
                 self.logger.info("Consumer created: %s", args.consumer)
-                return
 
             except ydb.Error as e:
                 error_msg = str(e).lower()
@@ -48,13 +47,13 @@ class TopicRunner(BaseRunner):
                             self.driver.topic_client.alter_topic(path=args.path, add_consumers=[args.consumer])
                             self.logger.info("Consumer added successfully: %s", args.consumer)
                             return
-                        else:
-                            self.logger.info("Consumer already exists: %s", args.consumer)
-                            return
+                        self.logger.info("Consumer already exists: %s", args.consumer)
 
                     except Exception as alter_err:
                         self.logger.warning("Failed to add consumer: %s", alter_err)
                         raise
+                    else:
+                        return
                 elif "storage pool" in error_msg or "pq" in error_msg:
                     self.logger.error("YDB instance does not support topics (PersistentQueues): %s", e)
                     self.logger.error("Please use YDB instance with topic support")
@@ -66,6 +65,8 @@ class TopicRunner(BaseRunner):
                 else:
                     self.logger.error("Failed to create topic: %s", e)
                     raise
+            else:
+                return
 
         raise RuntimeError("Failed to create topic")
 

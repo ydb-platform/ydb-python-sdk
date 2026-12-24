@@ -6,18 +6,19 @@ import typing
 from concurrent.futures import Future
 from typing import List, Optional, Union
 
-from .._grpc.grpcwrapper.common_utils import SupportedDriverType
+from ydb._grpc.grpcwrapper.common_utils import SupportedDriverType
+from ydb._topic_common.common import (
+    CallFromSyncToAsync,
+    TimeoutType,
+    _get_shared_event_loop,
+)
+
 from .topic_writer import (
     Message,
     PublicWriteResult,
     TopicWriterClosedError,
 )
 from .topic_writer_multi_asyncio import MultiWriterSettings, TopicWriterMultiAsyncIO
-from .._topic_common.common import (
-    _get_shared_event_loop,
-    TimeoutType,
-    CallFromSyncToAsync,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +39,7 @@ class TopicWriterMultiSync:
     ):
         self._closed = False
 
-        if eventloop:
-            loop = eventloop
-        else:
-            loop = _get_shared_event_loop()
+        loop = eventloop or _get_shared_event_loop()
 
         self._caller = CallFromSyncToAsync(loop)
 
@@ -80,7 +78,7 @@ class TopicWriterMultiSync:
 
     def _check_closed(self):
         if self._closed:
-            raise TopicWriterClosedError()
+            raise TopicWriterClosedError
 
     def async_flush(self) -> Future:
         self._check_closed()

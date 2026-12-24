@@ -1,31 +1,28 @@
 import asyncio
 import json
-
+import logging
 from typing import (
-    Optional,
-    Dict,
-    Any,
-    Union,
     TYPE_CHECKING,
+    Any,
+    Dict,
+    Optional,
+    Union,
 )
+
+from ydb import issues
+from ydb._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
+from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
+from ydb.aio import _utilities
+from ydb.observability.tracing import SpanName, create_ydb_span, set_peer_attributes, span_finish_callback
+from ydb.query import base
+from ydb.query.session import BaseQuerySession
+from ydb.settings import BaseRequestSettings
 
 from .base import AsyncResponseContextIterator
 from .transaction import QueryTxContext
-from .. import _utilities
-from ... import issues
-from ...settings import BaseRequestSettings
-from ..._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
-
-from ...query import base
-from ...query.session import BaseQuerySession
-from ...observability.tracing import SpanName, create_ydb_span, set_peer_attributes, span_finish_callback
-
-from ..._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
-
-import logging
 
 if TYPE_CHECKING:
-    from ...aio.driver import Driver as AsyncDriver
+    from ydb.aio.driver import Driver as AsyncDriver
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +41,10 @@ class QuerySession(BaseQuerySession["AsyncDriver"]):
         settings: Optional[base.QueryClientSettings] = None,
         loop: Optional[asyncio.AbstractEventLoop] = None,
     ):
-        super(QuerySession, self).__init__(driver, settings)
+        super().__init__(driver, settings)
         self._loop = loop if loop is not None else asyncio.get_running_loop()
         self._status_stream = None
-        self._status_task: Optional[asyncio.Task[None]] = None
+        self._status_task: asyncio.Task[None] | None = None
 
     async def _attach(self) -> None:
         try:
@@ -107,7 +104,7 @@ class QuerySession(BaseQuerySession["AsyncDriver"]):
             if self._session_id:
                 try:
                     await self._delete_call(settings=settings)
-                except Exception:
+                except Exception:  # noqa: S110 - Best-effort cleanup.
                     pass
         finally:
             if status_task is not None:
@@ -133,7 +130,7 @@ class QuerySession(BaseQuerySession["AsyncDriver"]):
 
     def transaction(self, tx_mode=None) -> QueryTxContext:
         self._check_session_ready_to_use()
-        tx_mode = tx_mode if tx_mode else _ydb_query_public.QuerySerializableReadWrite()
+        tx_mode = tx_mode or _ydb_query_public.QuerySerializableReadWrite()
 
         return QueryTxContext(
             self._driver,

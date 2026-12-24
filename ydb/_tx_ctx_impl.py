@@ -1,5 +1,6 @@
-from . import issues, _session_impl, _apis, types, convert
 import functools
+
+from . import _apis, _session_impl, convert, issues, types
 
 
 def reset_tx_id_handler(func):
@@ -69,8 +70,7 @@ def begin_request_factory(session_state, tx_state):
 def rollback_request_factory(session_state, tx_state):
     request = _apis.ydb_table.RollbackTransactionRequest()
     request.tx_id = tx_state.tx_id
-    request = session_state.start_query().attach_request(request)
-    return request
+    return session_state.start_query().attach_request(request)
 
 
 @wrap_tx_factory_handler
@@ -80,12 +80,11 @@ def commit_request_factory(session_state, tx_state):
     """
     request = _apis.ydb_table.CommitTransactionRequest()
     request.tx_id = tx_state.tx_id
-    request = session_state.start_query().attach_request(request)
-    return request
+    return session_state.start_query().attach_request(request)
 
 
-class TxState(object):
-    __slots__ = ("tx_id", "tx_mode", "dead", "initialized")
+class TxState:
+    __slots__ = ("dead", "initialized", "tx_id", "tx_mode")
 
     def __init__(self, tx_mode):
         """
@@ -135,9 +134,7 @@ def execute_request_factory(session_state, tx_state, query, parameters, commit_t
         keep_in_cache = False
     elif settings is not None and hasattr(settings, "keep_in_cache"):
         keep_in_cache = settings.keep_in_cache
-    elif parameters:
-        keep_in_cache = True
-    elif is_data_query:
+    elif parameters or is_data_query:
         keep_in_cache = True
     else:
         keep_in_cache = False
@@ -153,8 +150,7 @@ def execute_request_factory(session_state, tx_state, query, parameters, commit_t
     else:
         tx_control.begin_tx.MergeFrom(_construct_tx_settings(tx_state))
     request.tx_control.MergeFrom(tx_control)
-    request = session_state.start_query().attach_request(request)
-    return request
+    return session_state.start_query().attach_request(request)
 
 
 @_session_impl.bad_session_handler

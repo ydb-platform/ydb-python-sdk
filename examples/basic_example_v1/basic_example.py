@@ -1,7 +1,8 @@
-# -*- coding: utf-8 -*-
 import posixpath
-import ydb
+
 import basic_example_data
+
+import ydb
 
 # Table path prefix allows to put the working tables into the specific directory
 # inside the YDB database. Putting `PRAGMA TablePathPrefix("some/path")`
@@ -64,7 +65,6 @@ FROM AS_TABLE($episodesData);
 
 
 def fill_tables_with_data(pool, path):
-    global FillDataQuery
 
     def callee(session):
         prepared_query = session.prepare(FillDataQuery.format(path))
@@ -87,8 +87,8 @@ def select_simple(pool, path):
         # if query successfully completed you will get result sets.
         # otherwise exception will be raised
         result_sets = session.transaction(ydb.SerializableReadWrite()).execute(
-            """
-            PRAGMA TablePathPrefix("{}");
+            f"""
+            PRAGMA TablePathPrefix("{path}");
             $format = DateTime::Format("%Y-%m-%d");
             SELECT
                 series_id,
@@ -96,7 +96,7 @@ def select_simple(pool, path):
                 $format(DateTime::FromSeconds(CAST(DateTime::ToSeconds(DateTime::IntervalFromDays(CAST(release_date AS Int16))) AS Uint32))) AS release_date
             FROM series
             WHERE series_id = 1;
-            """.format(path),
+            """,
             commit_tx=True,
         )
         print("\n> select_simple_transaction:")
@@ -118,11 +118,11 @@ def select_simple(pool, path):
 def upsert_simple(pool, path):
     def callee(session):
         session.transaction().execute(
-            """
-            PRAGMA TablePathPrefix("{}");
+            f"""
+            PRAGMA TablePathPrefix("{path}");
             UPSERT INTO episodes (series_id, season_id, episode_id, title) VALUES
                 (2, 6, 1, "TBD");
-            """.format(path),
+            """,
             commit_tx=True,
         )
 
@@ -131,8 +131,8 @@ def upsert_simple(pool, path):
 
 def select_parametrized(pool, path, series_id, season_id, episode_id):
     def callee(session):
-        query = """
-        PRAGMA TablePathPrefix("{}");
+        query = f"""
+        PRAGMA TablePathPrefix("{path}");
 
         DECLARE $seriesId AS Uint64;
         DECLARE $seasonId AS Uint64;
@@ -144,7 +144,7 @@ def select_parametrized(pool, path, series_id, season_id, episode_id):
             $format(DateTime::FromSeconds(CAST(DateTime::ToSeconds(DateTime::IntervalFromDays(CAST(air_date AS Int16))) AS Uint32))) AS air_date
         FROM episodes
         WHERE series_id = $seriesId AND season_id = $seasonId AND episode_id = $episodeId;
-        """.format(path)
+        """
 
         data_query = ydb.types.DataQuery(
             query,
@@ -177,8 +177,8 @@ def select_parametrized(pool, path, series_id, season_id, episode_id):
 # Prepared query with session-based cache
 def select_prepared(pool, path, series_id, season_id, episode_id):
     def callee(session):
-        query = """
-        PRAGMA TablePathPrefix("{}");
+        query = f"""
+        PRAGMA TablePathPrefix("{path}");
 
         DECLARE $seriesId AS Uint64;
         DECLARE $seasonId AS Uint64;
@@ -190,7 +190,7 @@ def select_prepared(pool, path, series_id, season_id, episode_id):
             $format(DateTime::FromSeconds(CAST(DateTime::ToSeconds(DateTime::IntervalFromDays(CAST(air_date AS Int16))) AS Uint32))) AS air_date
         FROM episodes
         WHERE series_id = $seriesId AND season_id = $seasonId AND episode_id = $episodeId;
-        """.format(path)
+        """
 
         prepared_query = session.prepare(query)
         result_sets = session.transaction(ydb.SerializableReadWrite()).execute(
@@ -217,8 +217,8 @@ def select_prepared(pool, path, series_id, season_id, episode_id):
 # execution of queries.
 def explicit_tcl(pool, path, series_id, season_id, episode_id):
     def callee(session):
-        query = """
-        PRAGMA TablePathPrefix("{}");
+        query = f"""
+        PRAGMA TablePathPrefix("{path}");
 
         DECLARE $seriesId AS Uint64;
         DECLARE $seasonId AS Uint64;
@@ -227,7 +227,7 @@ def explicit_tcl(pool, path, series_id, season_id, episode_id):
         UPDATE episodes
         SET air_date = CAST(CurrentUtcDate() AS Uint64)
         WHERE series_id = $seriesId AND season_id = $seasonId AND episode_id = $episodeId;
-        """.format(path)
+        """
         prepared_query = session.prepare(query)
 
         # Get newly created transaction id
@@ -252,8 +252,8 @@ def create_tables(pool, path):
     def callee(session):
         # Creating Series table
         session.execute_scheme(
-            """
-                PRAGMA TablePathPrefix("{}");
+            f"""
+                PRAGMA TablePathPrefix("{path}");
                 CREATE table `series` (
                     `series_id` Uint64,
                     `title` Utf8,
@@ -261,13 +261,13 @@ def create_tables(pool, path):
                     `release_date` Uint64,
                     PRIMARY KEY (`series_id`)
                 )
-                """.format(path)
+                """
         )
 
         # Creating Seasons table
         session.execute_scheme(
-            """
-               PRAGMA TablePathPrefix("{}");
+            f"""
+               PRAGMA TablePathPrefix("{path}");
                CREATE table `seasons` (
                    `series_id` Uint64,
                    `season_id` Uint64,
@@ -276,13 +276,13 @@ def create_tables(pool, path):
                    `last_aired` Uint64,
                    PRIMARY KEY (`series_id`, `season_id`)
                )
-               """.format(path)
+               """
         )
 
         # Creating Episodes table
         session.execute_scheme(
-            """
-            PRAGMA TablePathPrefix("{}");
+            f"""
+            PRAGMA TablePathPrefix("{path}");
             CREATE table `episodes` (
                 `series_id` Uint64,
                 `season_id` Uint64,
@@ -291,7 +291,7 @@ def create_tables(pool, path):
                 `air_date` Uint64,
                 PRIMARY KEY (`series_id`, `season_id`, `episode_id`)
             )
-            """.format(path)
+            """
         )
 
     return pool.retry_operation_sync(callee)
@@ -329,7 +329,7 @@ def is_directory_exists(driver, path):
 
 
 def ensure_path_exists(driver, database, path):
-    paths_to_create = list()
+    paths_to_create = []
     path = path.rstrip("/")
     while path not in ("", database):
         full_path = posixpath.join(database, path)
