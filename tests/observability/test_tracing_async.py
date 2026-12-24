@@ -3,14 +3,16 @@
 Mirrors the sync tests but exercises the async code paths in ydb.aio.query.
 """
 
-from opentelemetry.trace import StatusCode, SpanKind
-from ydb.observability.tracing import SpanName
-from ydb.query.transaction import QueryTxStateEnum
-from .conftest import FakeDriverConfig
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import asyncio
 import pytest
+from opentelemetry.trace import SpanKind, StatusCode
+
+from ydb.observability.tracing import SpanName
+from ydb.query.transaction import QueryTxStateEnum
+
+from .conftest import FakeDriverConfig
 
 
 async def _empty_async_iter():
@@ -83,9 +85,11 @@ class TestAsyncCreateSessionSpan:
         qs._session_id = None
         qs._closed = False
 
-        with patch.object(QuerySession, "_create_call", new_callable=AsyncMock):
-            with patch.object(QuerySession, "_attach", new_callable=AsyncMock):
-                await qs.create()
+        with (
+            patch.object(QuerySession, "_create_call", new_callable=AsyncMock),
+            patch.object(QuerySession, "_attach", new_callable=AsyncMock),
+        ):
+            await qs.create()
 
         span = _get_single_span(exporter, SpanName.CREATE_SESSION)
         assert span.kind == SpanKind.CLIENT
@@ -111,13 +115,15 @@ class TestAsyncCreateSessionSpan:
             location="dc-a",
         )
 
-        with patch("ydb.aio.connection.channel_factory", return_value=MagicMock()):
-            with patch("ydb.aio.connection._stubs_list", ()):
-                connection = Connection(
-                    endpoint="grpc://node.example.net:2136",
-                    driver_config=cfg,
-                    endpoint_options=endpoint_options,
-                )
+        with (
+            patch("ydb.aio.connection.channel_factory", return_value=MagicMock()),
+            patch("ydb.aio.connection._stubs_list", ()),
+        ):
+            connection = Connection(
+                endpoint="grpc://node.example.net:2136",
+                driver_config=cfg,
+                endpoint_options=endpoint_options,
+            )
 
         driver = MagicMock()
         driver._store.connections_by_node_id = {12345: connection}
@@ -222,9 +228,11 @@ class TestAsyncBeginTransactionSpan:
         tx = _make_fresh_async_tx(session, driver)
 
         exc = issues.Unavailable("bad node")
-        with patch.object(type(tx), "_begin_call", new_callable=AsyncMock, side_effect=exc):
-            with pytest.raises(issues.Unavailable):
-                await tx.begin()
+        with (
+            patch.object(type(tx), "_begin_call", new_callable=AsyncMock, side_effect=exc),
+            pytest.raises(issues.Unavailable),
+        ):
+            await tx.begin()
 
         span = _get_single_span(exporter, SpanName.BEGIN_TRANSACTION)
         assert span.status.status_code == StatusCode.ERROR
@@ -287,9 +295,11 @@ class TestAsyncCommitRollbackErrorRecording:
         tx = _make_async_tx(session, driver)
 
         exc = issues.Aborted("boom")
-        with patch.object(type(tx), "_commit_call", new_callable=AsyncMock, side_effect=exc):
-            with pytest.raises(issues.Aborted):
-                await tx.commit()
+        with (
+            patch.object(type(tx), "_commit_call", new_callable=AsyncMock, side_effect=exc),
+            pytest.raises(issues.Aborted),
+        ):
+            await tx.commit()
 
         span = _get_single_span(exporter, SpanName.COMMIT)
         assert span.status.status_code == StatusCode.ERROR
@@ -307,9 +317,11 @@ class TestAsyncCommitRollbackErrorRecording:
         tx = _make_async_tx(session, driver)
 
         exc = issues.Unavailable("boom")
-        with patch.object(type(tx), "_rollback_call", new_callable=AsyncMock, side_effect=exc):
-            with pytest.raises(issues.Unavailable):
-                await tx.rollback()
+        with (
+            patch.object(type(tx), "_rollback_call", new_callable=AsyncMock, side_effect=exc),
+            pytest.raises(issues.Unavailable),
+        ):
+            await tx.rollback()
 
         span = _get_single_span(exporter, SpanName.ROLLBACK)
         assert span.status.status_code == StatusCode.ERROR
@@ -339,9 +351,11 @@ class TestAsyncErrorHandling:
         qs._node_id = 12345
         qs._closed = False
 
-        with patch.object(QuerySession, "_execute_call", new_callable=AsyncMock, side_effect=exc):
-            with pytest.raises(issues.SchemeError):
-                await qs.execute("SELECT * FROM non_existing_table")
+        with (
+            patch.object(QuerySession, "_execute_call", new_callable=AsyncMock, side_effect=exc),
+            pytest.raises(issues.SchemeError),
+        ):
+            await qs.execute("SELECT * FROM non_existing_table")
 
         span = _get_single_span(exporter, SpanName.EXECUTE_QUERY)
         assert span.status.status_code == StatusCode.ERROR
@@ -494,7 +508,7 @@ class TestAsyncConcurrentSpansIsolation:
         async def _slow_async_iter():
             await asyncio.sleep(0.5)
             return
-            yield  # noqa
+            yield
 
         def _make_session():
             qs = QuerySession.__new__(QuerySession)

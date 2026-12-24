@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict as Dict, Optional as Optional
 
-from ... import issues
-from ..._grpc.grpcwrapper.common_utils import IToProto
-from ..._grpc.grpcwrapper.ydb_coordination import FromServer
+from ydb import issues
+from ydb._grpc.grpcwrapper.common_utils import IToProto
+from ydb._grpc.grpcwrapper.ydb_coordination import FromServer
+
 from .stream import CoordinationStream
 
 logger = logging.getLogger(__name__)
@@ -22,11 +23,11 @@ class CoordinationReconnector:
         self._stream = None
         self._session_id = None
 
-        self._pending_futures: Dict[int, asyncio.Future[Any]] = {}
-        self._pending_requests: Dict[int, IToProto] = {}
+        self._pending_futures: dict[int, asyncio.Future[Any]] = {}
+        self._pending_requests: dict[int, IToProto] = {}
 
         self._send_lock = asyncio.Lock()
-        self._connection_task: Optional[asyncio.Task[Any]] = None
+        self._connection_task: asyncio.Task[Any] | None = None
         self._closed = False
 
     async def stop(self):
@@ -56,10 +57,10 @@ class CoordinationReconnector:
         if self._connection_task is None:
             self._connection_task = asyncio.create_task(self._connection_loop())
 
-        while not self._stream or self._stream._closed:
+        while not self._stream or self._stream._closed:  # noqa: ASYNC110 - Poll state without a notification API.
             await asyncio.sleep(0)
 
-        req_id = getattr(req, "req_id")
+        req_id = getattr(req, "req_id")  # noqa: B009 - The attribute is provided by the concrete implementation.
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
 

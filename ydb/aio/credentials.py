@@ -3,14 +3,13 @@ import asyncio
 import logging
 import time
 
-from ydb import credentials
-from ydb import issues
+from ydb import credentials, issues
 
 logger = logging.getLogger(__name__)
 YDB_AUTH_TICKET_HEADER = "x-ydb-auth-ticket"
 
 
-class AtMostOneExecution(object):
+class AtMostOneExecution:
     def __init__(self):
         self._can_schedule = True
         self._lock = asyncio.Lock()
@@ -19,7 +18,7 @@ class AtMostOneExecution(object):
         async with self._lock:
             try:
                 await callback()
-            except Exception:
+            except Exception:  # noqa: S110 - A failed callback must not block subsequent refreshes.
                 pass
             finally:
                 self._can_schedule = True
@@ -27,12 +26,12 @@ class AtMostOneExecution(object):
     def submit(self, callback):
         if self._can_schedule:
             self._can_schedule = False
-            asyncio.create_task(self.wrapped_execution(callback))
+            asyncio.create_task(self.wrapped_execution(callback))  # noqa: RUF006 - Keep the existing background task lifetime.
 
 
 class AbstractExpiringTokenCredentials(credentials.AbstractExpiringTokenCredentials):
     def __init__(self):
-        super(AbstractExpiringTokenCredentials, self).__init__()
+        super().__init__()
         self._token_lock = asyncio.Lock()
         self._tp = AtMostOneExecution()
 
@@ -64,9 +63,8 @@ class AbstractExpiringTokenCredentials(credentials.AbstractExpiringTokenCredenti
             self.last_error = str(e)
             self.logger.exception("Failed to refresh token async: %s", e)
             if should_raise:
-                raise issues.ConnectionError(
-                    "%s: %s.\n%s" % (self.__class__.__name__, self.last_error, self.extra_error_message)
-                )
+                error_message = f"{self.__class__.__name__!s}: {self.last_error!s}.\n{self.extra_error_message!s}"
+                raise issues.ConnectionError(error_message)
 
     async def token(self):
         if self._is_token_valid():

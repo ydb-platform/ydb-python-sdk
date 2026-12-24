@@ -4,7 +4,7 @@ import typing
 
 from google.protobuf.message import Message
 
-from .._grpc.grpcwrapper.common_utils import IToProto, IGrpcWrapperAsyncIO
+from ydb._grpc.grpcwrapper.common_utils import IGrpcWrapperAsyncIO, IToProto
 
 
 class StreamMock(IGrpcWrapperAsyncIO):
@@ -17,18 +17,18 @@ class StreamMock(IGrpcWrapperAsyncIO):
         self.from_client = asyncio.Queue()
         self._closed = False
 
-    async def receive(self, timeout: typing.Optional[int] = None) -> typing.Any:
+    async def receive(self, timeout: int | None = None) -> typing.Any:
         if self._closed:
             raise Exception("read from closed StreamMock")
 
         item = await self.from_server.get()
         if item is None:
-            raise StopAsyncIteration()
+            raise StopAsyncIteration
         if isinstance(item, Exception):
             raise item
         return item
 
-    def write(self, wrap_message: typing.Union[IToProto, Message]):
+    def write(self, wrap_message: IToProto | Message):
         if self._closed:
             raise Exception("write to closed StreamMock")
         self.from_client.put_nowait(wrap_message)
@@ -70,9 +70,9 @@ async def wait_condition(
 
 
 async def wait_for_fast(
-    awaitable: typing.Union[typing.Awaitable, typing.Coroutine],
+    awaitable: typing.Awaitable | typing.Coroutine,
     timeout: typing.Optional[typing.Union[float, int]] = None,
 ):
     fut = asyncio.ensure_future(awaitable)
-    await wait_condition(lambda: fut.done(), timeout)
+    await wait_condition(fut.done, timeout)
     return fut.result()

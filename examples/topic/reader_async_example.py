@@ -1,5 +1,4 @@
 import asyncio
-import time
 
 import ydb
 
@@ -9,16 +8,15 @@ async def connect():
         connection_string="grpc://localhost:2135?database=/local",
         credentials=ydb.credentials.AnonymousCredentials(),
     )
-    reader = db.topic_client.reader(
+    return db.topic_client.reader(
         "/local/topic",
         consumer="consumer",
         reader_name="payments-worker",
     )
-    return reader
 
 
 async def create_reader_and_close_with_context_manager(db: ydb.aio.Driver):
-    async with db.topic_client.reader("/database/topic/path", consumer="consumer") as reader:  # noqa
+    async with db.topic_client.reader("/database/topic/path", consumer="consumer"):
         ...
 
 
@@ -34,7 +32,6 @@ async def process_messages_batch_with_commit(reader: ydb.TopicReaderAsyncIO):
     # Explicit commit example
     while True:
         batch = await reader.receive_batch()
-        ...
         await reader.commit(batch)
 
 
@@ -58,7 +55,7 @@ async def get_all_messages_with_small_wait(reader: ydb.TopicReaderAsyncIO):
 
 
 async def get_a_message_from_external_loop(reader: ydb.TopicReaderAsyncIO):
-    for i in range(10):
+    for _ in range(10):
         try:
             message = await asyncio.wait_for(reader.receive_message(), timeout=1)
         except asyncio.TimeoutError:
@@ -67,7 +64,7 @@ async def get_a_message_from_external_loop(reader: ydb.TopicReaderAsyncIO):
 
 
 async def get_one_batch_from_external_loop_async(reader: ydb.TopicReaderAsyncIO):
-    for i in range(10):
+    for _ in range(10):
         try:
             batch = await asyncio.wait_for(reader.receive_batch(), timeout=2)
         except asyncio.TimeoutError:
@@ -81,9 +78,9 @@ async def get_one_batch_from_external_loop_async(reader: ydb.TopicReaderAsyncIO)
 async def handle_partition_stop(reader: ydb.TopicReaderAsyncIO):
     while True:
         message = await reader.receive_message()
-        time.sleep(123)  # some work
+        await asyncio.sleep(123)  # some work
         if message.alive:
-            time.sleep(1)  # some other work
+            await asyncio.sleep(1)  # some other work
             await reader.commit(message)
 
 
@@ -103,4 +100,4 @@ async def handle_partition_stop_batch(reader: ydb.TopicReaderAsyncIO):
 
 
 async def _process(msg):
-    raise NotImplementedError()
+    raise NotImplementedError

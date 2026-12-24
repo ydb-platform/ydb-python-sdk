@@ -1,5 +1,6 @@
-import pytest
 from contextlib import suppress
+
+import pytest
 
 import ydb.aio.iam
 
@@ -103,16 +104,16 @@ async def test_split_transactions_deny_split_explicit_commit(driver, table_name)
 
         async def check_transaction(s: ydb.aio.table.Session):
             async with s.transaction(allow_split_transactions=False) as tx:
-                await tx.execute("INSERT INTO %s (id) VALUES (1)" % table_name)
+                await tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (1)")
                 await tx.commit()
 
                 with pytest.raises(RuntimeError):
-                    await tx.execute("INSERT INTO %s (id) VALUES (2)" % table_name)
+                    await tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (2)")
 
                 await tx.commit()
 
             async with s.transaction() as tx:
-                rs = await tx.execute("SELECT COUNT(*) as cnt FROM %s" % table_name)
+                rs = await tx.execute(f"SELECT COUNT(*) as cnt FROM {table_name!s}")
                 assert rs[0].rows[0].cnt == 1
 
         await pool.retry_operation(check_transaction)
@@ -124,15 +125,15 @@ async def test_split_transactions_deny_split_flag_commit(driver, table_name):
 
         async def check_transaction(s: ydb.aio.table.Session):
             async with s.transaction(allow_split_transactions=False) as tx:
-                await tx.execute("INSERT INTO %s (id) VALUES (1)" % table_name, commit_tx=True)
+                await tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (1)", commit_tx=True)
 
                 with pytest.raises(RuntimeError):
-                    await tx.execute("INSERT INTO %s (id) VALUES (2)" % table_name)
+                    await tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (2)")
 
                 await tx.commit()
 
             async with s.transaction() as tx:
-                rs = await tx.execute("SELECT COUNT(*) as cnt FROM %s" % table_name)
+                rs = await tx.execute(f"SELECT COUNT(*) as cnt FROM {table_name!s}")
                 assert rs[0].rows[0].cnt == 1
 
         await pool.retry_operation(check_transaction)
@@ -144,14 +145,14 @@ async def test_split_transactions_allow_split(driver, table_name):
 
         async def check_transaction(s: ydb.aio.table.Session):
             async with s.transaction(allow_split_transactions=True) as tx:
-                await tx.execute("INSERT INTO %s (id) VALUES (1)" % table_name)
+                await tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (1)")
                 await tx.commit()
 
-                await tx.execute("INSERT INTO %s (id) VALUES (2)" % table_name)
+                await tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (2)")
                 await tx.commit()
 
             async with s.transaction() as tx:
-                rs = await tx.execute("SELECT COUNT(*) as cnt FROM %s" % table_name)
+                rs = await tx.execute(f"SELECT COUNT(*) as cnt FROM {table_name!s}")
                 assert rs[0].rows[0].cnt == 2
 
         await pool.retry_operation(check_transaction)
@@ -163,16 +164,16 @@ async def test_split_transactions_default(driver, table_name):
 
         async def check_transaction(s: ydb.aio.table.Session):
             async with s.transaction() as tx:
-                await tx.execute("INSERT INTO %s (id) VALUES (1)" % table_name)
+                await tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (1)")
                 await tx.commit()
 
                 with pytest.raises(RuntimeError):
-                    await tx.execute("INSERT INTO %s (id) VALUES (2)" % table_name)
+                    await tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (2)")
 
                 await tx.commit()
 
             async with s.transaction() as tx:
-                rs = await tx.execute("SELECT COUNT(*) as cnt FROM %s" % table_name)
+                rs = await tx.execute(f"SELECT COUNT(*) as cnt FROM {table_name!s}")
                 assert rs[0].rows[0].cnt == 1
 
         await pool.retry_operation(check_transaction)
@@ -195,7 +196,7 @@ async def test_truncated_response(driver, table_name, table_path):
     await s.create()
     t = s.transaction()
     with pytest.raises(ydb.TruncatedResponseError):
-        await t.execute("SELECT * FROM %s" % table_name)
+        await t.execute(f"SELECT * FROM {table_name!s}")
 
 
 @pytest.mark.asyncio
@@ -214,6 +215,6 @@ async def test_truncated_response_allow(driver, table_name, table_path):
     s = table_client.session()
     await s.create()
     t = s.transaction()
-    result = await t.execute("SELECT * FROM %s" % table_name)
+    result = await t.execute(f"SELECT * FROM {table_name!s}")
     assert result[0].truncated
     assert len(result[0].rows) == 1000

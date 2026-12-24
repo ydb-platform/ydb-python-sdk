@@ -1,10 +1,11 @@
 import asyncio
-from typing import Any, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Optional
+
+import ydb
+from ydb import _utilities
+from ydb.driver import default_credentials, get_config
 
 from . import pool, scheme, table
-import ydb
-from .. import _utilities
-from ydb.driver import get_config, default_credentials
 
 if TYPE_CHECKING:
     from ydb.credentials import Credentials
@@ -59,7 +60,8 @@ class Driver(pool.ConnectionPool):
         credentials: Optional["Credentials"] = None,
         **kwargs: Any,
     ) -> None:
-        from .. import topic  # local import for prevent cycle import error
+        from ydb import topic  # local import for prevent cycle import error
+
         from . import coordination  # local import for prevent cycle import error
 
         config = get_config(
@@ -73,7 +75,7 @@ class Driver(pool.ConnectionPool):
             **kwargs,
         )
 
-        super(Driver, self).__init__(config)
+        super().__init__(config)
 
         self._stop_lock = asyncio.Lock()
         self._credentials = config.credentials

@@ -1,5 +1,7 @@
 import argparse
 import logging
+from contextlib import suppress
+
 import ydb
 
 
@@ -12,10 +14,8 @@ def connect(endpoint: str, database: str) -> ydb.Driver:
 
 
 def create_topic(driver: ydb.Driver, topic: str, consumer: str):
-    try:
+    with suppress(ydb.SchemeError):
         driver.topic_client.drop_topic(topic)
-    except ydb.SchemeError:
-        pass
 
     driver.topic_client.create_topic(topic, consumers=[consumer])
 
@@ -37,15 +37,14 @@ def write_with_tx_example(driver: ydb.Driver, topic: str, message_count: int = 1
 
 
 def read_with_tx_example(driver: ydb.Driver, topic: str, consumer: str, message_count: int = 10):
-    with driver.topic_client.reader(topic, consumer) as reader:
-        with ydb.QuerySessionPool(driver) as session_pool:
-            for _ in range(message_count):
+    with driver.topic_client.reader(topic, consumer) as reader, ydb.QuerySessionPool(driver) as session_pool:
+        for _ in range(message_count):
 
-                def callee(tx: ydb.QueryTxContext):
-                    batch = reader.receive_batch_with_tx(tx, max_messages=1)
-                    print(f"Message {batch.messages[0].data.decode()} was read with tx.")
+            def callee(tx: ydb.QueryTxContext):
+                batch = reader.receive_batch_with_tx(tx, max_messages=1)
+                print(f"Message {batch.messages[0].data.decode()} was read with tx.")
 
-                session_pool.retry_tx_sync(callee)
+            session_pool.retry_tx_sync(callee)
 
 
 def main():

@@ -1,13 +1,13 @@
 import asyncio
-import ydb
-import ydb.aio
 import logging
-from typing import Dict
 
 from core.metrics import WORKLOAD
-from runners.topic_runner import TopicRunner
-from runners.table_runner import TableRunner
 from runners.base import BaseRunner
+from runners.table_runner import TableRunner
+from runners.topic_runner import TopicRunner
+
+import ydb
+import ydb.aio
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +20,7 @@ def _is_async_workload(args) -> bool:
 
 class SLORunner:
     def __init__(self):
-        self.runners: Dict[str, type(BaseRunner)] = {}
+        self.runners: dict[str, type(BaseRunner)] = {}
 
     def register_runner(self, prefix: str, runner_cls: type(BaseRunner)):
         self.runners[prefix] = runner_cls
@@ -28,11 +28,13 @@ class SLORunner:
     def run_command(self, args):
         subcommand_parts = args.subcommand.split("-", 1)
         if len(subcommand_parts) < 2:
-            raise ValueError(f"Invalid subcommand format: {args.subcommand}. Expected 'prefix-command'")
+            error_message = f"Invalid subcommand format: {args.subcommand}. Expected 'prefix-command'"
+            raise ValueError(error_message)
 
         prefix, command = subcommand_parts
         if prefix not in self.runners:
-            raise ValueError(f"Unknown prefix: {prefix}. Available: {list(self.runners.keys())}")
+            error_message = f"Unknown prefix: {prefix}. Available: {list(self.runners.keys())}"
+            raise ValueError(error_message)
 
         runner_instance = self.runners[prefix]()
 
@@ -62,7 +64,8 @@ class SLORunner:
                 elif command == "cleanup":
                     runner_instance.cleanup(args)
                 else:
-                    raise RuntimeError(f"Unknown command {command} for prefix {runner_instance.prefix}")
+                    error_message = f"Unknown command {command} for prefix {runner_instance.prefix}"
+                    raise RuntimeError(error_message)
             except BaseException:
                 logger.exception("Something went wrong")
                 raise
@@ -84,7 +87,8 @@ class SLORunner:
                 if command == "run":
                     await runner_instance.run_async(args)
                 else:
-                    raise RuntimeError(f"Async mode only supports 'run' command, got '{command}'")
+                    error_message = f"Async mode only supports 'run' command, got '{command}'"
+                    raise RuntimeError(error_message)
             except BaseException:
                 logger.exception("Something went wrong in async mode")
                 raise

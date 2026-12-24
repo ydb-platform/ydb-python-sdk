@@ -1,34 +1,33 @@
 from __future__ import annotations
 
-import logging
 import asyncio
-import weakref
-from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 import collections
+import logging
+import weakref
+from typing import TYPE_CHECKING, Any, Callable, Dict as Dict, List as List, Optional, Tuple
+
 import grpc
 
-from ydb import _apis, _utilities
-
+from ydb import _apis, _utilities, issues
 from ydb.connection import (
+    YDB_DATABASE_HEADER,
+    YDB_REQUEST_TYPE_HEADER,
+    YDB_TRACE_ID_HEADER,
+    EndpointKey,
+    EndpointOptions,
+    _get_request_timeout,
+    _is_disconnect_needed,
     _log_request,
     _log_response,
     _rpc_error_handler,
-    _is_disconnect_needed,
-    _get_request_timeout,
-    _set_server_timeouts,
     _RpcState as RpcState,
-    EndpointOptions,
+    _set_server_timeouts,
     channel_factory,
-    YDB_DATABASE_HEADER,
-    YDB_TRACE_ID_HEADER,
-    YDB_REQUEST_TYPE_HEADER,
-    EndpointKey,
 )
 from ydb.driver import DriverConfig
-from ydb.settings import BaseRequestSettings
-from ydb import issues
 from ydb.observability import sdk_build_info_tokens
 from ydb.observability.tracing import get_trace_metadata
+from ydb.settings import BaseRequestSettings
 
 # Workaround for good IDE and universal for runtime
 if TYPE_CHECKING:
@@ -49,15 +48,15 @@ logger = logging.getLogger(__name__)
 
 async def _construct_metadata(
     driver_config: DriverConfig,
-    settings: Optional[BaseRequestSettings],
-) -> List[Tuple[str, str]]:
+    settings: BaseRequestSettings | None,
+) -> list[tuple[str, str]]:
     """
     Translates request settings into RPC metadata
     :param driver_config: A driver config
     :param settings: An instance of BaseRequestSettings
     :return: RPC metadata
     """
-    metadata: List[Tuple[str, str]] = []
+    metadata: list[tuple[str, str]] = []
     if driver_config.database is not None:
         metadata.append((YDB_DATABASE_HEADER, driver_config.database))
 
@@ -166,13 +165,13 @@ class Connection:
         self._channel = channel_factory(self.endpoint, driver_config, grpc.aio, endpoint_options=endpoint_options)
         self._driver_config = driver_config
 
-        self._stub_instances: Dict[Any, Any] = {}
-        self._cleanup_callbacks: List[Callable[["Connection"], None]] = []
+        self._stub_instances: dict[Any, Any] = {}
+        self._cleanup_callbacks: list[Callable[[Connection], None]] = []
         for stub in _stubs_list:
             self._stub_instances[stub] = stub(self._channel)
 
-        self._active_calls: Dict[
-            _RpcState, Tuple[Optional[weakref.ReferenceType[grpc.aio.Call]], asyncio.Future[None]]
+        self._active_calls: dict[
+            _RpcState, tuple[weakref.ReferenceType[grpc.aio.Call] | None, asyncio.Future[None]]
         ] = {}
         self.closing = False
         self._retiring = False
@@ -182,8 +181,8 @@ class Connection:
             self._stub_instances[stub] = stub(self._channel)
 
     async def _prepare_call(
-        self, stub: Any, rpc_name: str, request: Any, settings: Optional[BaseRequestSettings]
-    ) -> Tuple[_RpcState, float, List[Tuple[str, str]]]:
+        self, stub: Any, rpc_name: str, request: Any, settings: BaseRequestSettings | None
+    ) -> tuple[_RpcState, float, list[tuple[str, str]]]:
         timeout, metadata = _get_request_timeout(settings), await _construct_metadata(self._driver_config, settings)  # type: ignore[arg-type]
         _set_server_timeouts(request, settings, timeout)
         if self.closing:

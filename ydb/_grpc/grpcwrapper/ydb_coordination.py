@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from .ydb_coordination_public_types import NodeConfig
 
 if typing.TYPE_CHECKING:
-    from ..v4.protos import ydb_coordination_pb2
+    from ydb._grpc.v4.protos import ydb_coordination_pb2
 else:
-    from ..common.protos import ydb_coordination_pb2
+    from ydb._grpc.common.protos import ydb_coordination_pb2
 
 from .common_utils import IToProto
 
@@ -201,7 +201,7 @@ class FromServer:
     def from_proto(resp: "ydb_coordination_pb2.SessionResponse") -> "FromServer":
         return FromServer(raw=resp)
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name: str) -> typing.Any:
         return getattr(self.raw, name)
 
     @property

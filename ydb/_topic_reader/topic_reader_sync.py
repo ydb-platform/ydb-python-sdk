@@ -2,20 +2,20 @@ import asyncio
 import concurrent.futures
 import logging
 import typing
-from typing import List, Union, Optional
+from typing import List, Optional, Union
 
 from ydb import issues
 from ydb._grpc.grpcwrapper.common_utils import SupportedDriverType
 from ydb._topic_common.common import (
-    _get_shared_event_loop,
     CallFromSyncToAsync,
     TimeoutType,
+    _get_shared_event_loop,
 )
 from ydb._topic_reader import datatypes
 from ydb._topic_reader.datatypes import PublicBatch
 from ydb._topic_reader.topic_reader import (
-    PublicReaderSettings,
     CommitResult,
+    PublicReaderSettings,
 )
 from ydb._topic_reader.topic_reader_asyncio import (
     PublicAsyncIOReader,
@@ -23,7 +23,7 @@ from ydb._topic_reader.topic_reader_asyncio import (
 )
 
 if typing.TYPE_CHECKING:
-    from ..query.transaction import BaseQueryTxContext
+    from ydb.query.transaction import BaseQueryTxContext
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +47,7 @@ class TopicReaderSync:
         self._closed = False
         self._log_prefix = "topic reader"
 
-        if eventloop:
-            loop = eventloop
-        else:
-            loop = _get_shared_event_loop()
+        loop = eventloop or _get_shared_event_loop()
 
         self._caller = CallFromSyncToAsync(loop)
 
@@ -208,7 +205,7 @@ class TopicReaderSync:
 
     def _check_closed(self):
         if self._closed:
-            raise TopicReaderClosedError()
+            raise TopicReaderClosedError
 
     @property
     def read_session_id(self) -> Optional[str]:

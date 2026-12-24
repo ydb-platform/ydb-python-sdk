@@ -6,13 +6,15 @@ No real YDB connection is needed.
 """
 
 from unittest.mock import MagicMock, patch
-from opentelemetry import trace
-from opentelemetry.trace import StatusCode, SpanKind
-from ydb.observability.tracing import SpanName, _registry, create_ydb_span
-from ydb.query.transaction import QueryTxStateEnum
-from .conftest import FakeDriverConfig
 
 import pytest
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind, StatusCode
+
+from ydb.observability.tracing import SpanName, _registry, create_ydb_span
+from ydb.query.transaction import QueryTxStateEnum
+
+from .conftest import FakeDriverConfig
 
 
 def _get_spans(exporter, name=None):
@@ -80,9 +82,11 @@ class TestCreateSessionSpan:
         qs._session_id = None
         qs._closed = False
 
-        with patch.object(QuerySession, "_create_call", return_value=None):
-            with patch.object(QuerySession, "_attach", return_value=None):
-                qs.create()
+        with (
+            patch.object(QuerySession, "_create_call", return_value=None),
+            patch.object(QuerySession, "_attach", return_value=None),
+        ):
+            qs.create()
 
         span = _get_single_span(exporter, SpanName.CREATE_SESSION)
         assert span.kind == SpanKind.CLIENT
@@ -181,9 +185,8 @@ class TestBeginTransactionSpan:
         tx = _make_fresh_tx(session, driver)
 
         exc = issues.Unavailable("bad node")
-        with patch.object(type(tx), "_begin_call", side_effect=exc):
-            with pytest.raises(issues.Unavailable):
-                tx.begin()
+        with patch.object(type(tx), "_begin_call", side_effect=exc), pytest.raises(issues.Unavailable):
+            tx.begin()
 
         span = _get_single_span(exporter, SpanName.BEGIN_TRANSACTION)
         assert span.status.status_code == StatusCode.ERROR
@@ -248,9 +251,8 @@ class TestCommitRollbackErrorRecording:
         tx = _make_tx(session, driver)
 
         exc = issues.Aborted("boom")
-        with patch.object(type(tx), "_commit_call", side_effect=exc):
-            with pytest.raises(issues.Aborted):
-                tx.commit()
+        with patch.object(type(tx), "_commit_call", side_effect=exc), pytest.raises(issues.Aborted):
+            tx.commit()
 
         span = _get_single_span(exporter, SpanName.COMMIT)
         assert span.status.status_code == StatusCode.ERROR
@@ -267,9 +269,8 @@ class TestCommitRollbackErrorRecording:
         tx = _make_tx(session, driver)
 
         exc = issues.Unavailable("boom")
-        with patch.object(type(tx), "_rollback_call", side_effect=exc):
-            with pytest.raises(issues.Unavailable):
-                tx.rollback()
+        with patch.object(type(tx), "_rollback_call", side_effect=exc), pytest.raises(issues.Unavailable):
+            tx.rollback()
 
         span = _get_single_span(exporter, SpanName.ROLLBACK)
         assert span.status.status_code == StatusCode.ERROR
@@ -298,9 +299,8 @@ class TestErrorHandling:
         qs._node_id = 12345
         qs._closed = False
 
-        with patch.object(QuerySession, "_execute_call", side_effect=exc):
-            with pytest.raises(issues.SchemeError):
-                qs.execute("SELECT * FROM non_existing_table")
+        with patch.object(QuerySession, "_execute_call", side_effect=exc), pytest.raises(issues.SchemeError):
+            qs.execute("SELECT * FROM non_existing_table")
 
         span = _get_single_span(exporter, SpanName.EXECUTE_QUERY)
         assert span.status.status_code == StatusCode.ERROR
@@ -331,9 +331,11 @@ class TestParentChildRelationship:
 
         tracer = trace.get_tracer("test.tracer")
 
-        with tracer.start_as_current_span("user.operation"):
-            with create_ydb_span(SpanName.EXECUTE_QUERY, FakeDriverConfig(), node_id=1).attach_context():
-                pass
+        with (
+            tracer.start_as_current_span("user.operation"),
+            create_ydb_span(SpanName.EXECUTE_QUERY, FakeDriverConfig(), node_id=1).attach_context(),
+        ):
+            pass
 
         spans = exporter.get_finished_spans()
         ydb_span = next(s for s in spans if s.name == SpanName.EXECUTE_QUERY)
@@ -475,8 +477,7 @@ class TestRetryPolicySpans:
 
     def test_retry_backoff_ms_on_each_try(self, otel_setup):
         from ydb import issues
-        from ydb.retries import retry_operation_sync
-        from ydb.retries import RetrySettings, BackoffSettings
+        from ydb.retries import BackoffSettings, RetrySettings, retry_operation_sync
 
         exporter = otel_setup
         counter = {"n": 0}
@@ -521,7 +522,7 @@ class TestRetryPolicySpans:
             duration       = 100 * (0.5*0.5 + 0.5) = 75 ms
         """
         from ydb import issues
-        from ydb.retries import retry_operation_sync, RetrySettings, BackoffSettings
+        from ydb.retries import BackoffSettings, RetrySettings, retry_operation_sync
 
         monkeypatch.setattr("random.random", lambda: 0.5)
         sleeps = []

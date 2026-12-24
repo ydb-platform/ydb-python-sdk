@@ -1,9 +1,11 @@
-import grpc.aio
-import time
-
 import abc
 import logging
+import time
+
+import grpc.aio
+
 from ydb.iam import auth
+
 from .credentials import AbstractExpiringTokenCredentials
 
 logger = logging.getLogger(__name__)
@@ -14,8 +16,7 @@ except ImportError:
     jwt = None  # type: ignore[assignment]
 
 try:
-    from yandex.cloud.iam.v1 import iam_token_service_pb2_grpc
-    from yandex.cloud.iam.v1 import iam_token_service_pb2
+    from yandex.cloud.iam.v1 import iam_token_service_pb2, iam_token_service_pb2_grpc
 except ImportError:
     iam_token_service_pb2_grpc = None
     iam_token_service_pb2 = None
@@ -23,12 +24,12 @@ except ImportError:
 try:
     import aiohttp
 except ImportError:
-    aiohttp = None  # type: ignore
+    aiohttp = None  # type: ignore[assignment]
 
 
 class TokenServiceCredentials(AbstractExpiringTokenCredentials):
     def __init__(self, iam_endpoint=None, iam_channel_credentials=None):
-        super(TokenServiceCredentials, self).__init__()
+        super().__init__()
         assert iam_token_service_pb2_grpc is not None, 'run pip install "ydb[yc]" to use service account credentials'
         self._get_token_request_timeout = 10
         self._iam_endpoint = "iam.api.cloud.yandex.net:443" if iam_endpoint is None else iam_endpoint
@@ -89,7 +90,7 @@ class YandexPassportOAuthIamCredentials(TokenServiceCredentials):
         iam_channel_credentials=None,
     ):
         self._yandex_passport_oauth_token = yandex_passport_oauth_token
-        super(YandexPassportOAuthIamCredentials, self).__init__(iam_endpoint, iam_channel_credentials)
+        super().__init__(iam_endpoint, iam_channel_credentials)
 
     def _get_token_request(self):
         return iam_token_service_pb2.CreateIamTokenRequest(
@@ -99,7 +100,7 @@ class YandexPassportOAuthIamCredentials(TokenServiceCredentials):
 
 class MetadataUrlCredentials(AbstractExpiringTokenCredentials):
     def __init__(self, metadata_url=None):
-        super(MetadataUrlCredentials, self).__init__()
+        super().__init__()
         assert aiohttp is not None, "Install aiohttp library to use metadata credentials provider"
         self._metadata_url = auth.DEFAULT_METADATA_URL if metadata_url is None else metadata_url
         self.extra_error_message = "Check that metadata service configured properly and application deployed in VM or function at Yandex.Cloud."
@@ -107,14 +108,16 @@ class MetadataUrlCredentials(AbstractExpiringTokenCredentials):
 
     async def _make_token_request(self):
         timeout = aiohttp.ClientTimeout(total=2)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(self._metadata_url, headers={"Metadata-Flavor": "Google"}) as response:
-                if not response.ok:
-                    self.logger.error("Error while getting token from metadata: %s" % await response.text())
-                response.raise_for_status()
-                # response from default metadata credentials provider
-                # contains text/plain content type.
-                return await response.json(content_type=None)
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.get(self._metadata_url, headers={"Metadata-Flavor": "Google"}) as response,
+        ):
+            if not response.ok:
+                self.logger.error("Error while getting token from metadata: %s", await response.text())
+            response.raise_for_status()
+            # response from default metadata credentials provider
+            # contains text/plain content type.
+            return await response.json(content_type=None)
 
 
 class ServiceAccountCredentials(JWTIamCredentials):
@@ -126,7 +129,7 @@ class ServiceAccountCredentials(JWTIamCredentials):
         iam_endpoint=None,
         iam_channel_credentials=None,
     ):
-        super(ServiceAccountCredentials, self).__init__(
+        super().__init__(
             service_account_id,
             access_key_id,
             private_key,

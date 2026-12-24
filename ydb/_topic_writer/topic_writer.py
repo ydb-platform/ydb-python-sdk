@@ -2,24 +2,22 @@ import concurrent.futures
 import datetime
 import enum
 import itertools
+import typing
 import uuid
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Union, Optional, Any, Dict
-
-import typing
+from typing import Any, Dict, List, Optional, Union
 
 import ydb.aio
-from .._grpc.grpcwrapper.ydb_topic import StreamWriteMessage
-from .._grpc.grpcwrapper.ydb_topic import TransactionIdentity
-from .._grpc.grpcwrapper.common_utils import IToProto
-from .._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
-from .. import connection
+from ydb import connection
+from ydb._grpc.grpcwrapper.common_utils import IToProto
+from ydb._grpc.grpcwrapper.ydb_topic import StreamWriteMessage, TransactionIdentity
+from ydb._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
 
 if typing.TYPE_CHECKING:
-    from .._grpc.v4.protos import ydb_topic_pb2
+    from ydb._grpc.v4.protos import ydb_topic_pb2
 else:
-    from .._grpc.common.protos import ydb_topic_pb2
+    from ydb._grpc.common.protos import ydb_topic_pb2
 
 Message = typing.Union["PublicMessage", "PublicMessage.SimpleSourceType"]
 
@@ -56,30 +54,34 @@ class PublicWriterSettings:
 
     def __post_init__(self):
         if self.writer_name is not None and not isinstance(self.writer_name, str):
-            raise TypeError("Unsupported type for writer_name field: '%s'" % type(self.writer_name))
+            error_message = f"Unsupported type for writer_name field: '{type(self.writer_name)!s}'"
+            raise TypeError(error_message)
         if self.producer_id is None:
             self.producer_id = uuid.uuid4().hex
         validate_buffer_limits(self.max_buffer_size_bytes, self.max_buffer_messages, self.buffer_wait_timeout_sec)
 
 
 def validate_buffer_limits(
-    max_buffer_size_bytes: Optional[int], max_buffer_messages: Optional[int], buffer_wait_timeout_sec: Optional[float]
+    max_buffer_size_bytes: int | None, max_buffer_messages: int | None, buffer_wait_timeout_sec: float | None
 ) -> None:
     if max_buffer_size_bytes is not None and max_buffer_size_bytes <= 0:
-        raise ValueError("max_buffer_size_bytes must be a positive integer, got %d" % max_buffer_size_bytes)
+        error_message = f"max_buffer_size_bytes must be a positive integer, got {int(max_buffer_size_bytes)}"
+        raise ValueError(error_message)
     if max_buffer_messages is not None and max_buffer_messages <= 0:
-        raise ValueError("max_buffer_messages must be a positive integer, got %d" % max_buffer_messages)
+        error_message = f"max_buffer_messages must be a positive integer, got {int(max_buffer_messages)}"
+        raise ValueError(error_message)
     if buffer_wait_timeout_sec is not None and (
-        buffer_wait_timeout_sec < 0 or buffer_wait_timeout_sec != buffer_wait_timeout_sec  # NaN check
+        buffer_wait_timeout_sec < 0 or buffer_wait_timeout_sec != buffer_wait_timeout_sec  # noqa: PLR0124 - NaN is unequal to itself.
     ):
-        raise ValueError("buffer_wait_timeout_sec must be a non-negative number, got %r" % buffer_wait_timeout_sec)
+        error_message = f"buffer_wait_timeout_sec must be a non-negative number, got {buffer_wait_timeout_sec!r}"
+        raise ValueError(error_message)
 
 
 @dataclass
 class PublicWriteResult:
     @dataclass(eq=True)
     class Written:
-        __slots__ = "offset"
+        __slots__ = "offset"  # noqa: PLC0205 - Preserve the public __slots__ value.
         offset: int
 
     @dataclass(eq=True)
@@ -106,7 +108,7 @@ class WriterSettings(PublicWriterSettings):
         return StreamWriteMessage.InitRequest(
             path=self.topic,
             producer_id=producer_id,
-            write_session_meta=self.session_metadata if self.session_metadata else {},
+            write_session_meta=self.session_metadata or {},
             partitioning=self.get_partitioning(),
             get_last_seq_no=True,
         )
@@ -170,7 +172,7 @@ class InternalMessage(StreamWriteMessage.WriteRequest.MessageData, IToProto):
     _first_sent_at: Optional[typing.Tuple[Any, int, float]]
 
     def __init__(self, mess: PublicMessage):
-        metadata_items: Dict[str, bytes] = {}
+        metadata_items: dict[str, bytes] = {}
         if mess.metadata_items:
             for k, v in mess.metadata_items.items():
                 if isinstance(v, bytes):
@@ -179,10 +181,7 @@ class InternalMessage(StreamWriteMessage.WriteRequest.MessageData, IToProto):
                     metadata_items[k] = v.encode("utf-8")
 
         data_bytes: bytes
-        if isinstance(mess.data, bytes):
-            data_bytes = mess.data
-        else:
-            data_bytes = mess.data.encode("utf-8")
+        data_bytes = mess.data if isinstance(mess.data, bytes) else mess.data.encode("utf-8")
 
         # created_at will be set later in _prepare_internal_messages if auto_created_at is enabled
         super().__init__(
@@ -197,9 +196,9 @@ class InternalMessage(StreamWriteMessage.WriteRequest.MessageData, IToProto):
         self._accepted_at = None
         self._first_sent_at = None
 
-    def _get_bytes(self, obj: Optional[PublicMessage.SimpleSourceType]) -> bytes:
+    def _get_bytes(self, obj: PublicMessage.SimpleSourceType | None) -> bytes:
         if obj is None:
-            return bytes()
+            return b""
         if isinstance(obj, bytes):
             return obj
         if isinstance(obj, str):
@@ -223,7 +222,7 @@ class InternalMessage(StreamWriteMessage.WriteRequest.MessageData, IToProto):
 
 
 class MessageSendResult:
-    offset: Optional[int]
+    offset: int | None
     write_status: "MessageWriteStatus"
 
 
@@ -240,7 +239,7 @@ class RetryPolicy:
 
 class TopicWriterError(ydb.Error):
     def __init__(self, message: str):
-        super(TopicWriterError, self).__init__(message)
+        super().__init__(message)
 
 
 class TopicWriterClosedError(ydb.Error):
@@ -254,13 +253,11 @@ class TopicWriterRepeatableError(TopicWriterError):
 
 class TopicWriterStopped(TopicWriterError):
     def __init__(self):
-        super(TopicWriterStopped, self).__init__("topic writer was stopped by call close")
+        super().__init__("topic writer was stopped by call close")
 
 
 class TopicWriterBufferFullError(TopicWriterError):
     """Raised when write cannot proceed: buffer is full and timeout expired waiting for free space."""
-
-    pass
 
 
 class TopicWriterPartitionSplitError(TopicWriterRepeatableError):
@@ -276,20 +273,21 @@ class TopicWriterPartitionSplitError(TopicWriterRepeatableError):
 
 def default_serializer_message_content(data: Any) -> bytes:
     if data is None:
-        return bytes()
+        return b""
     if isinstance(data, bytes):
         return data
     if isinstance(data, bytearray):
         return bytes(data)
     if isinstance(data, str):
         return data.encode(encoding="utf-8")
-    raise ValueError("can't serialize type %s to bytes" % type(data))
+    error_message = f"can't serialize type {type(data)!s} to bytes"
+    raise ValueError(error_message)
 
 
 def messages_to_proto_requests(
-    messages: List[InternalMessage],
-    tx_identity: Optional[TransactionIdentity],
-) -> List[ydb_topic_pb2.StreamWriteMessage.FromClient]:
+    messages: list[InternalMessage],
+    tx_identity: TransactionIdentity | None,
+) -> list[ydb_topic_pb2.StreamWriteMessage.FromClient]:
     tx_proto = tx_identity.to_proto() if tx_identity is not None else None
 
     def new_request(codec: int) -> ydb_topic_pb2.StreamWriteMessage.FromClient:
@@ -300,7 +298,7 @@ def messages_to_proto_requests(
         return request
 
     limit = connection._DEFAULT_MAX_GRPC_MESSAGE_SIZE
-    res: List[ydb_topic_pb2.StreamWriteMessage.FromClient] = []
+    res: list[ydb_topic_pb2.StreamWriteMessage.FromClient] = []
     for codec, codec_messages in itertools.groupby(messages, lambda msg: msg.codec):
         request = new_request(codec)
         base_size = request.write_request.ByteSize()

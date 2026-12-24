@@ -5,12 +5,9 @@ can be collected and inspected without any external backend.
 """
 
 import pytest
-
 from opentelemetry import trace
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics import Counter, Histogram, ObservableUpDownCounter, UpDownCounter
-from opentelemetry.sdk.metrics.export import AggregationTemporality
-from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider, ObservableUpDownCounter, UpDownCounter
+from opentelemetry.sdk.metrics.export import AggregationTemporality, InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -21,7 +18,7 @@ _provider.add_span_processor(SimpleSpanProcessor(_exporter))
 trace.set_tracer_provider(_provider)
 
 
-@pytest.fixture()
+@pytest.fixture
 def otel_setup():
     """Enable SDK tracing, yield the exporter, then restore noop defaults.
 
@@ -41,7 +38,7 @@ def otel_setup():
     _exporter.clear()
 
 
-@pytest.fixture()
+@pytest.fixture
 def metrics_setup():
     """Enable SDK metrics with an in-memory reader, then restore noop defaults."""
     from ydb.opentelemetry import disable_metrics, enable_metrics

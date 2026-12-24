@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 import iso8601
+
 import ydb
 
 
@@ -8,8 +8,8 @@ def to_days(date):
     return timedelta.days
 
 
-class Series(object):
-    __slots__ = ("series_id", "title", "release_date", "series_info")
+class Series:
+    __slots__ = ("release_date", "series_id", "series_info", "title")
 
     def __init__(self, series_id, title, release_date, series_info):
         self.series_id = series_id
@@ -18,8 +18,8 @@ class Series(object):
         self.series_info = series_info
 
 
-class Season(object):
-    __slots__ = ("series_id", "season_id", "title", "first_aired", "last_aired")
+class Season:
+    __slots__ = ("first_aired", "last_aired", "season_id", "series_id", "title")
 
     def __init__(self, series_id, season_id, title, first_aired, last_aired):
         self.series_id = series_id
@@ -29,8 +29,8 @@ class Season(object):
         self.last_aired = to_days(last_aired)
 
 
-class Episode(object):
-    __slots__ = ("series_id", "season_id", "episode_id", "title", "air_date")
+class Episode:
+    __slots__ = ("air_date", "episode_id", "season_id", "series_id", "title")
 
     def __init__(self, series_id, season_id, episode_id, title, air_date):
         self.series_id = series_id

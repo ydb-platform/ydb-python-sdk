@@ -2,8 +2,8 @@ import asyncio
 import concurrent.futures
 import copy
 import datetime
-import gzip
 import gc
+import gzip
 import multiprocessing
 import threading
 import typing
@@ -14,39 +14,40 @@ from unittest import mock
 import pytest
 
 from ydb import issues
+from ydb._grpc.grpcwrapper.common_utils import ServerStatus, SupportedDriverType
+from ydb._grpc.grpcwrapper.ydb_topic import (
+    Codec,
+    OffsetsRange,
+    StreamReadMessage,
+    UpdateTokenRequest,
+    UpdateTokenResponse,
+)
+from ydb._topic_common.test_helpers import (
+    StreamMock,
+    WaitConditionError,
+    wait_condition,
+    wait_for_fast,
+)
 from ydb.retries import BackoffSettings
+
 from . import datatypes, topic_reader_asyncio
 from .datatypes import PublicBatch, PublicMessage
 from .topic_reader import PublicReaderSettings
 from .topic_reader_asyncio import (
-    ReaderStream,
     ReaderReconnector,
+    ReaderStream,
     TopicReaderError,
     TopicReaderStreamClosedError,
-)
-from .._grpc.grpcwrapper.common_utils import SupportedDriverType, ServerStatus
-from .._grpc.grpcwrapper.ydb_topic import (
-    StreamReadMessage,
-    Codec,
-    OffsetsRange,
-    UpdateTokenRequest,
-    UpdateTokenResponse,
-)
-from .._topic_common.test_helpers import (
-    StreamMock,
-    wait_condition,
-    wait_for_fast,
-    WaitConditionError,
 )
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from .._grpc.v4.protos import ydb_status_codes_pb2
+    from ydb._grpc.v4.protos import ydb_status_codes_pb2
 else:
-    from .._grpc.common.protos import ydb_status_codes_pb2
+    from ydb._grpc.common.protos import ydb_status_codes_pb2
 
-from .._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
-from ..observability.metrics import TopicReaderMetrics
+from ydb._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
+from ydb.observability.metrics import TopicReaderMetrics
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +58,7 @@ def handle_exceptions(event_loop):
     event_loop.set_exception_handler(handler)
 
 
-@pytest.fixture()
+@pytest.fixture
 def default_executor():
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="decoder_executor")
     yield executor
@@ -112,7 +113,7 @@ def test_partially_initialized_public_reader_does_not_schedule_close():
     reader._closed = True
 
 
-@pytest.fixture()
+@pytest.fixture
 def default_reader_settings(default_executor):
     return PublicReaderSettings(
         consumer="test-consumer",
@@ -138,11 +139,11 @@ class TestReaderStream:
     second_partition_session_offset = 50
     default_reader_reconnector_id = 4
 
-    @pytest.fixture()
+    @pytest.fixture
     def stream(self):
         return StreamMock()
 
-    @pytest.fixture()
+    @pytest.fixture
     def partition_session(
         self, default_reader_settings, stream_reader_started: ReaderStream
     ) -> datatypes.PartitionSession:
@@ -161,7 +162,7 @@ class TestReaderStream:
 
         return stream_reader_started._partition_sessions[partition_session.id]
 
-    @pytest.fixture()
+    @pytest.fixture
     def second_partition_session(self, default_reader_settings, stream_reader_started: ReaderStream):
         partition_session = datatypes.PartitionSession(
             id=12,
@@ -179,7 +180,7 @@ class TestReaderStream:
         return stream_reader_started._partition_sessions[partition_session.id]
 
     async def get_started_reader(self, stream, *args, **kwargs) -> ReaderStream:
-        kwargs.setdefault("reader_name", "reader-%d" % self.default_reader_reconnector_id)
+        kwargs.setdefault("reader_name", f"reader-{self.default_reader_reconnector_id}")
         reader = ReaderStream(self.default_reader_reconnector_id, *args, **kwargs)
         init_message = object()
 
@@ -215,24 +216,24 @@ class TestReaderStream:
         )
 
         assert reader._log_prefix == (
-            "topic reader reader_name='payments worker\\nprimary' "
-            "reader_id=%s stream_id=%s session_id=test-session" % (self.default_reader_reconnector_id, reader._id)
+            "topic reader reader_name='payments worker\\nprimary' reader_id="
+            f"{self.default_reader_reconnector_id!s} stream_id={reader._id!s} session_id=test-session"
         )
 
         await reader.close(False)
 
-    @pytest.fixture()
+    @pytest.fixture
     async def stream_reader_started(self, stream, default_reader_settings) -> ReaderStream:
         return await self.get_started_reader(stream, default_reader_settings)
 
-    @pytest.fixture()
+    @pytest.fixture
     async def stream_reader(self, stream_reader_started: ReaderStream):
         yield stream_reader_started
 
         assert stream_reader_started._get_first_error() is None
         await stream_reader_started.close(False)
 
-    @pytest.fixture()
+    @pytest.fixture
     async def stream_reader_finish_with_error(self, stream_reader_started: ReaderStream):
         yield stream_reader_started
 
@@ -241,10 +242,10 @@ class TestReaderStream:
 
     @staticmethod
     def create_message(
-        partition_session: typing.Optional[datatypes.PartitionSession],
+        partition_session: datatypes.PartitionSession | None,
         seqno: int,
         offset_delta: int,
-    ):
+    ) -> PublicMessage:
         return PublicMessage(
             seqno=seqno,
             created_at=datetime.datetime(2023, 2, 3, 14, 15),
@@ -253,7 +254,7 @@ class TestReaderStream:
             offset=partition_session._next_message_start_commit_offset + offset_delta - 1,
             written_at=datetime.datetime(2023, 2, 3, 14, 16),
             producer_id="test-producer-id",
-            data=bytes(),
+            data=b"",
             metadata_items={},
             _partition_session=partition_session,
             _commit_start_offset=partition_session._next_message_start_commit_offset + offset_delta - 1,
@@ -263,7 +264,7 @@ class TestReaderStream:
     async def send_message(self, stream_reader, message: PublicMessage, new_batch=True):
         await self.send_batch(stream_reader, [message], new_batch=new_batch)
 
-    async def send_batch(self, stream_reader, batch: typing.List[PublicMessage], new_batch=True):
+    async def send_batch(self, stream_reader, batch: list[PublicMessage], new_batch=True):
         if len(batch) == 0:
             return
 
@@ -398,13 +399,15 @@ class TestReaderStream:
         )
         response = StreamReadMessage.ReadResponse(bytes_size=5, partition_data=[])
 
-        with mock.patch.object(
-            reader,
-            "_read_response_to_batches",
-            side_effect=RuntimeError("invalid response"),
+        with (
+            mock.patch.object(
+                reader,
+                "_read_response_to_batches",
+                side_effect=RuntimeError("invalid response"),
+            ),
+            pytest.raises(RuntimeError, match="invalid response"),
         ):
-            with pytest.raises(RuntimeError, match="invalid response"):
-                reader._on_read_response(response)
+            reader._on_read_response(response)
 
         metrics.record_received_bytes.assert_called_once_with(5)
         metrics.add_credit_balance_bytes.assert_called_once_with(-5)
@@ -468,6 +471,11 @@ class TestReaderStream:
             (1, "/Root/b"),
         ]
         metrics.record_received_bytes.assert_called_once_with(5)
+
+    async def test_stream_end_wakes_waiting_reader(self, stream, stream_reader_finish_with_error):
+        stream.from_server.put_nowait(None)
+        with pytest.raises(StopAsyncIteration):
+            await wait_for_fast(stream_reader_finish_with_error.wait_messages())
 
     async def test_unknown_error(self, stream, stream_reader_finish_with_error):
         class TestError(Exception):
@@ -560,7 +568,6 @@ class TestReaderStream:
 
             with pytest.raises(WaitConditionError):
                 msg = await wait_message()
-                pass
             assert start_ack_waiters == partition_session._ack_waiters
 
     async def test_failed_commit_write_is_not_recorded(self, stream_reader, stream, partition_session):
@@ -568,9 +575,11 @@ class TestReaderStream:
         stream_reader._metrics = metrics
         message = self.create_message(partition_session, 1, 1)
 
-        with mock.patch.object(stream, "write", side_effect=RuntimeError("write failed")):
-            with pytest.raises(RuntimeError, match="write failed"):
-                stream_reader.commit(message)
+        with (
+            mock.patch.object(stream, "write", side_effect=RuntimeError("write failed")),
+            pytest.raises(RuntimeError, match="write failed"),
+        ):
+            stream_reader.commit(message)
 
         metrics.record_commit_queued.assert_not_called()
         metrics.record_commit_offset_queued.assert_not_called()
@@ -769,7 +778,7 @@ class TestReaderStream:
                     _bytes_size=0,
                     _codec=Codec.CODEC_RAW,
                 ),
-                [bytes(rb"123")],
+                [rb"123"],
             ),
             (
                 PublicBatch(
@@ -793,7 +802,7 @@ class TestReaderStream:
                     _bytes_size=0,
                     _codec=Codec.CODEC_GZIP,
                 ),
-                [bytes(rb"123")],
+                [rb"123"],
             ),
             (
                 PublicBatch(
@@ -831,7 +840,7 @@ class TestReaderStream:
                     _bytes_size=0,
                     _codec=Codec.CODEC_RAW,
                 ),
-                [bytes(rb"123"), bytes(rb"456")],
+                [rb"123", rb"456"],
             ),
             (
                 PublicBatch(
@@ -869,11 +878,11 @@ class TestReaderStream:
                     _bytes_size=0,
                     _codec=Codec.CODEC_GZIP,
                 ),
-                [bytes(rb"123"), bytes(rb"456")],
+                [rb"123", rb"456"],
             ),
         ],
     )
-    async def test_decode_loop(self, stream_reader, batch: PublicBatch, data_out: typing.List[bytes]):
+    async def test_decode_loop(self, stream_reader, batch: PublicBatch, data_out: list[bytes]):
         assert len(batch.messages) == len(data_out)
 
         expected = copy.deepcopy(batch)
@@ -941,9 +950,11 @@ class TestReaderStream:
             _received_at=20.0,
         )
 
-        with mock.patch.object(topic_reader_asyncio, "monotonic", side_effect=[21.0, 21.25, 21.5]):
-            with pytest.raises(RuntimeError, match="decode failed") as raised:
-                await stream_reader._decode_batch_inplace(batch)
+        with (
+            mock.patch.object(topic_reader_asyncio, "monotonic", side_effect=[21.0, 21.25, 21.5]),
+            pytest.raises(RuntimeError, match="decode failed") as raised,
+        ):
+            await stream_reader._decode_batch_inplace(batch)
 
         assert raised.value is problem
         assert batch._codec == Codec.CODEC_GZIP
@@ -966,9 +977,11 @@ class TestReaderStream:
             _received_at=30.0,
         )
 
-        with mock.patch.object(topic_reader_asyncio, "monotonic", return_value=31.0):
-            with pytest.raises(topic_reader_asyncio.PublicTopicReaderUnexpectedCodecError) as raised:
-                await stream_reader._decode_batch_inplace(batch)
+        with (
+            mock.patch.object(topic_reader_asyncio, "monotonic", return_value=31.0),
+            pytest.raises(topic_reader_asyncio.PublicTopicReaderUnexpectedCodecError) as raised,
+        ):
+            await stream_reader._decode_batch_inplace(batch)
 
         error = raised.value
         assert metrics.record_compression_duration.call_args_list == [
@@ -1018,7 +1031,7 @@ class TestReaderStream:
         reader = ReaderStream(
             self.default_reader_reconnector_id,
             default_reader_settings,
-            reader_name="reader-%d" % self.default_reader_reconnector_id,
+            reader_name=f"reader-{self.default_reader_reconnector_id}",
         )
         init_message = StreamReadMessage.InitRequest(
             consumer="test-consumer",
@@ -1171,7 +1184,7 @@ class TestReaderStream:
         assert await wait_for_fast(stream.from_client.get()) == self.start_partition_response(read_offset=25)
         await reader.close(False)
 
-    @pytest.mark.parametrize(("commit_offset", "expected_start"), [(20, 20), (17, 18), (None, 18)])
+    @pytest.mark.parametrize("commit_offset, expected_start", [(20, 20), (17, 18), (None, 18)])
     async def test_start_partition_manual_confirm(self, stream, default_reader_settings, commit_offset, expected_start):
         events = topic_reader_asyncio.events
         received: asyncio.Queue = asyncio.Queue()
@@ -1246,7 +1259,7 @@ class TestReaderStream:
             reader = ReaderStream(
                 self.default_reader_reconnector_id,
                 default_reader_settings,
-                reader_name="reader-%d" % self.default_reader_reconnector_id,
+                reader_name=f"reader-{self.default_reader_reconnector_id}",
             )
             await reader._on_start_partition_session(self.start_partition_message().server_message)
             await reader.close(False)
@@ -1419,10 +1432,7 @@ class TestReaderStream:
 
     @pytest.mark.parametrize(
         "graceful",
-        (
-            [True],
-            [False],
-        ),
+        [[True], [False]],
     )
     async def test_free_buffer_after_partition_stop(self, stream, stream_reader, partition_session, graceful):
         initial_buffer_size = stream_reader._buffer_size_bytes
@@ -1445,7 +1455,7 @@ class TestReaderStream:
                                             partition_session.committed_offset + 1,
                                             seq_no=123,
                                             created_at=t,
-                                            data=bytes(),
+                                            data=b"",
                                             metadata_items={},
                                             uncompresed_size=message_size,
                                             message_group_id="test-message-group",
@@ -1504,7 +1514,7 @@ class TestReaderStream:
         created_at = datetime.datetime(2020, 1, 1, 18, 12)
         written_at = datetime.datetime(2023, 2, 1, 18, 12)
         producer_id = "test-producer-id"
-        data = "123".encode()
+        data = b"123"
         session_meta = {"a": "b"}
         message_group_id = "test-message-group-id"
 
@@ -1581,8 +1591,8 @@ class TestReaderStream:
         written_at2 = datetime.datetime(2023, 3, 2, 18, 12)
         producer_id = "test-producer-id"
         producer_id2 = "test-producer-id"
-        data = "123".encode()
-        data2 = "1235".encode()
+        data = b"123"
+        data2 = b"1235"
         session_meta = {"a": "b"}
         session_meta2 = {"b": "c"}
 
@@ -1831,9 +1841,9 @@ class TestReaderStream:
     async def test_read_message(
         self,
         stream_reader,
-        batches_before: typing.List[datatypes.PublicBatch],
+        batches_before: list[datatypes.PublicBatch],
         expected_message: PublicMessage,
-        batches_after: typing.List[datatypes.PublicBatch],
+        batches_after: list[datatypes.PublicBatch],
     ):
         stream_reader._message_batches = OrderedDict(batches_before)
         mess = stream_reader.receive_message_nowait()
@@ -1900,14 +1910,14 @@ class TestReaderStream:
     async def test_read_message_autosplit_order(
         self,
         stream_reader,
-        batches: typing.Dict[int, datatypes.PublicBatch],
-        expected_order: typing.List[int],
+        batches: dict[int, datatypes.PublicBatch],
+        expected_order: list[int],
     ):
         stream_reader._message_batches = OrderedDict(batches)
 
-        for id, batch in batches.items():
+        for session_id, batch in batches.items():
             ps = batch._partition_session
-            stream_reader._partition_sessions[id] = ps
+            stream_reader._partition_sessions[session_id] = ps
 
         result = []
         for _ in range(len(expected_order)):
@@ -1996,10 +2006,10 @@ class TestReaderStream:
     async def test_read_batch_max_messages(
         self,
         stream_reader,
-        batches_before: typing.List[datatypes.PublicBatch],
-        max_messages: typing.Optional[int],
+        batches_before: list[datatypes.PublicBatch],
+        max_messages: int | None,
         actual_messages: int,
-        batches_after: typing.List[datatypes.PublicBatch],
+        batches_after: list[datatypes.PublicBatch],
     ):
         stream_reader._message_batches = OrderedDict(batches_before)
         batch = stream_reader.receive_batch_nowait(max_messages=max_messages)
@@ -2023,8 +2033,8 @@ class TestReaderStream:
     async def test_read_batch_max_bytes(
         self,
         stream_reader,
-        max_messages: typing.Optional[int],
-        max_bytes: typing.Optional[int],
+        max_messages: int | None,
+        max_bytes: int | None,
         actual_messages: int,
     ):
         stream_reader._message_batches = OrderedDict(
@@ -2208,10 +2218,7 @@ class TestReaderStream:
         )
 
         def logged():
-            for rec in caplog.records:
-                if TestMessage.__name__ in rec.message:
-                    return True
-            return False
+            return any(TestMessage.__name__ in rec.message for rec in caplog.records)
 
         await wait_condition(logged)
 
@@ -2220,7 +2227,7 @@ class TestReaderStream:
         reader = ReaderStream(
             self.default_reader_reconnector_id,
             default_reader_settings,
-            reader_name="reader-%d" % self.default_reader_reconnector_id,
+            reader_name=f"reader-{self.default_reader_reconnector_id}",
         )
         init_message = default_reader_settings._init_message()
 
@@ -2238,12 +2245,45 @@ class TestReaderStream:
 
         await reader.close(False)
 
+    async def test_unexpected_reader_handshake(self, stream, default_reader_settings):
+        reader = ReaderStream(self.default_reader_reconnector_id, default_reader_settings, reader_name="reader")
+        stream.from_server.put_nowait(
+            StreamReadMessage.FromServer(
+                server_status=ServerStatus(ydb_status_codes_pb2.StatusIds.SUCCESS, []),
+                server_message=UpdateTokenResponse(),
+            )
+        )
+        try:
+            with pytest.raises(TopicReaderError, match="Unexpected message after InitRequest"):
+                await reader._start(stream, default_reader_settings._init_message())
+        finally:
+            await reader.close(False)
+
+    async def test_duplicate_partition_start_keeps_original_session(
+        self, stream_reader_finish_with_error, partition_session
+    ):
+        reader = stream_reader_finish_with_error
+        request = StreamReadMessage.StartPartitionSessionRequest(
+            partition_session=StreamReadMessage.PartitionSession(
+                partition_session_id=partition_session.id,
+                path=partition_session.topic_path,
+                partition_id=partition_session.partition_id,
+            ),
+            committed_offset=0,
+            partition_offsets=OffsetsRange(0, 0),
+        )
+        await reader._on_start_partition_session(request)
+        error = reader._get_first_error()
+        assert isinstance(error, TopicReaderError)
+        assert f"Double start partition session: {partition_session.id}" in str(error)
+        assert reader._partition_sessions[partition_session.id] is partition_session
+
     async def test_init_timeout_behavior(self, stream, default_reader_settings):
         """Test that ReaderStream._start raises TopicReaderError when receive times out"""
         reader = ReaderStream(
             self.default_reader_reconnector_id,
             default_reader_settings,
-            reader_name="reader-%d" % self.default_reader_reconnector_id,
+            reader_name=f"reader-{self.default_reader_reconnector_id}",
         )
         init_message = default_reader_settings._init_message()
 
@@ -2256,10 +2296,11 @@ class TestReaderStream:
                 server_message=StreamReadMessage.InitResponse(session_id="test_session"),
             )
 
-        with mock.patch.object(stream, "receive", side_effect=timeout_receive):
-            # Should raise TopicReaderError with timeout message
-            with pytest.raises(TopicReaderError, match="Timeout waiting for init response"):
-                await reader._start(stream, init_message)
+        with (
+            mock.patch.object(stream, "receive", side_effect=timeout_receive),
+            pytest.raises(TopicReaderError, match="Timeout waiting for init response"),
+        ):
+            await reader._start(stream, init_message)
 
         await reader.close(False)
 
@@ -2313,10 +2354,9 @@ class TestReaderReconnector:
             stream_index += 1
             if stream_index == 1:
                 return reader_stream_mock_with_error
-            elif stream_index == 2:
+            if stream_index == 2:
                 return reader_stream_with_messages
-            else:
-                raise Exception("unexpected create stream")
+            raise Exception("unexpected create stream")
 
         reader_names = []
         reader_metrics = []
@@ -2334,7 +2374,7 @@ class TestReaderReconnector:
         assert reader_names == [reconnector._reader_name, reconnector._reader_name]
         assert reader_metrics == [metrics, metrics]
         assert reconnector._metrics is metrics
-        expected_reader_name = configured_reader_name or "reader-%d" % reconnector._id
+        expected_reader_name = configured_reader_name or f"reader-{reconnector._id}"
         assert reconnector._reader_name == expected_reader_name
         create_metrics.assert_called_once_with(
             reconnector._driver,
@@ -2346,6 +2386,23 @@ class TestReaderReconnector:
         reader_stream_mock_with_error.wait_messages.assert_any_await()
         metrics.record_session_error.assert_called_once_with(test_error, True)
         metrics.close.assert_called_once_with()
+
+    async def test_stream_cleanup_failure_preserves_terminal_error(self, default_reader_settings):
+        error = issues.BadRequest("read failed")
+        stream = mock.Mock(spec=ReaderStream)
+        stream._id = 1
+        stream.wait_error = mock.AsyncMock(side_effect=error)
+        stream.close = mock.AsyncMock(side_effect=[RuntimeError("cleanup failed"), None])
+
+        with mock.patch.object(ReaderStream, "create", return_value=stream):
+            reconnector = ReaderReconnector(mock.Mock(), default_reader_settings)
+            try:
+                with pytest.raises(issues.BadRequest) as raised:
+                    await asyncio.wait_for(reconnector.wait_message(), timeout=5)
+                assert raised.value is error
+                stream.close.assert_awaited_once_with(flush=False)
+            finally:
+                await reconnector.close(flush=False)
 
     async def test_non_retriable_connection_error_records_stop(self):
         test_error = issues.BadRequest("test error")
@@ -2403,7 +2460,7 @@ class TestReaderReconnector:
 
         async def close_during_create(*args, **kwargs):
             reconnector._closed = True
-            raise TopicReaderStreamClosedError()
+            raise TopicReaderStreamClosedError
 
         with mock.patch.object(ReaderStream, "create", close_during_create):
             await reconnector._connection_loop()
@@ -2760,7 +2817,7 @@ class TestReaderReconnector:
                     server_message=StreamReadMessage.InitResponse(session_id="test-session"),
                 )
             # subsequent calls (from _read_messages_loop): simulate gRPC-level CancelledError
-            raise asyncio.CancelledError()
+            raise asyncio.CancelledError
 
         stream = mock.MagicMock(spec=StreamMock)
         stream.receive = receive
@@ -2779,7 +2836,7 @@ class TestReaderReconnector:
                 "wait_error() hung forever after CancelledError from receive() — "
                 "bug: CancelledError bypasses 'except Exception' in _read_messages_loop"
             )
-        except Exception:
+        except Exception:  # noqa: S110
             pass  # any error is fine, we just need wait_error() to not hang
 
         await reader.close(False)
@@ -2789,7 +2846,7 @@ class TestReaderReconnector:
 class TestReaderStreamBufferReleaseThreshold:
     default_reader_reconnector_id = 4
 
-    @pytest.fixture()
+    @pytest.fixture
     def stream(self):
         return StreamMock()
 
@@ -2814,7 +2871,7 @@ class TestReaderStreamBufferReleaseThreshold:
         reader = ReaderStream(
             self.default_reader_reconnector_id,
             settings,
-            reader_name="reader-%d" % self.default_reader_reconnector_id,
+            reader_name=f"reader-{self.default_reader_reconnector_id}",
             **reader_kwargs,
         )
         init_message = object()
@@ -3064,11 +3121,11 @@ async def test_reader_reconnector_uses_configured_or_process_local_reader_name()
             PublicReaderSettings("analytics", "/Root/events", reader_name="payments-worker"),
         )
 
-        assert generated_from_none._reader_name == "reader-%d" % generated_from_none._id
-        assert generated_from_empty._reader_name == "reader-%d" % generated_from_empty._id
+        assert generated_from_none._reader_name == f"reader-{generated_from_none._id}"
+        assert generated_from_empty._reader_name == f"reader-{generated_from_empty._id}"
         assert generated_from_none._reader_name != generated_from_empty._reader_name
         assert configured._reader_name == "payments-worker"
-        assert configured._log_prefix == "topic reader reader_name='payments-worker' reader_id=%s" % configured._id
+        assert configured._log_prefix == f"topic reader reader_name='payments-worker' reader_id={configured._id!s}"
 
         await asyncio.gather(
             generated_from_none.close(flush=False),
@@ -3078,9 +3135,11 @@ async def test_reader_reconnector_uses_configured_or_process_local_reader_name()
 
 
 def _collect_reader_name_during_registration():
-    from ..observability.metrics import create_topic_reader_metrics
+    from ydb.observability.metrics import create_topic_reader_metrics
 
     class CollectOnHash(str):
+        __slots__ = ()
+
         def __hash__(self):
             gc.collect()
             return super().__hash__()
@@ -3112,7 +3171,7 @@ def test_reader_name_registration_allows_reentrant_finalization():
 
 @pytest.mark.asyncio
 async def test_reader_name_is_reserved_until_reconnector_closes():
-    from ..observability import disable_metrics
+    from ydb.observability import disable_metrics
 
     async def wait_forever(self):
         await asyncio.Future()
@@ -3135,7 +3194,7 @@ async def test_reader_name_is_reserved_until_reconnector_closes():
     "client_class, reader_class_name", [("TopicClient", "TopicReader"), ("TopicClientAsyncIO", "TopicReaderAsyncIO")]
 )
 def test_topic_clients_forward_reader_name(client_class, reader_class_name):
-    from .. import topic as topic_module
+    from ydb import topic as topic_module
 
     client = object.__new__(getattr(topic_module, client_class))
     client._closed = False
@@ -3152,3 +3211,42 @@ def test_topic_clients_forward_reader_name(client_class, reader_class_name):
     assert result is mock.sentinel.reader
     assert reader_class.call_args.args[1].reader_name == "payments-worker"
     client._closed = True
+
+
+@pytest.fixture
+def reader_reconnector(monkeypatch):
+    reconnector = mock.create_autospec(ReaderReconnector, instance=True)
+    reconnector._log_prefix = "reader"
+    monkeypatch.setattr(topic_reader_asyncio, "ReaderReconnector", mock.Mock(return_value=reconnector))
+    return reconnector
+
+
+async def test_repeated_async_reader_close_rejects_second_call(default_reader_settings, reader_reconnector):
+    reader = topic_reader_asyncio.PublicAsyncIOReader(mock.Mock(), default_reader_settings)
+    await reader.close(flush=False)
+    with pytest.raises(topic_reader_asyncio.TopicReaderClosedError):
+        await reader.close()
+    reader_reconnector.close.assert_awaited_once_with(False)
+
+
+async def test_closed_sync_reader_rejects_receive_and_wait(default_reader_settings, reader_reconnector):
+    from .topic_reader_sync import TopicReaderSync
+
+    loop = asyncio.get_running_loop()
+    reader = await asyncio.to_thread(TopicReaderSync, mock.Mock(), default_reader_settings, eventloop=loop)
+    await asyncio.to_thread(reader.close, timeout=5)
+    with pytest.raises(topic_reader_asyncio.TopicReaderClosedError):
+        reader.receive_message(timeout=0)
+    with pytest.raises(topic_reader_asyncio.TopicReaderClosedError):
+        reader.async_wait_message()
+    reader_reconnector.close.assert_awaited_once_with(True)
+
+
+@pytest.mark.parametrize(
+    "consumer, topic, field",
+    [(42, "events", "customer"), ("reader", ["events", 42], "topic")],
+)
+def test_reader_rejects_invalid_subscription(consumer, topic, field):
+    with pytest.raises(TypeError) as error:
+        PublicReaderSettings(consumer=consumer, topic=topic)
+    assert str(error.value) == f"Unsupported type for {field} field: '<class 'int'>'"

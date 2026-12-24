@@ -19,15 +19,28 @@ A provider handles three instrument kinds:
   collection time. This keeps the pool bookkeeping vendor-neutral and out of the backend.
 """
 
-import time
-import logging
-import threading
-import itertools
 import functools
 import inspect
+import itertools
+import logging
+import threading
+import time
 import weakref
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, Iterable, List, Optional, Protocol, Tuple, TypeVar, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Deque,
+    Dict,
+    Iterable,
+    List as List,
+    Optional,
+    Protocol,
+    Tuple,
+    TypeVar,
+    cast,
+)
 
 from ydb import issues
 from ydb.observability._endpoint import split_endpoint
@@ -194,7 +207,7 @@ _live_topic_writer_metrics: "weakref.WeakSet[TopicWriterMetrics]" = weakref.Weak
 
 
 class _TopicClientNameRegistration:
-    __slots__ = ("_active_names", "_name", "_closed")
+    __slots__ = ("_active_names", "_closed", "_name")
 
     def __init__(self, active_names: set[str], name: str, argument_name: str, active_clients: str) -> None:
         self._active_names = active_names
@@ -202,7 +215,8 @@ class _TopicClientNameRegistration:
         self._closed = True
         with _topic_client_name_lock:
             if name in active_names:
-                raise ValueError("%s must be unique among active %s" % (argument_name, active_clients))
+                error_message = f"{argument_name!s} must be unique among active {active_clients!s}"
+                raise ValueError(error_message)
             active_names.add(name)
             self._closed = False
 
@@ -216,7 +230,7 @@ class _TopicClientNameRegistration:
     def __del__(self) -> None:
         try:
             self.close()
-        except BaseException:
+        except BaseException:  # noqa: S110 - Best-effort cleanup.
             pass
 
 
@@ -232,14 +246,14 @@ def is_metrics_enabled() -> bool:
     return _provider is not _NOOP_PROVIDER
 
 
-def _capture_timed_metric_start() -> Optional[_TimedMetricStart]:
+def _capture_timed_metric_start() -> _TimedMetricStart | None:
     provider, generation = _writer_metrics_state
     if provider is _NOOP_PROVIDER:
         return None
     return provider, generation, time.monotonic()
 
 
-def _observe_session_count() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_session_count() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
         values = dict(_session_count_state)
         for session_metrics in _live_session_metrics:
@@ -250,10 +264,10 @@ def _observe_session_count() -> List[Tuple[float, Dict[str, Any]]]:
         return [(value, dict(attrs)) for attrs, value in values.items()]
 
 
-def _observe_session_max() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_session_max() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
         # Preserve the current last-created-wins behavior for duplicate pool names.
-        pools_by_key: Dict[Tuple, Tuple[int, int]] = {}
+        pools_by_key: dict[tuple, tuple[int, int]] = {}
         for pool_metrics in _live_pool_metrics:
             key = tuple(sorted(_pool_attrs(pool_metrics._pool_name).items()))
             current = (pool_metrics._registration_id, pool_metrics._size)
@@ -264,12 +278,12 @@ def _observe_session_max() -> List[Tuple[float, Dict[str, Any]]]:
         return [(value, dict(attrs)) for attrs, value in values.items()]
 
 
-def _observe_session_min() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_session_min() -> list[tuple[float, dict[str, Any]]]:
     # The SDK never configures a pool minimum, so this is always 0 for every known pool.
     return [(0, attrs) for _, attrs in _observe_session_max()]
 
 
-def _observe_topic_reader_local_buffer_messages() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_topic_reader_local_buffer_messages() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
         return [
             (reader_metrics._local_buffer_messages, dict(reader_metrics._base_attributes))
@@ -277,7 +291,7 @@ def _observe_topic_reader_local_buffer_messages() -> List[Tuple[float, Dict[str,
         ]
 
 
-def _observe_topic_reader_credit_balance_bytes() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_topic_reader_credit_balance_bytes() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
         return [
             (reader_metrics._credit_balance_bytes, dict(reader_metrics._base_attributes))
@@ -285,10 +299,10 @@ def _observe_topic_reader_credit_balance_bytes() -> List[Tuple[float, Dict[str, 
         ]
 
 
-def _observe_topic_reader_local_buffer_message_age_max() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_topic_reader_local_buffer_message_age_max() -> list[tuple[float, dict[str, Any]]]:
     now = time.monotonic()
     with _gauge_lock:
-        values: List[Tuple[float, Dict[str, Any]]] = []
+        values: list[tuple[float, dict[str, Any]]] = []
         for reader_metrics in _live_topic_reader_metrics:
             oldest_received_at = min(
                 (cohorts[0][0] for cohorts in reader_metrics._local_buffer_received_at.values() if cohorts),
@@ -299,9 +313,9 @@ def _observe_topic_reader_local_buffer_message_age_max() -> List[Tuple[float, Di
         return values
 
 
-def _observe_topic_reader_partition_session_count() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_topic_reader_partition_session_count() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
-        values: List[Tuple[float, Dict[str, Any]]] = []
+        values: list[tuple[float, dict[str, Any]]] = []
         for reader_metrics in _live_topic_reader_metrics:
             for topic, count in reader_metrics._partition_session_counts.items():
                 attributes = dict(reader_metrics._base_attributes)
@@ -310,11 +324,11 @@ def _observe_topic_reader_partition_session_count() -> List[Tuple[float, Dict[st
         return values
 
 
-def _observe_topic_reader_commit_offset_lag_max() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_topic_reader_commit_offset_lag_max() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
-        values: List[Tuple[float, Dict[str, Any]]] = []
+        values: list[tuple[float, dict[str, Any]]] = []
         for reader_metrics in _live_topic_reader_metrics:
-            topic_lags: Dict[str, int] = {}
+            topic_lags: dict[str, int] = {}
             for topic, requested_offset, acknowledged_offset in reader_metrics._commit_offsets.values():
                 topic_lags[topic] = max(topic_lags.get(topic, 0), requested_offset - acknowledged_offset)
             for topic, lag in topic_lags.items():
@@ -324,7 +338,7 @@ def _observe_topic_reader_commit_offset_lag_max() -> List[Tuple[float, Dict[str,
         return values
 
 
-def _observe_topic_writer_buffer_used_bytes() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_topic_writer_buffer_used_bytes() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
         return [
             (
@@ -335,7 +349,7 @@ def _observe_topic_writer_buffer_used_bytes() -> List[Tuple[float, Dict[str, Any
         ]
 
 
-def _observe_topic_writer_buffer_limit_bytes() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_topic_writer_buffer_limit_bytes() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
         return [
             (writer_metrics._buffer.max_bytes, dict(writer_metrics._base_attributes))
@@ -344,10 +358,10 @@ def _observe_topic_writer_buffer_limit_bytes() -> List[Tuple[float, Dict[str, An
         ]
 
 
-def _observe_topic_writer_sending_oldest_age() -> List[Tuple[float, Dict[str, Any]]]:
+def _observe_topic_writer_sending_oldest_age() -> list[tuple[float, dict[str, Any]]]:
     with _gauge_lock:
-        now: Optional[float] = None
-        values: List[Tuple[float, Dict[str, Any]]] = []
+        now: float | None = None
+        values: list[tuple[float, dict[str, Any]]] = []
         for writer_metrics in _live_topic_writer_metrics:
             if writer_metrics._pending_messages_accepted_at:
                 if now is None:
@@ -396,7 +410,7 @@ def _guard_gauge_callback(provider: MetricsProvider, generation: int, callback: 
     return guarded_callback
 
 
-def _set_metrics_provider(provider: Optional[MetricsProvider]) -> None:
+def _set_metrics_provider(provider: MetricsProvider | None) -> None:
     global _provider, _provider_generation, _writer_metrics_state
 
     new_provider = provider if provider is not None else _NOOP_PROVIDER
@@ -438,7 +452,7 @@ def is_metrics_operation_name(name: str) -> bool:
 
 def next_query_session_pool_name() -> str:
     """Return a process-unique default query session pool name for metric labels."""
-    return "query-session-pool-%d" % next(_pool_name_counter)
+    return f"query-session-pool-{next(_pool_name_counter)}"
 
 
 def query_session_pool_name(
@@ -467,7 +481,7 @@ def query_session_pool_name(
     return next_query_session_pool_name()
 
 
-def _metrics_build_info_tokens() -> List[str]:
+def _metrics_build_info_tokens() -> list[str]:
     """Metrics' contribution to the ``x-ydb-sdk-build-info`` header.
 
     Returns ``["ydb-sdk-metrics/0.25.0"]`` once a metrics backend is installed,
@@ -477,13 +491,13 @@ def _metrics_build_info_tokens() -> List[str]:
     return [METRICS_SDK_BUILD_INFO] if is_metrics_enabled() else []
 
 
-def _pool_attrs(pool_name: Optional[str]) -> Dict[str, Any]:
+def _pool_attrs(pool_name: str | None) -> dict[str, Any]:
     return {"ydb.query.session.pool.name": pool_name or _UNKNOWN_POOL}
 
 
-def _build_ydb_metrics_attrs(driver_config) -> Dict[str, Any]:
+def _build_ydb_metrics_attrs(driver_config) -> dict[str, Any]:
     host, port = split_endpoint(getattr(driver_config, "endpoint", None))
-    endpoint = "%s:%d" % (host, port) if port else host
+    endpoint = f"{host!s}:{port}" if port else host
     return {
         "database": getattr(driver_config, "database", None) or "",
         "endpoint": endpoint,
@@ -494,7 +508,7 @@ def _operation_name(operation_name: str) -> str:
     return _CLIENT_OPERATION_NAME_BY_INPUT.get(operation_name, operation_name)
 
 
-def _operation_attrs(operation_name: str, attributes: Dict[str, Any]) -> Dict[str, Any]:
+def _operation_attrs(operation_name: str, attributes: dict[str, Any]) -> dict[str, Any]:
     name = _operation_name(operation_name)
     return {
         "database": attributes.get("database", ""),
@@ -529,8 +543,8 @@ def _error_type(exception: BaseException, session_closed: bool = False) -> str:
 
 
 def _session_error_attributes(
-    base_attributes: Dict[str, Any], error: BaseException, is_retriable: bool, session_closed: bool = False
-) -> Dict[str, Any]:
+    base_attributes: dict[str, Any], error: BaseException, is_retriable: bool, session_closed: bool = False
+) -> dict[str, Any]:
     attributes = dict(base_attributes)
     attributes.update(
         {
@@ -561,7 +575,7 @@ class MetricsOperation:
         self._attributes = _operation_attrs(name, attributes or {})
         self._provider = provider if provider is not None else _provider
         self._start_time = time.monotonic()
-        self._exception: Optional[BaseException] = None
+        self._exception: BaseException | None = None
         self._ended = False
         self._end_lock = threading.Lock()
 
@@ -705,8 +719,8 @@ def remove_query_session_pool_metrics(pool_name: Optional[str]) -> None:
         return
     base = list(_pool_attrs(pool_name).items())
     max_key = tuple(sorted(base))
-    idle_key = tuple(sorted(base + [("ydb.query.session.state", "idle")]))
-    used_key = tuple(sorted(base + [("ydb.query.session.state", "used")]))
+    idle_key = tuple(sorted([*base, ("ydb.query.session.state", "idle")]))
+    used_key = tuple(sorted([*base, ("ydb.query.session.state", "used")]))
     with _gauge_lock:
         _session_count_state.pop(idle_key, None)
         _session_count_state.pop(used_key, None)
@@ -733,7 +747,7 @@ class _NoopContext:
 _NOOP_CM = _NoopContext()
 
 
-def _emit_topic_metric(emit: Callable[..., None], name: str, value: float, attributes: Dict[str, Any]) -> None:
+def _emit_topic_metric(emit: Callable[..., None], name: str, value: float, attributes: dict[str, Any]) -> None:
     try:
         emit(name, value, attributes)
     except Exception:
@@ -915,9 +929,9 @@ class TopicWriterMetrics:
     def _record_message_duration(
         self,
         name: str,
-        started_at: Optional[_TimedMetricStart],
+        started_at: _TimedMetricStart | None,
         codec: str,
-        error: Optional[BaseException],
+        error: BaseException | None,
     ) -> None:
         if started_at is None:
             return
@@ -939,7 +953,7 @@ class TopicWriterMetrics:
         provider: MetricsProvider,
         duration: float,
         codec: str,
-        error: Optional[BaseException],
+        error: BaseException | None,
     ) -> None:
 
         attributes = dict(self._base_attributes)
@@ -990,58 +1004,58 @@ class _NoopTopicWriterMetrics(TopicWriterMetrics):
     def record_session_error(self, error: BaseException, is_retriable: bool, *, session_closed: bool = False) -> None:
         pass
 
-    def capture_buffer_wait_started_at(self) -> Optional[_TimedMetricStart]:
+    def capture_buffer_wait_started_at(self) -> _TimedMetricStart | None:
         return None
 
-    def record_buffer_wait_duration(self, started_at: Optional[_TimedMetricStart]) -> None:
+    def record_buffer_wait_duration(self, started_at: _TimedMetricStart | None) -> None:
         pass
 
-    def capture_message_accepted_at(self) -> Optional[_TimedMetricStart]:
+    def capture_message_accepted_at(self) -> _TimedMetricStart | None:
         return None
 
-    def add_pending_messages(self, accepted_at: Optional[_TimedMetricStart], message_count: int) -> None:
+    def add_pending_messages(self, accepted_at: _TimedMetricStart | None, message_count: int) -> None:
         pass
 
-    def complete_pending_message(self, accepted_at: Optional[_TimedMetricStart]) -> None:
+    def complete_pending_message(self, accepted_at: _TimedMetricStart | None) -> None:
         pass
 
     def clear_pending_messages(self) -> None:
         pass
 
-    def capture_message_first_sent_at(self) -> Optional[_TimedMetricStart]:
+    def capture_message_first_sent_at(self) -> _TimedMetricStart | None:
         return None
 
-    def record_message_ack_duration(self, first_sent_at: Optional[_TimedMetricStart]) -> None:
+    def record_message_ack_duration(self, first_sent_at: _TimedMetricStart | None) -> None:
         pass
 
-    def capture_compression_started_at(self) -> Optional[_TimedMetricStart]:
+    def capture_compression_started_at(self) -> _TimedMetricStart | None:
         return None
 
-    def capture_compression_provider(self) -> Optional[_MetricProviderContext]:
+    def capture_compression_provider(self) -> _MetricProviderContext | None:
         return None
 
     def record_compression_duration(
         self,
-        started_at: Optional[_TimedMetricStart],
+        started_at: _TimedMetricStart | None,
         codec: str,
-        error: Optional[BaseException] = None,
+        error: BaseException | None = None,
     ) -> None:
         pass
 
     def record_compression_duration_value(
         self,
-        provider_context: Optional[_MetricProviderContext],
+        provider_context: _MetricProviderContext | None,
         duration: float,
         codec: str,
-        error: Optional[BaseException] = None,
+        error: BaseException | None = None,
     ) -> None:
         pass
 
     def record_message_processing_duration(
         self,
-        accepted_at: Optional[_TimedMetricStart],
+        accepted_at: _TimedMetricStart | None,
         codec: str,
-        error: Optional[BaseException] = None,
+        error: BaseException | None = None,
     ) -> None:
         pass
 
@@ -1100,11 +1114,11 @@ class TopicReaderMetrics:
             self._base_attributes["reader.name"] = reader_name
             if consumer_name is not None:
                 self._base_attributes["consumer"] = consumer_name
-            self._commit_offsets: Dict[Tuple[int, int], Tuple[str, int, int]] = {}
+            self._commit_offsets: dict[tuple[int, int], tuple[str, int, int]] = {}
             self._credit_balance_bytes = 0
             self._local_buffer_messages = 0
             self._local_buffer_received_at: Dict[Tuple[int, int], Deque[Tuple[float, int]]] = {}
-            self._partition_session_counts: Dict[str, int] = dict.fromkeys(topics, 0)
+            self._partition_session_counts: dict[str, int] = dict.fromkeys(topics, 0)
             self._closed = False
             with _gauge_lock:
                 _live_topic_reader_metrics.add(self)
@@ -1114,7 +1128,7 @@ class TopicReaderMetrics:
         self._name_registration = name_registration
 
     @staticmethod
-    def _partition_session_key(partition_session: Any) -> Tuple[int, int]:
+    def _partition_session_key(partition_session: Any) -> tuple[int, int]:
         return partition_session.reader_stream_id, partition_session.id
 
     def capture_received_at(self) -> Optional[float]:
@@ -1122,7 +1136,7 @@ class TopicReaderMetrics:
 
     def record_received_messages(self, batches: Iterable[Any], received_at: Optional[float] = None) -> None:
         messages_by_topic: Dict[str, int] = {}
-        messages_by_partition: Dict[Tuple[int, int], int] = {}
+        messages_by_partition: dict[tuple[int, int], int] = {}
         for batch in batches:
             messages = len(batch.messages)
             if messages > 0:
@@ -1198,7 +1212,7 @@ class TopicReaderMetrics:
         duration: float,
         codec: str,
         topic: str,
-        error: Optional[BaseException],
+        error: BaseException | None,
     ) -> None:
         provider = _provider
         if provider is _NOOP_PROVIDER:
@@ -1358,10 +1372,10 @@ class _NoopTopicReaderMetrics(TopicReaderMetrics):
     def __init__(self) -> None:
         pass
 
-    def record_received_messages(self, batches: Iterable[Any], received_at: Optional[float] = None) -> None:
+    def record_received_messages(self, batches: Iterable[Any], received_at: float | None = None) -> None:
         pass
 
-    def capture_received_at(self) -> Optional[float]:
+    def capture_received_at(self) -> float | None:
         return None
 
     def record_received_bytes(self, bytes_size: int) -> None:
@@ -1375,7 +1389,7 @@ class _NoopTopicReaderMetrics(TopicReaderMetrics):
         duration: float,
         codec: str,
         topic: str,
-        error: Optional[BaseException] = None,
+        error: BaseException | None = None,
     ) -> None:
         pass
 
@@ -1384,7 +1398,7 @@ class _NoopTopicReaderMetrics(TopicReaderMetrics):
         duration: float,
         codec: str,
         topic: str,
-        error: Optional[BaseException] = None,
+        error: BaseException | None = None,
     ) -> None:
         pass
 
@@ -1519,10 +1533,10 @@ class _NoopSessionMetrics(SessionMetrics):
     def count_open(self) -> None:
         pass
 
-    def count_closed(self, reason: Optional[str] = None) -> None:
+    def count_closed(self, reason: str | None = None) -> None:
         pass
 
-    def bind(self, pool_name: Optional[str]) -> None:
+    def bind(self, pool_name: str | None) -> None:
         pass
 
     def transition(self, new_state: str) -> None:
@@ -1540,7 +1554,7 @@ def create_session_metrics() -> SessionMetrics:
 class _CreateTimer:
     __slots__ = ("_pool_name", "_provider", "_start")
 
-    def __init__(self, pool_name: Optional[str], provider: MetricsProvider) -> None:
+    def __init__(self, pool_name: str | None, provider: MetricsProvider) -> None:
         self._pool_name = pool_name
         self._provider = provider
         self._start = 0.0
@@ -1561,7 +1575,7 @@ class _CreateTimer:
 class _PendingTracker:
     __slots__ = ("_pool_name", "_provider")
 
-    def __init__(self, pool_name: Optional[str], provider: MetricsProvider) -> None:
+    def __init__(self, pool_name: str | None, provider: MetricsProvider) -> None:
         self._pool_name = pool_name
         self._provider = provider
 
@@ -1669,7 +1683,7 @@ def create_query_session_pool_metrics(name: Optional[str], driver, size: int):
 
 
 class _RetryMetrics:
-    __slots__ = ("_provider", "_start", "_attempts")
+    __slots__ = ("_attempts", "_provider", "_start")
 
     def __init__(self, provider: MetricsProvider) -> None:
         self._provider = provider
@@ -1719,7 +1733,7 @@ def observe_retry_metrics(retry_func: CallableT) -> CallableT:
             finally:
                 metrics.finish()
 
-        return cast(CallableT, awrapper)
+        return cast("CallableT", awrapper)
 
     @functools.wraps(retry_func)
     def wrapper(callee, retry_settings=None, *args, **kwargs):
@@ -1732,4 +1746,4 @@ def observe_retry_metrics(retry_func: CallableT) -> CallableT:
         finally:
             metrics.finish()
 
-    return cast(CallableT, wrapper)
+    return cast("CallableT", wrapper)

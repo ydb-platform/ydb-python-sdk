@@ -1,9 +1,10 @@
 import base64
 import json
+from unittest.mock import MagicMock, patch
 
 import pytest
+
 import ydb
-from unittest.mock import patch, MagicMock
 
 USERNAME = "root"
 PASSWORD = "1234"
@@ -11,7 +12,7 @@ PASSWORD = "1234"
 
 def make_login_token(expires_at):
     payload = base64.urlsafe_b64encode(json.dumps({"exp": expires_at}).encode()).decode().rstrip("=")
-    return "eyJhbGciOiJSUzI1NiJ9.{}.signature".format(payload)
+    return f"eyJhbGciOiJSUzI1NiJ9.{payload}.signature"
 
 
 @pytest.mark.parametrize("lifetime", [15, 60, 12 * 60 * 60])
@@ -20,9 +21,11 @@ def test_static_credentials_use_jwt_expiration(lifetime):
     token = make_login_token(1000 + lifetime)
     conn = MagicMock(return_value=MagicMock(token=token))
 
-    with patch("ydb.credentials.connection.Connection.ready_factory", return_value=conn):
-        with patch("ydb.credentials.time.time", return_value=1000):
-            response = credentials._make_token_request()
+    with (
+        patch("ydb.credentials.connection.Connection.ready_factory", return_value=conn),
+        patch("ydb.credentials.time.time", return_value=1000),
+    ):
+        response = credentials._make_token_request()
 
     assert response == {"access_token": token, "expires_in": lifetime}
     conn.close.assert_called_once_with()
@@ -36,22 +39,24 @@ def test_static_credentials_refresh_short_lived_jwt():
     background_calls = []
     credentials._tp.submit = background_calls.append
 
-    with patch("ydb.credentials.connection.Connection.ready_factory", return_value=conn):
-        with patch("ydb.credentials.time.time", return_value=1000) as clock:
-            assert credentials.get_auth_token() == token1
-            assert credentials.get_auth_token() == token1
-            assert conn.call_count == 1
+    with (
+        patch("ydb.credentials.connection.Connection.ready_factory", return_value=conn),
+        patch("ydb.credentials.time.time", return_value=1000) as clock,
+    ):
+        assert credentials.get_auth_token() == token1
+        assert credentials.get_auth_token() == token1
+        assert conn.call_count == 1
 
-            clock.return_value = 1002
-            assert credentials.get_auth_token() == token1
-            assert len(background_calls) == 1
-            background_calls.pop()()
-            assert credentials.get_auth_token() == token2
-            assert conn.call_count == 2
+        clock.return_value = 1002
+        assert credentials.get_auth_token() == token1
+        assert len(background_calls) == 1
+        background_calls.pop()()
+        assert credentials.get_auth_token() == token2
+        assert conn.call_count == 2
 
-            clock.return_value = 1015
-            assert credentials.get_auth_token() == token2
-            assert conn.call_count == 2
+        clock.return_value = 1015
+        assert credentials.get_auth_token() == token2
+        assert conn.call_count == 2
 
 
 def test_static_credentials_refresh_expired_jwt_synchronously():
@@ -61,13 +66,15 @@ def test_static_credentials_refresh_expired_jwt_synchronously():
     conn = MagicMock(side_effect=[MagicMock(token=token1), MagicMock(token=token2)])
     credentials._tp.submit = MagicMock()
 
-    with patch("ydb.credentials.connection.Connection.ready_factory", return_value=conn):
-        with patch("ydb.credentials.time.time", return_value=1000) as clock:
-            assert credentials.get_auth_token() == token1
-            clock.return_value = 1016
-            assert credentials.get_auth_token() == token2
-            assert conn.call_count == 2
-            credentials._tp.submit.assert_not_called()
+    with (
+        patch("ydb.credentials.connection.Connection.ready_factory", return_value=conn),
+        patch("ydb.credentials.time.time", return_value=1000) as clock,
+    ):
+        assert credentials.get_auth_token() == token1
+        clock.return_value = 1016
+        assert credentials.get_auth_token() == token2
+        assert conn.call_count == 2
+        credentials._tp.submit.assert_not_called()
 
 
 def check_driver_works(driver):
@@ -106,9 +113,8 @@ def test_static_credentials_wrong_creds(endpoint, database):
         credentials=ydb.StaticCredentials.from_user_password(USERNAME, PASSWORD * 2),
     )
 
-    with pytest.raises(ydb.ConnectionFailure):
-        with ydb.Driver(driver_config=driver_config) as driver:
-            driver.wait(5, fail_fast=True)
+    with pytest.raises(ydb.ConnectionFailure), ydb.Driver(driver_config=driver_config) as driver:
+        driver.wait(5, fail_fast=True)
 
 
 def test_token_lazy_refresh():
@@ -181,7 +187,7 @@ def test_token_expiration_calculation():
 
         credentials._make_token_request = MagicMock(return_value={"access_token": "token", "expires_in": 3600})
 
-        credentials.token
+        _ = credentials.token
 
         expected_expires = 1000 + 3600 - 30
         assert credentials._expires_in == expected_expires
@@ -196,7 +202,7 @@ def test_token_refresh_error_handling():
         mock_time.return_value = 1000 + 3600
 
         with pytest.raises(ydb.ConnectionError) as exc_info:
-            credentials.token
+            _ = credentials.token
 
         assert "Network error" in str(exc_info.value)
         assert credentials.last_error == "Network error"

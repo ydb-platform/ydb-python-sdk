@@ -5,32 +5,37 @@ from unittest import mock
 
 import pytest
 
-from .. import connection
-from .._grpc.grpcwrapper.ydb_topic import StreamWriteMessage, TransactionIdentity
-from .._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
+from ydb import connection
+from ydb._grpc.grpcwrapper.ydb_topic import StreamWriteMessage, TransactionIdentity
+from ydb._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec, PublicDescribeTopicResult
+
 from .topic_writer import (
     InternalMessage,
     PublicMessage,
     PublicWriterSettings,
     TopicWriterBufferFullError,
     TopicWriterClosedError,
+    default_serializer_message_content,
     messages_to_proto_requests,
 )
-from .topic_writer_sync import WriterSync
 from .topic_writer_multi_asyncio import MultiWriterSettings
 from .topic_writer_multi_sync import TopicWriterMultiSync
 from .topic_writer_partition_chooser import (
+    PARTITION_KEY_METADATA_KEY,
+    PublicPartitionByKeyBound,
+    PublicPartitionByKeyKafka,
+    default_bound_key_hasher,
     murmur2_32,
     murmur64a,
-    default_bound_key_hasher,
-    PublicPartitionByKeyKafka,
-    PublicPartitionByKeyBound,
-    PARTITION_KEY_METADATA_KEY,
 )
-from .._grpc.grpcwrapper.ydb_topic_public_types import PublicDescribeTopicResult
+from .topic_writer_sync import WriterSync
 
 
-def _partition_info(partition_id: int, from_bound: bytes = None, to_bound: bytes = None):
+def test_default_serializer_encodes_none_as_empty_payload():
+    assert default_serializer_message_content(None) == b""
+
+
+def _partition_info(partition_id: int, from_bound: bytes | None = None, to_bound: bytes | None = None):
     key_range = None
     if from_bound is not None or to_bound is not None:
         key_range = PublicDescribeTopicResult.PartitionKeyRange(from_bound=from_bound or b"", to_bound=to_bound or b"")
@@ -321,7 +326,7 @@ _KAFKA_GOLDEN = [
 @pytest.mark.parametrize("key,hash32,indices", _KAFKA_GOLDEN)
 def test_kafka_chooser_matches_apache_kafka_partition(key, hash32, indices):
     assert murmur2_32(key.encode("utf-8"), 0x9747B28C) == hash32
-    for count, expected in zip((3, 7, 16), indices):
+    for count, expected in zip((3, 7, 16), indices, strict=False):
         chooser = PublicPartitionByKeyKafka()
         chooser.add_partitions([_partition_info(i) for i in reversed(range(count))])
         assert chooser.choose_partition(PublicMessage(b"x", key=key)) == expected
@@ -571,10 +576,10 @@ class TestTopicWriterMultiSync:
         for call in (
             lambda: writer.write(message),
             lambda: writer.write_with_ack(message),
-            lambda: writer.flush(),
-            lambda: writer.wait_init(),
-            lambda: writer.async_flush(),
-            lambda: writer.async_wait_init(),
+            writer.flush,
+            writer.wait_init,
+            writer.async_flush,
+            writer.async_wait_init,
             lambda: writer.async_write_with_ack(message),
         ):
             with pytest.raises(TopicWriterClosedError):
@@ -620,16 +625,17 @@ class TestTopicWriterMultiSync:
         monkeypatch.setattr("ydb._topic_writer.topic_writer_multi_sync.TopicWriterMultiAsyncIO", FailingClose)
         settings = MultiWriterSettings(topic="/local/topic", producer_id_prefix="pfx")
 
-        with pytest.raises(RuntimeError, match="close failed"):
-            with TopicWriterMultiSync(mock.Mock(), settings, eventloop=background_loop):
-                pass
+        with (
+            pytest.raises(RuntimeError, match="close failed"),
+            TopicWriterMultiSync(mock.Mock(), settings, eventloop=background_loop),
+        ):
+            pass
 
         class TestException(Exception):
             pass
 
-        with pytest.raises(TestException):
-            with TopicWriterMultiSync(mock.Mock(), settings, eventloop=background_loop):
-                raise TestException()
+        with pytest.raises(TestException), TopicWriterMultiSync(mock.Mock(), settings, eventloop=background_loop):
+            raise TestException
 
     def test_delete_swallows_close_failure(self, background_loop, monkeypatch):
         """__del__ runs during garbage collection: raising there only produces noise."""
@@ -681,6 +687,10 @@ class TestWriterSyncClose:
         writer.close(flush=False)
 
         assert reconnector.close_calls == [True]
+        with pytest.raises(TopicWriterClosedError):
+            writer.write(b"after-close")
+        with pytest.raises(TopicWriterClosedError):
+            writer.async_flush()
 
     def test_close_without_flush_after_timeout_interrupts_pending_drain(self, background_loop, mock_reconnector):
         close_started = threading.Event()
@@ -794,3 +804,23 @@ class TestWriterSyncClose:
         assert repeated_error.value is first_error.value
         assert writer._caller.unsafe_call_with_future.call_count == 1
         assert reconnector.close_calls == []
+
+
+@pytest.mark.parametrize(
+    "setting, value, reason",
+    [
+        ("max_buffer_size_bytes", 0, "a positive integer"),
+        ("max_buffer_messages", -1, "a positive integer"),
+        ("buffer_wait_timeout_sec", -0.5, "a non-negative number"),
+        ("buffer_wait_timeout_sec", float("nan"), "a non-negative number"),
+    ],
+)
+def test_writer_rejects_invalid_buffer_limit(setting, value, reason):
+    with pytest.raises(ValueError) as error:
+        PublicWriterSettings(topic="events", **{setting: value})
+    assert str(error.value) == f"{setting} must be {reason}, got {value}"
+
+
+def test_default_serializer_rejects_non_binary_objects():
+    with pytest.raises(ValueError, match="can't serialize type <class 'int'> to bytes"):
+        default_serializer_message_content(42)

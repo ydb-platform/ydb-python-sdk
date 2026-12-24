@@ -1,10 +1,11 @@
-# -*- coding: utf-8 -*-
 import asyncio
+from typing import ClassVar
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
-from ydb import driver, connection
-from ydb import _apis, resolver
-from ydb.aio import pool, _utilities
+
+from ydb import _apis, connection, driver, resolver
+from ydb.aio import _utilities, pool
 
 
 class MockEndpointInfo:
@@ -45,26 +46,26 @@ async def test_detect_local_dc_overrides_server_location():
         self.endpoint = endpoint
         self.node_id = 1
 
-    with patch.object(_utilities, "detect_local_dc", AsyncMock(return_value="dc2")):
-        with patch("ydb.aio.connection.Connection.__init__", mock_init):
-            with patch("ydb.aio.connection.Connection.connection_ready", AsyncMock()):
-                with patch("ydb.aio.connection.Connection.close", AsyncMock()):
-                    with patch("ydb.aio.connection.Connection.add_cleanup_callback", lambda *a: None):
-                        config = driver.DriverConfig(
-                            endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=False
-                        )
-                        discovery = pool.Discovery(
-                            store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config
-                        )
-                        discovery._resolver = mock_resolver
+    with (
+        patch.object(_utilities, "detect_local_dc", AsyncMock(return_value="dc2")),
+        patch("ydb.aio.connection.Connection.__init__", mock_init),
+        patch("ydb.aio.connection.Connection.connection_ready", AsyncMock()),
+        patch("ydb.aio.connection.Connection.close", AsyncMock()),
+        patch("ydb.aio.connection.Connection.add_cleanup_callback", lambda *a: None),
+    ):
+        config = driver.DriverConfig(
+            endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=False
+        )
+        discovery = pool.Discovery(store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config)
+        discovery._resolver = mock_resolver
 
-                        original_add = discovery._cache.add
-                        discovery._cache.add = lambda conn, pref=False: (
-                            preferred.append(conn.endpoint) if pref else None,
-                            original_add(conn, pref),
-                        )[1]
+        original_add = discovery._cache.add
+        discovery._cache.add = lambda conn, pref=False: (
+            preferred.append(conn.endpoint) if pref else None,
+            original_add(conn, pref),
+        )[1]
 
-                        await discovery.execute_discovery()
+        await discovery.execute_discovery()
 
     assert any("dc2" in ep for ep in preferred), "dc2 should be preferred (detected)"
     assert not any("dc1" in ep for ep in preferred), "dc1 should not be preferred"
@@ -88,26 +89,26 @@ async def test_detect_local_dc_failure_fallback():
         self.endpoint = endpoint
         self.node_id = 1
 
-    with patch.object(_utilities, "detect_local_dc", AsyncMock(return_value=None)):
-        with patch("ydb.aio.connection.Connection.__init__", mock_init):
-            with patch("ydb.aio.connection.Connection.connection_ready", AsyncMock()):
-                with patch("ydb.aio.connection.Connection.close", AsyncMock()):
-                    with patch("ydb.aio.connection.Connection.add_cleanup_callback", lambda *a: None):
-                        config = driver.DriverConfig(
-                            endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=False
-                        )
-                        discovery = pool.Discovery(
-                            store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config
-                        )
-                        discovery._resolver = mock_resolver
+    with (
+        patch.object(_utilities, "detect_local_dc", AsyncMock(return_value=None)),
+        patch("ydb.aio.connection.Connection.__init__", mock_init),
+        patch("ydb.aio.connection.Connection.connection_ready", AsyncMock()),
+        patch("ydb.aio.connection.Connection.close", AsyncMock()),
+        patch("ydb.aio.connection.Connection.add_cleanup_callback", lambda *a: None),
+    ):
+        config = driver.DriverConfig(
+            endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=False
+        )
+        discovery = pool.Discovery(store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config)
+        discovery._resolver = mock_resolver
 
-                        original_add = discovery._cache.add
-                        discovery._cache.add = lambda conn, pref=False: (
-                            preferred.append(conn.endpoint) if pref else None,
-                            original_add(conn, pref),
-                        )[1]
+        original_add = discovery._cache.add
+        discovery._cache.add = lambda conn, pref=False: (
+            preferred.append(conn.endpoint) if pref else None,
+            original_add(conn, pref),
+        )[1]
 
-                        await discovery.execute_discovery()
+        await discovery.execute_discovery()
 
     assert any("dc1" in ep for ep in preferred), "dc1 should be preferred (server fallback)"
 
@@ -128,26 +129,26 @@ async def test_detect_local_dc_skipped_when_use_all_nodes_true():
         self.endpoint = endpoint
         self.node_id = 1
 
-    with patch.object(_utilities, "detect_local_dc", AsyncMock(return_value="dc2")) as detect_mock:
-        with patch("ydb.aio.connection.Connection.__init__", mock_init):
-            with patch("ydb.aio.connection.Connection.connection_ready", AsyncMock()):
-                with patch("ydb.aio.connection.Connection.close", AsyncMock()):
-                    with patch("ydb.aio.connection.Connection.add_cleanup_callback", lambda *a: None):
-                        config = driver.DriverConfig(
-                            endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=True
-                        )
-                        discovery = pool.Discovery(
-                            store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config
-                        )
-                        discovery._resolver = mock_resolver
-                        await discovery.execute_discovery()
+    with (
+        patch.object(_utilities, "detect_local_dc", AsyncMock(return_value="dc2")) as detect_mock,
+        patch("ydb.aio.connection.Connection.__init__", mock_init),
+        patch("ydb.aio.connection.Connection.connection_ready", AsyncMock()),
+        patch("ydb.aio.connection.Connection.close", AsyncMock()),
+        patch("ydb.aio.connection.Connection.add_cleanup_callback", lambda *a: None),
+    ):
+        config = driver.DriverConfig(
+            endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=True
+        )
+        discovery = pool.Discovery(store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config)
+        discovery._resolver = mock_resolver
+        await discovery.execute_discovery()
 
     assert detect_mock.call_count == 0, "detect_local_dc should NOT be called when use_all_nodes=True"
 
 
 class PrimaryConnection:
-    failed = set()
-    created = []
+    failed: ClassVar = set()
+    created: ClassVar = []
 
     def __init__(self, endpoint, driver_config, endpoint_options=None):
         self.endpoint = endpoint
@@ -158,7 +159,7 @@ class PrimaryConnection:
 
     async def connection_ready(self, ready_timeout):
         if self.endpoint in self.failed:
-            raise asyncio.TimeoutError()
+            raise asyncio.TimeoutError
 
     def add_cleanup_callback(self, callback):
         self.callbacks.append(callback)
@@ -252,7 +253,8 @@ async def test_empty_pile_states_restore_configured_balancing(monkeypatch, use_a
     discovery._resolver.resolve.return_value = ordinary
     assert await discovery.execute_discovery()
     assert {(await discovery._cache.get()).node_id for _ in range(2)} == ({1, 2} if use_all_nodes else {2})
-    assert len(PrimaryConnection.created) == 2 and not any(conn.closed for conn in PrimaryConnection.created)
+    assert len(PrimaryConnection.created) == 2
+    assert not any(conn.closed for conn in PrimaryConnection.created)
 
 
 @pytest.mark.asyncio
@@ -313,8 +315,15 @@ async def test_discovery_closes_candidate_if_slot_was_taken(monkeypatch):
 async def test_primary_full_cache_admission_and_failed_connection(monkeypatch):
     old = tuple((i, "A") for i in range(1, 10))
     discovery = primary_discovery(monkeypatch, primary_result({"A": 1}, old))
-    assert await discovery.execute_discovery() and discovery._cache.size == 9
-    discovery._resolver.resolve.return_value = primary_result({"A": 3, "B": 1}, old + ((10, "B"),))
+    assert await discovery.execute_discovery()
+    assert discovery._cache.size == 9
+    discovery._resolver.resolve.return_value = primary_result(
+        {"A": 3, "B": 1},
+        (
+            *old,
+            (10, "B"),
+        ),
+    )
     PrimaryConnection.failed = {"node10:2135"}
     assert await discovery.execute_discovery()
     assert discovery._cache.size == 9
@@ -331,13 +340,14 @@ async def test_primary_full_cache_admission_and_failed_connection(monkeypatch):
 @pytest.mark.asyncio
 async def test_full_cache_evicts_only_for_first_preferred_connection(monkeypatch):
     old = tuple((i, "A") for i in range(1, 10))
-    nodes = old + ((10, "B"), (11, "B"))
+    nodes = (*old, (10, "B"), (11, "B"))
     discovery = primary_discovery(monkeypatch, primary_result({"A": 1}, old))
     assert await discovery.execute_discovery()
 
     discovery._resolver.resolve.return_value = primary_result({"A": 1, "B": 3}, nodes)
     assert await discovery.execute_discovery()
-    assert len(PrimaryConnection.created) == 9 and not any(conn.closed for conn in PrimaryConnection.created)
+    assert len(PrimaryConnection.created) == 9
+    assert not any(conn.closed for conn in PrimaryConnection.created)
 
     discovery._resolver.resolve.return_value = primary_result({"A": 3, "B": 2}, nodes)
     assert await discovery.execute_discovery()
@@ -364,7 +374,7 @@ async def test_primary_alias_retirement_keeps_node_affinity():
 @pytest.mark.asyncio
 async def test_driver_uses_primary_pile_preference_from_config(monkeypatch):
     from ydb import topic
-    from ydb.aio import driver as aio_driver, table, scheme, coordination
+    from ydb.aio import coordination, driver as aio_driver, scheme, table
 
     seen = []
     monkeypatch.setattr(pool.ConnectionPool, "__init__", lambda self, config: seen.append(config))

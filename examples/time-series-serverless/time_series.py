@@ -1,13 +1,12 @@
-from typing import Dict
 import random
-
-import ydb
 
 from database import ydb_client
 from entry import Entry
 from exception import ConnectionFailure, ValidationError
 from parameters import Parameters
-from response import Response, Conflict, BadRequest, Ok
+from response import BadRequest, Conflict, Ok, Response
+
+import ydb
 
 
 def generate_time_series(parameters: Parameters):
@@ -23,7 +22,7 @@ def generate_time_series(parameters: Parameters):
     ydb_client.bulk_upsert(rows, column_types)
 
 
-def do_handle(event: Dict, _) -> Response:
+def do_handle(event: dict, _) -> Response:
     if "queryStringParameters" not in event:
         return BadRequest("Incorrect function call: non HTTP request")
 

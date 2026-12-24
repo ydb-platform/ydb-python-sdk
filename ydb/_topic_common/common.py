@@ -6,8 +6,8 @@ import threading
 import typing
 from typing import Optional
 
-from .. import operation, issues
-from .._grpc.grpcwrapper.common_utils import IFromProtoWithProtoType
+from ydb import issues, operation
+from ydb._grpc.grpcwrapper.common_utils import IFromProtoWithProtoType
 
 TimeoutType = typing.Union[int, float, None]
 
@@ -20,7 +20,7 @@ ResultType = typing.TypeVar("ResultType", bound=IFromProtoWithProtoType)
 
 
 def create_result_wrapper(
-    result_type: typing.Type[ResultType],
+    result_type: type[ResultType],
 ) -> typing.Callable[[typing.Any, typing.Any, typing.Any], ResultType]:
     def wrapper(rpc_state, response_pb, driver=None):
         issues._process_response(response_pb.operation)
@@ -93,7 +93,7 @@ class CallFromSyncToAsync:
         try:
             return f.result(timeout)
         except concurrent.futures.TimeoutError:
-            raise TimeoutError()
+            raise TimeoutError
         finally:
             if not f.done():
                 f.cancel()
@@ -109,17 +109,15 @@ class CallFromSyncToAsync:
         async def call_coro():
             task = self._loop.create_task(coro)
             try:
-                res = await asyncio.wait_for(task, timeout)
-                return res
+                return await asyncio.wait_for(task, timeout)
             except asyncio.TimeoutError:
                 try:
-                    res = await task
-                    return res
+                    return await task
                 except asyncio.CancelledError:
                     pass
 
                 # return builtin TimeoutError instead of asyncio.TimeoutError
-                raise TimeoutError()
+                raise TimeoutError
 
         return asyncio.run_coroutine_threadsafe(call_coro(), self._loop).result()
 

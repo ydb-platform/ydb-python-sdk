@@ -1,8 +1,10 @@
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated
 
 import pytest
+
 import ydb
 
 
@@ -21,10 +23,8 @@ class TestTableClient:
     async def test_create_table(self, driver: ydb.aio.Driver):
         client = driver.table_client
         table_name = "/local/testtableclient"
-        try:
+        with suppress(ydb.SchemeError):
             await client.drop_table(table_name)
-        except ydb.SchemeError:
-            pass
 
         with pytest.raises(ydb.SchemeError):
             await client.describe_table(table_name)
@@ -74,10 +74,8 @@ class TestTableClient:
         client = driver.table_client
 
         table_name = "/local/testtableclient"
-        try:
+        with suppress(ydb.SchemeError):
             await client.drop_table(table_name)
-        except ydb.SchemeError:
-            pass
 
         description = (
             ydb.TableDescription()
@@ -105,10 +103,8 @@ class TestTableClient:
     async def test_copy_table(self, driver: ydb.aio.Driver):
         client = driver.table_client
         table_name = "/local/testtableclient"
-        try:
+        with suppress(ydb.SchemeError):
             await client.drop_table(table_name)
-        except ydb.SchemeError:
-            pass
 
         description = (
             ydb.TableDescription()
@@ -132,10 +128,8 @@ class TestTableClient:
     async def test_rename_index(self, driver: ydb.aio.Driver):
         client = driver.table_client
         table_name = "/local/testtableclient"
-        try:
+        with suppress(ydb.SchemeError):
             await client.drop_table(table_name)
-        except ydb.SchemeError:
-            pass
 
         description = (
             ydb.TableDescription()
@@ -187,10 +181,8 @@ class TestTableClient:
     async def test_read_rows(self, driver: ydb.aio.Driver):
         client = driver.table_client
         table_name = "/local/testtableclient_read_rows"
-        try:
+        with suppress(ydb.SchemeError):
             await client.drop_table(table_name)
-        except ydb.SchemeError:
-            pass
 
         description = (
             ydb.TableDescription()
@@ -254,10 +246,8 @@ class TestTableClient:
     async def test_bulk_upsert_and_read_rows_with_dataclasses(self, driver: ydb.aio.Driver):
         client = driver.table_client
         table_name = "/local/testtableclient_typed_models_async"
-        try:
+        with suppress(ydb.SchemeError):
             await client.drop_table(table_name)
-        except ydb.SchemeError:
-            pass
 
         description = (
             ydb.TableDescription()
