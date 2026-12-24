@@ -27,7 +27,6 @@ class ConnectionsCache(_ConnectionsCache):
         self.lock = resolver._FakeLock()  # Mock lock to emulate thread safety
         self._event: asyncio.Event = asyncio.Event()
         self._fast_fail_event: asyncio.Event = asyncio.Event()
-        self._fast_fail_error: Optional[Exception] = None
         self._retirement_tasks: dict[asyncio.Task[None], Connection] = {}
 
     async def get(  # async version with different Connection type
@@ -37,9 +36,11 @@ class ConnectionsCache(_ConnectionsCache):
         wait_timeout: float = 10.0,
     ) -> Connection:
         if fast_fail:
-            await asyncio.wait_for(self._fast_fail_event.wait(), timeout=wait_timeout)
-            if self._fast_fail_error:
-                raise self._fast_fail_error
+            if self._fast_fail_error is None:
+                await asyncio.wait_for(self._fast_fail_event.wait(), timeout=wait_timeout)
+            error = self.discovery_error()
+            if error is not None:
+                raise error
         else:
             await asyncio.wait_for(self._event.wait(), timeout=wait_timeout)
 
@@ -71,7 +72,7 @@ class ConnectionsCache(_ConnectionsCache):
         return True
 
     def complete_discovery(self, error: Optional[Exception]) -> None:
-        self._fast_fail_error = error
+        super().complete_discovery(error)
         self._fast_fail_event.set()
 
     def remove(self, connection: Connection) -> None:  # type: ignore[override]  # async Connection type
@@ -82,7 +83,7 @@ class ConnectionsCache(_ConnectionsCache):
                 connections.pop(connection.endpoint, None)
         if len(self.connections) == 0:
             self._event.clear()
-            if not self._fast_fail_error:
+            if self._fast_fail_error is None:
                 self._fast_fail_event.clear()
 
     async def cleanup(self) -> None:  # type: ignore[override]  # async override of sync method
@@ -246,13 +247,14 @@ class Discovery:
                     successful = await self.execute_discovery()
                 except resolver.DiscoveryUnchanged:
                     successful = self._cache.size > 0
-                except Exception:
+                except Exception as error:
+                    self._resolver.record_failure(error)
                     successful = False
                 if successful:
                     self._cache.complete_discovery(None)
                 else:
                     self._resolver.interrupt()
-                    self._cache.complete_discovery(issues.ConnectionFailure(str(self.discovery_debug_details())))
+                    self._cache.complete_discovery(self._resolver.discovery_error())
 
                 if self._resolver.snapshot_hash:
                     continue
@@ -348,7 +350,13 @@ class ConnectionPool(IConnectionPool):
 
     async def wait(self, timeout: Optional[float] = 7.0, fail_fast: bool = False) -> None:  # type: ignore[override]  # async override of sync method
         with create_ydb_span(SpanName.DRIVER_INITIALIZE, self._driver_config, kind="internal").attach_context():
-            await self._store.get(fast_fail=fail_fast, wait_timeout=timeout if timeout is not None else 7.0)
+            try:
+                await self._store.get(fast_fail=fail_fast, wait_timeout=timeout if timeout is not None else 7.0)
+            except asyncio.TimeoutError as timeout_error:
+                error = self._store.discovery_error()
+                if error is not None:
+                    raise timeout_error from error
+                raise
 
     def discovery_debug_details(self) -> str:
         if self._discovery:

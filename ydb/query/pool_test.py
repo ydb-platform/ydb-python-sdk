@@ -821,6 +821,246 @@ def test_stream_finished_before_registration_does_not_delay_retirement(grpc_stre
         assert not conn._active_calls
 
 
+def test_discovery_fast_fail_before_and_after_failure():
+    cache = pool.ConnectionsCache()
+    early = cache.add_fast_fail()
+    waiting = cache.subscribe()
+    cache.complete_discovery(issues.ConnectionFailure("missing database"))
+    late = cache.add_fast_fail()
+
+    for subscription in (early, late):
+        with pytest.raises(issues.ConnectionFailure, match="missing database"):
+            subscription.result(timeout=0)
+    assert not waiting.done()
+    cache.add(MagicMock())
+    assert waiting.result(timeout=0) is None
+
+
+@pytest.mark.parametrize("success", [False, True])
+def test_discovery_cancelled_fast_fail_does_not_interrupt_other_waiters(success):
+    cache = pool.ConnectionsCache()
+    cancelled = cache.add_fast_fail()
+    waiting = cache.add_fast_fail()
+    assert cancelled.cancel()
+
+    if success:
+        cache.add(MagicMock())
+        assert waiting.result(timeout=0) is None
+    else:
+        cache.complete_discovery(issues.ConnectionFailure("login failed"))
+        with pytest.raises(issues.ConnectionFailure, match="login failed"):
+            waiting.result(timeout=0)
+    assert cancelled.cancelled()
+
+
+def test_discovery_success_notifies_fast_fail_before_regular_callbacks():
+    cache = pool.ConnectionsCache()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def callback(_):
+        entered.set()
+        release.wait(5)
+
+    cache.subscribe().add_done_callback(callback)
+    early = cache.add_fast_fail()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        completion = executor.submit(cache.add, MagicMock())
+        try:
+            assert entered.wait(2)
+            assert early.result(timeout=0) is None
+            assert cache.add_fast_fail().result(timeout=0) is None
+            assert not completion.done()
+        finally:
+            release.set()
+        assert completion.result(timeout=2)
+
+
+@pytest.mark.parametrize("fail_fast", [False, True])
+def test_discovery_timeout_does_not_wait_for_fast_fail_callback(fail_fast):
+    client = pool.ConnectionPool.__new__(pool.ConnectionPool)
+    client._driver_config = driver.DriverConfig("localhost:2135", "/local")
+    cache = client._store = pool.ConnectionsCache()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def callback(_):
+        entered.set()
+        release.wait(5)
+
+    waiters = [client.async_wait(fail_fast=True), client.async_wait(fail_fast=fail_fast)]
+    # Fast-fail subscriptions are unordered. Block whichever callback runs first.
+    for waiter in waiters:
+        waiter.add_done_callback(callback)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        completion = executor.submit(cache.complete_discovery, issues.ConnectionFailure("login failed"))
+        try:
+            assert entered.wait(2)
+            pending = next(waiter for waiter in waiters if not waiter.done())
+            with patch.object(cache, "add_fast_fail" if fail_fast else "subscribe", return_value=pending):
+                timeout = executor.submit(client.wait, timeout=0, fail_fast=fail_fast).exception(timeout=2)
+            assert isinstance(timeout, concurrent.futures.TimeoutError)
+            assert isinstance(timeout.__cause__, issues.ConnectionFailure)
+            assert str(timeout.__cause__) == "login failed"
+            assert not completion.done()
+        finally:
+            release.set()
+        completion.result(timeout=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_discovery_reports_static_credentials_login_status(asynchronous):
+    import ydb
+    from ydb.credentials import ydb_auth_pb2, ydb_auth_v1_pb2_grpc
+
+    class AuthService(ydb_auth_v1_pb2_grpc.AuthServiceServicer):
+        def Login(self, request, context):
+            response = ydb_auth_pb2.LoginResponse()
+            response.operation.status = _apis.StatusIds.UNAUTHORIZED
+            response.operation.issues.add(message=f"private RPC details: {request.password}")
+            return response
+
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        server = grpc.server(executor)
+        ydb_auth_v1_pb2_grpc.add_AuthServiceServicer_to_server(AuthService(), server)
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        credentials = ydb.StaticCredentials.from_user_password("user", "secret-password")
+        client = (ydb.aio.Driver if asynchronous else ydb.Driver)(
+            endpoint=f"127.0.0.1:{port}", database="/local", credentials=credentials
+        )
+        try:
+            with pytest.raises(issues.ConnectionFailure) as failure:
+                if asynchronous:
+                    await client.wait(timeout=5, fail_fast=True)
+                else:
+                    client.wait(timeout=5, fail_fast=True)
+            with pytest.raises(asyncio.TimeoutError if asynchronous else concurrent.futures.TimeoutError) as timeout:
+                if asynchronous:
+                    await client.wait(timeout=0)
+                else:
+                    client.wait(timeout=0)
+            for error in (failure.value, timeout.value.__cause__):
+                assert isinstance(error, issues.ConnectionFailure)
+                assert str(error) == "Endpoint discovery failed: UNAUTHORIZED (400020)"
+        finally:
+            if asynchronous:
+                await client.stop()
+            else:
+                client.stop()
+            server.stop(0).wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module", [pool, aio_pool])
+async def test_discovery_wait_reports_latest_failure_until_recovery(module):
+    client = module.ConnectionPool.__new__(module.ConnectionPool)
+    client._driver_config = driver.DriverConfig("localhost:2135", "/local")
+    cache = client._store = module.ConnectionsCache()
+    asynchronous = module is aio_pool
+
+    async def wait(fail_fast=False, timeout=0):
+        if asynchronous:
+            await client.wait(timeout=timeout, fail_fast=fail_fast)
+        else:
+            client.wait(timeout=timeout, fail_fast=fail_fast)
+
+    timeout_error = asyncio.TimeoutError if asynchronous else concurrent.futures.TimeoutError
+    with pytest.raises(timeout_error) as timeout:
+        await wait()
+    assert not isinstance(timeout.value.__cause__, issues.ConnectionFailure)
+
+    cache.complete_discovery(issues.ConnectionFailure("old error"))
+    cache.complete_discovery(issues.ConnectionFailure("missing database"))
+    with pytest.raises(timeout_error) as timeout:
+        await wait()
+    assert isinstance(timeout.value.__cause__, issues.ConnectionFailure)
+    assert str(timeout.value.__cause__) == "missing database"
+    with pytest.raises(issues.ConnectionFailure, match="missing database"):
+        await wait(fail_fast=True)
+
+    conn = MagicMock()
+    cache.add(conn)
+    await wait(fail_fast=True, timeout=1)
+    cache.remove(conn)
+    with pytest.raises(timeout_error) as timeout:
+        await wait()
+    assert not isinstance(timeout.value.__cause__, issues.ConnectionFailure)
+
+
+@pytest.mark.asyncio
+async def test_async_discovery_failure_surfaces_when_last_connection_is_lost():
+    cache = aio_pool.ConnectionsCache()
+    conn = MagicMock()
+    cache.add(conn)
+    cache.complete_discovery(issues.ConnectionFailure("discovery unavailable"))
+
+    assert await cache.get(fast_fail=True) is conn
+    cache.remove(conn)
+    with pytest.raises(issues.ConnectionFailure, match="discovery unavailable"):
+        await cache.get(fast_fail=True, wait_timeout=0)
+
+
+def test_discovery_unreachable_endpoint_keeps_address_in_debug_details_only():
+    config = driver.DriverConfig("unreachable.example:2135", "/local")
+    client = resolver.DiscoveryEndpointsResolver(config)
+    with patch.object(connection.Connection, "ready_factory", return_value=None):
+        assert client.resolve() is None
+
+    assert config.endpoint in client.debug_details()
+    assert str(client.discovery_error()) == "Failed to connect to the YDB discovery endpoint"
+
+
+@pytest.mark.parametrize(
+    "cause, expected",
+    [
+        (issues.Unauthorized("private RPC details"), "UNAUTHORIZED (400020)"),
+        (ValueError("private token"), "ConnectionError"),
+        (None, "ConnectionError"),
+    ],
+    ids=["explicit-status", "non-ydb-cause", "suppressed-context"],
+)
+def test_discovery_credential_error_respects_explicit_cause(cause, expected):
+    client = resolver.DiscoveryEndpointsResolver(driver.DriverConfig("localhost:2135", "/local"))
+
+    def fail_login(*args, **kwargs):
+        try:
+            raise issues.NotFound("unrelated failure")
+        except issues.NotFound:
+            raise issues.ConnectionError("private credentials") from cause
+
+    with patch.object(connection.Connection, "ready_factory", return_value=MagicMock(side_effect=fail_login)):
+        assert client.resolve() is None
+
+    assert str(client.discovery_error()) == f"Endpoint discovery failed: {expected}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_discovery_failure_omits_secrets_and_previous_attempts(asynchronous):
+    from ydb.aio import resolver as aio_resolver
+
+    config = driver.DriverConfig("localhost:2135", "/local")
+    failures = [issues.NotFound("old error"), issues.Unauthenticated("secret token")]
+    if asynchronous:
+        client = aio_resolver.DiscoveryEndpointsResolver(config)
+        with patch.object(aio_resolver.conn_impl, "Connection", return_value=AsyncMock(side_effect=failures)):
+            assert await client.resolve() is None
+            assert await client.resolve() is None
+    else:
+        client = resolver.DiscoveryEndpointsResolver(config)
+        with patch.object(connection.Connection, "ready_factory", return_value=MagicMock(side_effect=failures)):
+            assert client.resolve() is None
+            assert client.resolve() is None
+
+    message = str(client.discovery_error())
+    assert "UNAUTHENTICATED" in message
+    assert "secret token" not in message
+    assert "old error" not in message
+    assert "NOT_FOUND" not in message
+
+
 def test_discovery_can_stop_after_recovering_from_a_failed_round():
     config = driver.DriverConfig("localhost:2135", "/local")
     cache = pool.ConnectionsCache()

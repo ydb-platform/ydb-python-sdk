@@ -182,6 +182,7 @@ class DiscoveryEndpointsResolver(object):
         self._cancel_poll: Optional[Callable[[], Any]] = None
         self._ready_timeout = getattr(self._driver_config, "discovery_request_timeout", 10)
         self._lock = threading.Lock()
+        self._last_failure: Optional[str] = None
         self._debug_details_history_size = 20
         self._debug_details_items: List[str] = []
         self._endpoints = []
@@ -217,6 +218,31 @@ class DiscoveryEndpointsResolver(object):
             if generation == self._generation:
                 self.snapshot_hash = received if received != sent else b""
 
+    def _record_connection_failure(self, endpoint: str) -> None:
+        self._last_failure = "Failed to connect to the YDB discovery endpoint"
+        self._add_debug_details(
+            'Failed to establish connection to YDB discovery endpoint: "%s". Check endpoint correctness.', endpoint
+        )
+
+    def record_failure(self, error: Exception) -> None:
+        # Token refresh wraps login failures in a status-less ConnectionError.
+        if isinstance(error, issues.ConnectionError) and error.status is None:
+            cause = error.__cause__
+            if cause is None and not error.__suppress_context__:
+                cause = error.__context__
+            if isinstance(cause, issues.Error) and cause.status is not None:
+                error = cause
+
+        # RPC details and credential provider exceptions may contain secrets.
+        if isinstance(error, issues.Error) and error.status is not None:
+            reason = f"{error.status.name} ({error.status.value})"
+        else:
+            reason = type(error).__name__
+        self._last_failure = f"Endpoint discovery failed: {reason}"
+
+    def discovery_error(self) -> issues.ConnectionFailure:
+        return issues.ConnectionFailure(self._last_failure or "No usable YDB endpoints found")
+
     def _add_debug_details(self, message: str, *args):
         self.logger.debug(message, *args)
         message = message % args
@@ -238,13 +264,12 @@ class DiscoveryEndpointsResolver(object):
 
     @contextlib.contextmanager
     def context_resolve(self) -> Iterator[Optional[DiscoveryResult]]:
+        self._last_failure = None
         self.logger.debug("Preparing initial endpoint to resolve endpoints")
         endpoint = next(self._endpoints_iter)
         initial = conn_impl.Connection.ready_factory(endpoint, self._driver_config, ready_timeout=self._ready_timeout)
         if initial is None:
-            self._add_debug_details(
-                'Failed to establish connection to YDB discovery endpoint: "%s". Check endpoint correctness.' % endpoint
-            )
+            self._record_connection_failure(endpoint)
             yield None
             return
 
@@ -264,6 +289,7 @@ class DiscoveryEndpointsResolver(object):
             if sent and isinstance(error, issues.DeadlineExceed):
                 initial.close()
                 raise DiscoveryUnchanged from error
+            self.record_failure(error)
             self._add_debug_details("Discovery failed for %s at %s: %s", self._driver_config.database, endpoint, error)
             resolved = None
         finally:
