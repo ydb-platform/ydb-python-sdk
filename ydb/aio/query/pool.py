@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from typing import (
     Callable,
     Optional,
@@ -50,7 +51,9 @@ class QuerySessionPool:
 
         self._driver = driver
         self._size = size
-        self._should_stop = asyncio.Event()
+        self._stopped = False
+        self._waiters: deque[asyncio.Future[None]] = deque()
+        self._notified_waiters = 0
         self._queue: asyncio.Queue[QuerySession] = asyncio.Queue()
         self._current_size = 0
         self._loop = asyncio.get_running_loop() if loop is None else loop
@@ -65,6 +68,38 @@ class QuerySessionPool:
         logger.debug(f"New session was created for pool. Session id: {session.session_id}")
         return session
 
+    def _wake_next(self) -> None:
+        if self._waiters:
+            # Reserve one slot until the notified acquire resumes or gives it up.
+            self._notified_waiters += 1
+            self._waiters.popleft().set_result(None)
+
+    async def _wait_for_capacity(self, timeout: Optional[float]) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        waiter = loop.create_future()
+        self._waiters.append(waiter)
+        try:
+            with self._metrics.track_pending():
+                # asyncio.wait leaves the future untouched on timeout or cancellation.
+                if timeout is None or timeout > 0:
+                    await asyncio.wait([waiter], timeout=timeout)
+                if self._stopped:
+                    return
+                if not waiter.done() or (deadline is not None and loop.time() >= deadline):
+                    self._metrics.on_timeout()
+                    raise issues.SessionPoolEmpty("Timeout on acquire session")
+        except BaseException:
+            # A notified waiter can still fail while reporting metrics on exit.
+            if waiter.done():
+                self._wake_next()
+            raise
+        finally:
+            if waiter.done():
+                self._notified_waiters -= 1
+            else:
+                self._waiters.remove(waiter)
+
     async def acquire(self, timeout: Optional[float] = None) -> QuerySession:
         """Acquire a session from Session Pool.
 
@@ -74,55 +109,16 @@ class QuerySessionPool:
         :return A QuerySession object.
         """
 
-        if self._should_stop.is_set():
+        in_use = self._current_size - self._queue.qsize()
+        if not self._stopped and in_use + self._notified_waiters >= self._size:
+            await self._wait_for_capacity(timeout)
+
+        if self._stopped:
             logger.error("An attempt to take session from closed session pool.")
             raise RuntimeError("An attempt to take session from closed session pool.")
 
-        effective_timeout = timeout
-
-        session = None
-        try:
+        if not self._queue.empty():
             session = self._queue.get_nowait()
-        except asyncio.QueueEmpty:
-            pass
-
-        if session is None and self._current_size == self._size:
-            with self._metrics.track_pending():
-                queue_get = asyncio.ensure_future(self._queue.get())
-                task_stop = asyncio.ensure_future(self._should_stop.wait())
-                task_timeout = (
-                    asyncio.ensure_future(asyncio.sleep(effective_timeout)) if effective_timeout is not None else None
-                )
-                wait_tasks = [t for t in (queue_get, task_stop, task_timeout) if t is not None]
-                try:
-                    done, _ = await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
-                except asyncio.CancelledError:
-                    task_stop.cancel()
-                    if task_timeout is not None:
-                        task_timeout.cancel()
-                    cancelled = queue_get.cancel()
-                    if not cancelled and not queue_get.exception():
-                        await self.release(queue_get.result())
-                    raise
-
-                task_stop.cancel()
-                if task_timeout is not None:
-                    task_timeout.cancel()
-
-                if task_stop in done:
-                    queue_get.cancel()
-                    raise RuntimeError("An attempt to take session from closed session pool.")
-
-                if task_timeout is not None and task_timeout in done:
-                    cancelled = queue_get.cancel()
-                    if not cancelled and not queue_get.exception():
-                        await self.release(queue_get.result())
-                    self._metrics.on_timeout()
-                    raise issues.SessionPoolEmpty("Timeout on acquire session")
-
-                session = queue_get.result()
-
-        if session is not None:
             if session.is_active:
                 self._metrics.on_acquired(session)
                 logger.debug(f"Acquired active session from queue: {session.session_id}")
@@ -136,16 +132,11 @@ class QuerySessionPool:
         self._current_size += 1
         try:
             session = await self._create_new_session()
-        except Exception:
-            # TODO: this exception could be retried via retrier, so no need to log error here. Probably we should retry this right in create_new_session method.
-            logger.warning("Failed to create new session")
+        except BaseException as exc:
             self._current_size -= 1
-            raise
-        except BaseException:
-            # asyncio.CancelledError does not derive from Exception, so without this
-            # branch a task cancelled while its session is being created would leave
-            # _current_size incremented forever and permanently lose a pool slot.
-            self._current_size -= 1
+            self._wake_next()
+            if isinstance(exc, Exception):
+                logger.warning("Failed to create new session")
             raise
 
         return session
@@ -154,6 +145,7 @@ class QuerySessionPool:
         """Release a session back to Session Pool."""
         self._metrics.on_released(session)
         self._queue.put_nowait(session)
+        self._wake_next()
         logger.debug("Session returned to queue: %s", session.session_id)
 
     def checkout(self, timeout: Optional[float] = None) -> "SimpleQuerySessionCheckoutAsync":
@@ -273,7 +265,9 @@ class QuerySessionPool:
         return await self.retry_operation_async(callee, retry_settings)
 
     async def stop(self):
-        self._should_stop.set()
+        self._stopped = True
+        while self._waiters:
+            self._wake_next()
 
         tasks = []
         while True:
