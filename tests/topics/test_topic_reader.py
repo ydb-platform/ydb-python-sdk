@@ -109,10 +109,9 @@ class TestTopicReaderAsyncIO:
 
                 if call_count == 1:
                     raise ydb.Unavailable("Service temporarily unavailable")
-                elif call_count == 2:
+                if call_count == 2:
                     raise ydb.Cancelled("Operation was cancelled")
-                else:
-                    return await original_driver_call(*args, **kwargs)
+                return await original_driver_call(*args, **kwargs)
 
             monkeypatch.setattr(driver.topic_client, "_driver", mock_driver_call)
 
@@ -297,10 +296,9 @@ class TestTopicReaderSync:
 
                 if call_count == 1:
                     raise ydb.Unavailable("Service temporarily unavailable")
-                elif call_count == 2:
+                if call_count == 2:
                     raise ydb.Cancelled("Operation was cancelled")
-                else:
-                    return original_driver_call(*args, **kwargs)
+                return original_driver_call(*args, **kwargs)
 
             monkeypatch.setattr(driver_sync.topic_client, "_driver", mock_driver_call)
 
@@ -390,7 +388,7 @@ class TestBugFixesAsync:
         await reader1.close()
 
 
-@pytest.fixture()
+@pytest.fixture
 def topic_selector(topic_with_messages):
     return ydb.TopicReaderSelector(path=topic_with_messages, partitions=[0])
 

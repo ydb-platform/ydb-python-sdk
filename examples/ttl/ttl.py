@@ -1,10 +1,8 @@
-# -*- coding: utf-8 -*-
-from __future__ import print_function
 import os
-from concurrent.futures import TimeoutError
+import random
+from concurrent.futures import TimeoutError as FutureTimeoutError
 
 import ydb
-import random
 
 EXPIRATION_QUEUE_COUNT = 4
 DOC_TABLE_PARTITION_COUNT = 4
@@ -103,7 +101,7 @@ def is_directory_exists(driver, path):
 
 
 def ensure_path_exists(driver, database, path):
-    paths_to_create = list()
+    paths_to_create = []
     path = path.rstrip("/")
     while path != "":
         full_path = os.path.join(database, path)
@@ -143,7 +141,7 @@ def create_tables(table_client, path):
     # Each ExpirationQueue table can be handled by a dedicated worker.
     for expiration_queue in range(EXPIRATION_QUEUE_COUNT):
         session.create_table(
-            os.path.join(path, "expiration_queue_%d" % expiration_queue),
+            os.path.join(path, f"expiration_queue_{expiration_queue}"),
             ydb.TableDescription()
             .with_primary_keys("timestamp", "doc_id")
             .with_columns(
@@ -158,15 +156,7 @@ def add_document(session, path, url, html, timestamp):
     queue = random.randint(0, EXPIRATION_QUEUE_COUNT - 1)
     # this will keep prepared query in cache
     prepared = session.prepare(ADD_DOCUMENT_TRANSACTION % (path, queue))
-    print(
-        "> AddDocument: \n"
-        " Url: %s\n"
-        " Timestamp %d"
-        % (
-            url,
-            timestamp,
-        )
-    )
+    print(f"> AddDocument: \n Url: {url!s}\n Timestamp {timestamp}")
     session.transaction().execute(
         prepared,
         {"$url": url, "$html": html, "$timestamp": timestamp},
@@ -177,22 +167,13 @@ def add_document(session, path, url, html, timestamp):
 # Reads document contents.
 def read_document(session, path, url):
     prepared = session.prepare(READ_DOCUMENT_TRANSACTION % path)
-    print("> ReadDocument %s:" % url)
+    print(f"> ReadDocument {url!s}:")
     result_sets = session.transaction().execute(prepared, {"$url": url}, commit_tx=True)
     result_set = result_sets[0]
     if len(result_set.rows) > 0:
         document = result_sets[0].rows[0]
         print(
-            " DocId: %s\n"
-            " Url: %s\n"
-            " Timestamp: %d\n"
-            " Html: %s"
-            % (
-                document.doc_id,
-                document.url,
-                document.timestamp,
-                document.html,
-            )
+            f" DocId: {document.doc_id!s}\n Url: {document.url!s}\n Timestamp: {document.timestamp}\n Html: {document.html!s}"
         )
     else:
         print(" Not found")
@@ -222,7 +203,7 @@ def delete_expired_document(session, path, expiration_queue, doc_id, timestamp):
 
 
 def delete_expired(session, path, expiration_queue, timestamp):
-    print("> DeleteExpired from queue #%d:" % expiration_queue)
+    print(f"> DeleteExpired from queue #{expiration_queue}:")
     last_timestamp = 0
     last_doc_id = 0
     while True:
@@ -234,7 +215,7 @@ def delete_expired(session, path, expiration_queue, timestamp):
         for document in result_set.rows:
             last_doc_id = document.doc_id
             last_timestamp = document.timestamp
-            print(" DocId: %s Timestamp: %d" % (last_doc_id, timestamp))
+            print(f" DocId: {last_doc_id!s} Timestamp: {timestamp}")
             delete_expired_document(session, path, expiration_queue, last_doc_id, last_timestamp)
 
 
@@ -297,7 +278,7 @@ def run(endpoint, database, path):
     with ydb.Driver(driver_config) as driver:
         try:
             driver.wait(timeout=5)
-        except TimeoutError:
-            raise RuntimeError("Connect failed to YDB")
+        except FutureTimeoutError as exc:
+            raise RuntimeError("Connect failed to YDB") from exc
 
         _run(driver, database, path)

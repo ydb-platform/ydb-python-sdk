@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
-import grpc
 from concurrent import futures
+
+import grpc
+from grpc._channel import _EMPTY_FLAGS, _handle_event
 from grpc._cython import cygrpc
-from grpc._channel import _handle_event, _EMPTY_FLAGS
 
 
 def _event_handler(state, response_deserializer):
@@ -37,9 +37,8 @@ def on_event_callback(future, it, response_wrapper):
                 if state.code is grpc.StatusCode.OK:
                     if not future.done():
                         future.set_exception(StopIteration())
-                elif state.code is not None:
-                    if not future.done():
-                        future.set_exception(it)
+                elif state.code is not None and not future.done():
+                    future.set_exception(it)
 
     return _callback
 

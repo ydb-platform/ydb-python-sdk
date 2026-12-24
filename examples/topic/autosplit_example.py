@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import datetime
 import logging
+from contextlib import suppress
 
 import ydb
 
@@ -18,10 +19,8 @@ async def connect(endpoint: str, database: str) -> ydb.aio.Driver:
 
 
 async def recreate_topic(driver: ydb.aio.Driver, topic: str, consumer: str):
-    try:
+    with suppress(ydb.SchemeError):
         await driver.topic_client.drop_topic(topic)
-    except ydb.SchemeError:
-        pass
 
     await driver.topic_client.create_topic(
         topic,
@@ -36,10 +35,10 @@ async def recreate_topic(driver: ydb.aio.Driver, topic: str, consumer: str):
     )
 
 
-async def write_messages(driver: ydb.aio.Driver, topic: str, id: int = 0):
+async def write_messages(driver: ydb.aio.Driver, topic: str, writer_id: int = 0):
     async with driver.topic_client.writer(topic) as writer:
         for i in range(100):
-            mess = ydb.TopicWriterMessage(data=f"[{id}] mess-{i}", metadata_items={"index": f"{i}"})
+            mess = ydb.TopicWriterMessage(data=f"[{writer_id}] mess-{i}", metadata_items={"index": f"{i}"})
             await writer.write(mess)
             await asyncio.sleep(0.01)
 

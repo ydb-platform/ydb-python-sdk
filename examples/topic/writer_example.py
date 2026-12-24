@@ -1,6 +1,5 @@
 import concurrent.futures
 import datetime
-from typing import Dict, List
 from concurrent.futures import Future, wait  # noqa: F401
 
 import ydb
@@ -32,7 +31,7 @@ def connect_and_wait(db: ydb.Driver):
         "/database/topic/path",
         producer_id="producer-id",
     ) as writer:
-        info = writer.wait_init()  # noqa
+        writer.wait_init()
 
 
 def connect_without_context_manager(db: ydb.Driver):
@@ -66,9 +65,10 @@ def send_message_without_block_if_internal_buffer_is_full(writer: ydb.TopicWrite
         # put message to internal queue for send, but if buffer is full - fast return
         # without wait
         writer.write(msg, timeout=0)
-        return True
     except TimeoutError():
         return False
+    else:
+        return True
 
 
 def writer_with_buffer_limit(db: ydb.Driver, topic_path: str):
@@ -117,14 +117,14 @@ def send_messages_with_wait_ack(writer: ydb.TopicWriter):
 
 def send_messages_and_wait_all_commit_with_flush(writer: ydb.TopicWriter):
     for i in range(10):
-        content = "%s" % i
+        content = f"{i!s}"
         writer.write(content)
     writer.flush()
 
 
 def send_messages_and_wait_all_commit_with_results(writer: ydb.TopicWriter):
     futures = []  # type: List[concurrent.futures.Future]
-    for i in range(10):
+    for _ in range(10):
         future = writer.async_write_with_ack()
         futures.append(future)
 
@@ -134,7 +134,7 @@ def send_messages_and_wait_all_commit_with_results(writer: ydb.TopicWriter):
             raise future.exception()
 
 
-def switch_messages_with_many_producers(writers: Dict[str, ydb.TopicWriter], messages: List[str]):
+def switch_messages_with_many_producers(writers: dict[str, ydb.TopicWriter], messages: list[str]):
     futures = []  # type: List[Future]
 
     for msg in messages:

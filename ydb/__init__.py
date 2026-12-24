@@ -6,30 +6,30 @@ from .ydb_version import VERSION
 
 __version__ = VERSION
 
-from .credentials import *  # noqa
-from .driver import *  # noqa
-from .global_settings import *  # noqa
-from .table import *  # noqa
-from .issues import *  # noqa
-from .types import *  # noqa
-from .models import *  # noqa
-from .scheme import *  # noqa
-from .settings import *  # noqa
-from .resolver import *  # noqa
-from .export import *  # noqa
-from .auth_helpers import *  # noqa
-from .operation import *  # noqa
-from .scripting import *  # noqa
-from .import_client import *  # noqa
-from .tracing import *  # noqa
-from .topic import *  # noqa
-from .draft import *  # noqa
-from .query import *  # noqa
-from .retries import *  # noqa
+from .credentials import *
+from .driver import *
+from .global_settings import *
+from .table import *
+from .issues import *
+from .types import *
+from .models import *
+from .scheme import *
+from .settings import *
+from .resolver import *
+from .export import *
+from .auth_helpers import *
+from .operation import *
+from .scripting import *
+from .import_client import *
+from .tracing import *
+from .topic import *
+from .draft import *
+from .query import *
+from .retries import *
 
 try:
-    import ydb.aio as aio  # noqa
-except Exception:
+    import ydb.aio as aio  # noqa: PLR0402
+except Exception:  # noqa: S110 - Async dependencies are optional.
     pass
 
 
@@ -43,7 +43,8 @@ def __getattr__(name):
         module = importlib.import_module("." + name, __name__)
         globals()[name] = module
         return module
-    raise AttributeError("module {!r} has no attribute {!r}".format(__name__, name))
+    error_message = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(error_message)
 
 
 def __dir__():

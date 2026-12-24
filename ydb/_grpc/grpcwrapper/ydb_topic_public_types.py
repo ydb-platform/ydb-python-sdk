@@ -2,32 +2,33 @@ import datetime
 import typing
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Optional, List, Union, Dict
+from typing import Dict, List, Optional, Union
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from ..v4.protos import ydb_topic_pb2
+    from ydb._grpc.v4.protos import ydb_topic_pb2
 else:
-    from ..common.protos import ydb_topic_pb2
+    from ydb._grpc.common.protos import ydb_topic_pb2
+
+from ydb.scheme import SchemeEntry
 
 from .common_utils import IToProto
-from ...scheme import SchemeEntry
 
 
 @dataclass
 # need similar struct to PublicDescribeTopicResult
 class CreateTopicRequestParams:
     path: str
-    min_active_partitions: Optional[int]
-    max_active_partitions: Optional[int]
-    partition_count_limit: Optional[int]
-    retention_period: Optional[datetime.timedelta]
-    retention_storage_mb: Optional[int]
-    supported_codecs: Optional[List[Union["PublicCodec", int]]]
-    partition_write_speed_bytes_per_second: Optional[int]
-    partition_write_burst_bytes: Optional[int]
-    attributes: Optional[Dict[str, str]]
-    consumers: Optional[List[Union["PublicConsumer", str]]]
+    min_active_partitions: int | None
+    max_active_partitions: int | None
+    partition_count_limit: int | None
+    retention_period: datetime.timedelta | None
+    retention_storage_mb: int | None
+    supported_codecs: list[Union["PublicCodec", int]] | None
+    partition_write_speed_bytes_per_second: int | None
+    partition_write_burst_bytes: int | None
+    attributes: dict[str, str] | None
+    consumers: list[Union["PublicConsumer", str]] | None
     metering_mode: Optional["PublicMeteringMode"]
     auto_partitioning_settings: Optional["PublicAutoPartitioningSettings"]
 
@@ -35,19 +36,19 @@ class CreateTopicRequestParams:
 @dataclass
 class AlterTopicRequestParams:
     path: str
-    set_min_active_partitions: Optional[int]
-    set_max_active_partitions: Optional[int]
-    set_partition_count_limit: Optional[int]
-    add_consumers: Optional[List[Union["PublicConsumer", str]]]
-    alter_consumers: Optional[List[Union["PublicAlterConsumer", str]]]
-    drop_consumers: Optional[List[str]]
-    alter_attributes: Optional[Dict[str, str]]
+    set_min_active_partitions: int | None
+    set_max_active_partitions: int | None
+    set_partition_count_limit: int | None
+    add_consumers: list[Union["PublicConsumer", str]] | None
+    alter_consumers: list[Union["PublicAlterConsumer", str]] | None
+    drop_consumers: list[str] | None
+    alter_attributes: dict[str, str] | None
     set_metering_mode: Optional["PublicMeteringMode"]
-    set_partition_write_speed_bytes_per_second: Optional[int]
-    set_partition_write_burst_bytes: Optional[int]
-    set_retention_period: Optional[datetime.timedelta]
-    set_retention_storage_mb: Optional[int]
-    set_supported_codecs: Optional[List[Union["PublicCodec", int]]]
+    set_partition_write_speed_bytes_per_second: int | None
+    set_partition_write_burst_bytes: int | None
+    set_retention_period: datetime.timedelta | None
+    set_retention_storage_mb: int | None
+    set_supported_codecs: list[Union["PublicCodec", int]] | None
     alter_auto_partitioning_settings: Optional["PublicAlterAutoPartitioningSettings"]
 
 
@@ -108,13 +109,13 @@ class PublicConsumer:
     read_from: Optional[datetime.datetime] = None
     "All messages with smaller server written_at timestamp will be skipped."
 
-    supported_codecs: List[PublicCodec] = field(default_factory=lambda: list())
+    supported_codecs: List[PublicCodec] = field(default_factory=list)
     """
     List of supported codecs by this consumer.
     supported_codecs on topic must be contained inside this list.
     """
 
-    attributes: Dict[str, str] = field(default_factory=lambda: dict())
+    attributes: Dict[str, str] = field(default_factory=dict)
     "Attributes of consumer"
 
     consumer_stats: Optional["PublicConsumer.ConsumerStats"] = None
@@ -339,19 +340,19 @@ class PublicPartitionConsumerStats:
     read_session_id: str
     "Reading this partition read session identifier."
 
-    partition_read_session_create_time: Optional[datetime.datetime]
+    partition_read_session_create_time: datetime.datetime | None
     "Timestamp of providing this partition to this session by server."
 
-    last_read_time: Optional[datetime.datetime]
+    last_read_time: datetime.datetime | None
     "Timestamp of last read from this partition."
 
-    max_read_time_lag: Optional[datetime.timedelta]
+    max_read_time_lag: datetime.timedelta | None
     "Maximum of differences between timestamp of read and write timestamp for all messages, read during last minute."
 
-    max_write_time_lag: Optional[datetime.timedelta]
+    max_write_time_lag: datetime.timedelta | None
     "Maximum of differences between write timestamp and create timestamp for all messages, read during last minute."
 
-    max_committed_time_lag: Optional[datetime.timedelta]
+    max_committed_time_lag: datetime.timedelta | None
     "The difference between the write timestamp of the last committed message and the current time."
 
     bytes_read: Optional["PublicMultipleWindowsStat"]

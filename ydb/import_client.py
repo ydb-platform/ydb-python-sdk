@@ -1,17 +1,15 @@
 import enum
 import typing
 
-from . import _apis
-
-from . import settings_impl as s_impl
+from . import _apis, settings_impl as s_impl
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from ._grpc.v4.protos import ydb_import_pb2
     from ._grpc.v4 import ydb_import_v1_pb2_grpc
+    from ._grpc.v4.protos import ydb_import_pb2
 else:
-    from ._grpc.common.protos import ydb_import_pb2
     from ._grpc.common import ydb_import_v1_pb2_grpc
+    from ._grpc.common.protos import ydb_import_pb2
 
 
 from . import operation
@@ -44,16 +42,13 @@ _initialize_progresses()
 
 class ImportFromS3Operation(operation.Operation):
     def __init__(self, rpc_state, response, driver):
-        super(ImportFromS3Operation, self).__init__(rpc_state, response, driver)
+        super().__init__(rpc_state, response, driver)
         metadata = ydb_import_pb2.ImportFromS3Metadata()
         response.operation.metadata.Unpack(metadata)
         self.progress = _progresses.get(metadata.progress)
 
     def __str__(self):
-        return "ImportFromS3Operation<id: %s, progress: %s>" % (
-            self.id,
-            self.progress.name,
-        )
+        return f"ImportFromS3Operation<id: {self.id!s}, progress: {self.progress.name!s}>"
 
     def __repr__(self):
         return self.__str__()
@@ -61,7 +56,7 @@ class ImportFromS3Operation(operation.Operation):
 
 class ImportFromS3Settings(s_impl.BaseRequestSettings):
     def __init__(self):
-        super(ImportFromS3Settings, self).__init__()
+        super().__init__()
         self.items = []
         self.bucket = None
         self.endpoint = None
@@ -112,8 +107,7 @@ class ImportFromS3Settings(s_impl.BaseRequestSettings):
 
 
 def _get_operation_request(operation_id):
-    request = _apis.ydb_operation.GetOperationRequest(id=operation_id)
-    return request
+    return _apis.ydb_operation.GetOperationRequest(id=operation_id)
 
 
 def _import_from_s3_request_factory(settings):
@@ -142,7 +136,7 @@ def _import_from_s3_request_factory(settings):
     return request
 
 
-class ImportClient(object):
+class ImportClient:
     def __init__(self, driver):
         self._driver = driver
 

@@ -1,17 +1,17 @@
 import asyncio
 import threading
+from contextlib import suppress
 
 import pytest
 
 import ydb
-from ydb.aio.coordination import CoordinationClient as AioCoordinationClient
 from ydb import StatusCode
-
+from ydb.aio.coordination import CoordinationClient as AioCoordinationClient
 from ydb.coordination import (
-    NodeConfig,
     ConsistencyMode,
-    RateLimiterCountersMode,
     CoordinationClient,
+    NodeConfig,
+    RateLimiterCountersMode,
 )
 
 
@@ -20,10 +20,8 @@ def sync_coordination_node(driver_sync):
     client = CoordinationClient(driver_sync)
     node_path = "/local/test_node"
 
-    try:
+    with suppress(ydb.SchemeError):
         client.delete_node(node_path)
-    except ydb.SchemeError:
-        pass
 
     config = NodeConfig(
         session_grace_period_millis=1000,
@@ -36,10 +34,8 @@ def sync_coordination_node(driver_sync):
 
     yield client, node_path, config
 
-    try:
+    with suppress(ydb.SchemeError):
         client.delete_node(node_path)
-    except ydb.SchemeError:
-        pass
 
 
 @pytest.fixture
@@ -47,10 +43,8 @@ async def async_coordination_node(aio_connection):
     client = AioCoordinationClient(aio_connection)
     node_path = "/local/test_node"
 
-    try:
+    with suppress(ydb.SchemeError):
         await client.delete_node(node_path)
-    except ydb.SchemeError:
-        pass
 
     config = NodeConfig(
         session_grace_period_millis=1000,
@@ -63,10 +57,8 @@ async def async_coordination_node(aio_connection):
 
     yield client, node_path, config
 
-    try:
+    with suppress(ydb.SchemeError):
         await client.delete_node(node_path)
-    except ydb.SchemeError:
-        pass
 
 
 class TestCoordination:

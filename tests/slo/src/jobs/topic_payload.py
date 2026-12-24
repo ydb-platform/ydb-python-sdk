@@ -8,7 +8,7 @@ ordering and detect loss / duplicates.
 
 def encode_payload(writer_id: int, seqno: int, write_ts_ns: int, size: int) -> bytes:
     """`writer_id:seqno:write_ts_ns:` header, padded to `size` bytes."""
-    header = f"{writer_id}:{seqno}:{write_ts_ns}:".encode("utf-8")
+    header = f"{writer_id}:{seqno}:{write_ts_ns}:".encode()
     if len(header) < size:
         header += b"x" * (size - len(header))
     return header

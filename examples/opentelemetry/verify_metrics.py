@@ -8,9 +8,9 @@ import os
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, Tuple
 
 
 @dataclass(frozen=True)
@@ -29,18 +29,19 @@ def _prometheus_label_value(value: str) -> str:
 
 
 def _selector(**labels: str) -> str:
-    return "{%s}" % ",".join('%s="%s"' % (name, _prometheus_label_value(value)) for name, value in labels.items())
+    pairs = (f'{name}="{_prometheus_label_value(value)}"' for name, value in labels.items())
+    return "{" + ",".join(pairs) + "}"
 
 
 def _present(prometheus_name: str, selector: str) -> str:
-    return "count(count_over_time(%s%s[%s])) > 0" % (prometheus_name, selector, LOOKBACK)
+    return f"count(count_over_time({prometheus_name!s}{selector!s}[{LOOKBACK!s}])) > 0"
 
 
 def _positive(prometheus_name: str, selector: str) -> str:
-    return "max(max_over_time(%s%s[%s])) > 0" % (prometheus_name, selector, LOOKBACK)
+    return f"max(max_over_time({prometheus_name!s}{selector!s}[{LOOKBACK!s}])) > 0"
 
 
-def _metric_checks(service_instance_id: str) -> Tuple[MetricCheck, ...]:
+def _metric_checks(service_instance_id: str) -> tuple[MetricCheck, ...]:
     run = _selector(service_instance_id=service_instance_id)
     error_probe = _selector(
         service_instance_id=service_instance_id,
@@ -85,8 +86,10 @@ def _metric_checks(service_instance_id: str) -> Tuple[MetricCheck, ...]:
         MetricCheck(
             "retry attempts above one",
             "ydb_client_retry_attempts_count",
-            "max(max_over_time(ydb_client_retry_attempts_sum%s[%s]) "
-            "- max_over_time(ydb_client_retry_attempts_count%s[%s])) > 0" % (run, LOOKBACK, run, LOOKBACK),
+            (
+                f"max(max_over_time(ydb_client_retry_attempts_sum{run!s}[{LOOKBACK!s}"
+                f"]) - max_over_time(ydb_client_retry_attempts_count{run!s}[{LOOKBACK!s}])) > 0"
+            ),
         ),
         MetricCheck(
             "retry duration",
@@ -164,14 +167,14 @@ def _metric_checks(service_instance_id: str) -> Tuple[MetricCheck, ...]:
 
 def _prometheus_query_has_result(prometheus_url: str, promql: str, timeout: float = 5) -> bool:
     query = urllib.parse.urlencode({"query": promql})
-    url = "%s/api/v1/query?%s" % (prometheus_url.rstrip("/"), query)
-    with urllib.request.urlopen(url, timeout=timeout) as response:
+    url = f"{prometheus_url.rstrip('/')!s}/api/v1/query?{query!s}"
+    with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 - The metrics endpoint is configured by the operator.
         payload = json.load(response)
     return payload.get("status") == "success" and bool(payload.get("data", {}).get("result"))
 
 
 def _prometheus_has_series(prometheus_url: str, prometheus_name: str) -> bool:
-    return _prometheus_query_has_result(prometheus_url, "count(%s)" % prometheus_name)
+    return _prometheus_query_has_result(prometheus_url, f"count({prometheus_name!s})")
 
 
 def wait_for_metrics(
@@ -179,7 +182,7 @@ def wait_for_metrics(
     checks: Iterable[MetricCheck],
     timeout: float,
     poll_interval: float,
-) -> Dict[str, MetricCheck]:
+) -> dict[str, MetricCheck]:
     missing = {check.prometheus_name: check for check in checks}
     deadline = time.monotonic() + timeout
 
@@ -192,11 +195,11 @@ def wait_for_metrics(
                 check = missing[prometheus_name]
                 if _prometheus_query_has_result(
                     prometheus_url,
-                    check.promql or "count(%s)" % prometheus_name,
+                    check.promql or f"count({prometheus_name!s})",
                     timeout=min(5, remaining),
                 ):
                     check = missing.pop(prometheus_name)
-                    print("[ok] %s: %s" % (check.description, check.prometheus_name))
+                    print(f"[ok] {check.description!s}: {check.prometheus_name!s}")
             except (OSError, ValueError, json.JSONDecodeError):
                 pass
 
@@ -220,7 +223,8 @@ def _read_run_id_file(path: str, timeout: float, poll_interval: float) -> str:
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError("Run id was not published to %s" % path)
+            error_message = f"Run id was not published to {path!s}"
+            raise RuntimeError(error_message)
         time.sleep(min(poll_interval, remaining))
 
 
@@ -265,7 +269,7 @@ def main() -> int:
             args.poll_interval,
         )
     except RuntimeError as error:
-        print("Cannot select the load generator run: %s" % error)
+        print(f"Cannot select the load generator run: {error!s}")
         return 2
 
     checks = tuple(
@@ -274,7 +278,7 @@ def main() -> int:
         if args.require_error_probe or not check.requires_error_probe
     )
     remaining_timeout = max(0, args.timeout - (time.monotonic() - started_at))
-    print("Checking metrics for service.instance.id=%s" % service_instance_id)
+    print(f"Checking metrics for service.instance.id={service_instance_id!s}")
     missing = wait_for_metrics(
         args.prometheus_url,
         checks,
@@ -282,12 +286,12 @@ def main() -> int:
         poll_interval=args.poll_interval,
     )
     if not missing:
-        print("All %s expected SDK metrics are present in Prometheus." % len(checks))
+        print(f"All {len(checks)!s} expected SDK metrics are present in Prometheus.")
         return 0
 
-    print("Missing SDK metrics after %ss:" % args.timeout)
+    print(f"Missing SDK metrics after {args.timeout!s}s:")
     for check in missing.values():
-        print("[missing] %s: %s" % (check.description, check.prometheus_name))
+        print(f"[missing] {check.description!s}: {check.prometheus_name!s}")
     return 1
 
 

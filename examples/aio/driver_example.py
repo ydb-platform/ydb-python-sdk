@@ -1,6 +1,7 @@
-import os
-import ydb
 import asyncio
+import os
+
+import ydb
 
 
 async def describe_database():
@@ -14,7 +15,7 @@ async def describe_database():
         res = await driver.scheme_client.describe_path(database)
         print(" name: ", res.name, "\n", "owner: ", res.owner, "\n", "type: ", res.type)
     except ydb.Error as e:
-        print("Cannot execute query. Reason: %s" % e)
+        print(f"Cannot execute query. Reason: {e!s}")
 
     await driver.stop()  # Stops driver and close all connections
 

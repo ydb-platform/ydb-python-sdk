@@ -2,21 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import unittest
-
-import grpc
+from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from ydb import _apis, issues, resolver, QueryStrictSerializableReadWrite
-from ydb.aio import _utilities as aio_utilities
-from ydb.aio import connection as aio_connection
-from ydb.aio import pool as aio_pool
+import grpc
+import pytest
+
+from ydb import QueryStrictSerializableReadWrite, _apis, issues, resolver
+from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
+from ydb.aio import _utilities as aio_utilities, connection as aio_connection, pool as aio_pool
 from ydb.aio.driver import DriverConfig
 from ydb.aio.query.pool import QuerySessionPool
 from ydb.aio.query.session import QuerySession
 from ydb.aio.query.transaction import QueryTxContext
 from ydb.observability import disable_metrics, enable_metrics
 from ydb.observability.metrics import QUERY_SESSION_PENDING_REQUESTS, QUERY_SESSION_TIMEOUTS, QuerySessionPoolMetrics
-from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
 
 
 def _make_pool(size=1):
@@ -92,6 +92,7 @@ class TestDiscoveryChannelRetirement(unittest.IsolatedAsyncioTestCase):
                 return resolver.DiscoveryResult("local", [])
             resolving_again.set()
             await asyncio.Future()
+            return None
 
         discovery._resolver.resolve = AsyncMock(side_effect=resolve)
         call = MagicMock(spec=grpc.aio.Call)
@@ -166,8 +167,9 @@ class TestAcquireTimeout(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.1)
             await pool.release(session)
 
-        asyncio.create_task(release_after_delay())
+        release = asyncio.create_task(release_after_delay())
         acquired = await pool.acquire(timeout=None)
+        await release
 
         self.assertIs(acquired, session)
 
@@ -212,7 +214,7 @@ class TestAcquireCancellation(unittest.IsolatedAsyncioTestCase):
     """Cancelling acquire() while the session is being created must not lose a pool slot."""
 
     @staticmethod
-    def _hanging_create(entered: asyncio.Event):
+    def _hanging_create(entered: asyncio.Event) -> Callable[[], Awaitable[None]]:
         async def slow_create():
             entered.set()
             await asyncio.sleep(30)
@@ -490,9 +492,11 @@ class TestSessionAttachCancellation(unittest.IsolatedAsyncioTestCase):
         async def fake_attach_call(*args, **kwargs):
             return stream
 
-        with patch.object(type(session), "_attach_call", side_effect=fake_attach_call):
-            with self.assertRaises(issues.Unavailable):
-                await asyncio.wait_for(session._attach(), timeout=5)
+        with (
+            patch.object(type(session), "_attach_call", side_effect=fake_attach_call),
+            self.assertRaises(issues.Unavailable),
+        ):
+            await asyncio.wait_for(session._attach(), timeout=5)
 
         self.assertFalse(session.is_active)
         self.assertTrue(session._invalidated)
@@ -530,9 +534,8 @@ class TestQuerySessionDelete(unittest.IsolatedAsyncioTestCase):
             patch.object(QuerySession, "_attach_call", new_callable=AsyncMock, return_value=stream),
             patch.object(QuerySession, "_delete_call", new_callable=AsyncMock, side_effect=delete_error) as delete_call,
         ):
-            async with QuerySessionPool(MagicMock(), size=1) as pool:
-                async with pool.checkout():
-                    await _wait_signalled(reading)
+            async with QuerySessionPool(MagicMock(), size=1) as pool, pool.checkout():
+                await _wait_signalled(reading)
 
         self.assertTrue(finished.is_set())
         stream.cancel.assert_called_once()
@@ -661,8 +664,7 @@ class TestQueryTxContextExecutePoolId(unittest.IsolatedAsyncioTestCase):
         session.node_id = None
         session._endpoint_key = None
         tx_mode = _ydb_query_public.QuerySerializableReadWrite()
-        tx = QueryTxContext(driver, session, tx_mode)
-        return tx
+        return QueryTxContext(driver, session, tx_mode)
 
     async def test_execute_passes_pool_id_to_execute_call(self):
         tx = self._make_tx()
@@ -768,3 +770,20 @@ class TestStrictSerializableReadWriteAsync(unittest.IsolatedAsyncioTestCase):
             async for _ in stream:
                 pass
         self.assertIsNone(tx.commit_timestamp)
+
+
+@pytest.mark.parametrize("location_count, per_location", [(16, 2), (31, 1)])
+async def test_detect_local_dc_limits_concurrent_probes(location_count, per_location):
+    endpoints = [
+        resolver.EndpointInfo(
+            resolver.ydb_discovery_pb2.EndpointInfo(address=f"host-{i}-{j}", port=2135, location=str(i))
+        )
+        for i in range(location_count)
+        for j in range(per_location)
+    ]
+    with patch.object(aio_utilities, "_check_fastest_endpoint", new_callable=AsyncMock) as probe:
+        probe.return_value = None
+        assert await aio_utilities.detect_local_dc(endpoints) is None
+    sampled = probe.await_args.args[0]
+    assert len(sampled) == min(location_count, 30)
+    assert len({item.location for item in sampled}) == len(sampled)

@@ -1,6 +1,6 @@
-# -*- coding: utf-8 -*-
-import ydb
 import pytest
+
+import ydb
 
 
 @pytest.mark.tls

@@ -1,30 +1,28 @@
-# -*- coding: utf-8 -*-
 import abc
 import base64
 import json
-import typing
-
-from . import tracing, issues, connection
-from . import settings as settings_impl
-from concurrent import futures
-import threading
 import logging
+import threading
 import time
+import typing
+from concurrent import futures
+
+from . import connection, issues, settings as settings_impl, tracing
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from ._grpc.v4.protos import ydb_auth_pb2
     from ._grpc.v4 import ydb_auth_v1_pb2_grpc
+    from ._grpc.v4.protos import ydb_auth_pb2
 else:
-    from ._grpc.common.protos import ydb_auth_pb2
     from ._grpc.common import ydb_auth_v1_pb2_grpc
+    from ._grpc.common.protos import ydb_auth_pb2
 
 
 YDB_AUTH_TICKET_HEADER = "x-ydb-auth-ticket"
 logger = logging.getLogger(__name__)
 
 
-class AtMostOneExecution(object):
+class AtMostOneExecution:
     def __init__(self):
         self._can_schedule = True
         self._lock = threading.Lock()
@@ -33,7 +31,7 @@ class AtMostOneExecution(object):
     def wrapped_execution(self, callback):
         try:
             callback()
-        except Exception:
+        except Exception:  # noqa: S110 - A failed callback must not block subsequent refreshes.
             pass
 
         finally:
@@ -65,7 +63,6 @@ class Credentials(abc.ABC):
         """
         :return: An iterable with auth metadata
         """
-        pass
 
     def get_auth_token(self) -> str:
         for header, token in self.auth_metadata():
@@ -74,12 +71,12 @@ class Credentials(abc.ABC):
         return ""
 
     def _update_driver_config(self, driver_config):
-        pass
+        return None
 
 
 class AbstractExpiringTokenCredentials(Credentials):
     def __init__(self, tracer=None):
-        super(AbstractExpiringTokenCredentials, self).__init__(tracer)
+        super().__init__(tracer)
         self._refresh_in = 0
         self._expires_in = 0
         self._cached_token = None
@@ -123,9 +120,8 @@ class AbstractExpiringTokenCredentials(Credentials):
             self.last_error = str(e)
             self.logger.exception("Failed to refresh token: %s", e)
             if should_raise:
-                raise issues.ConnectionError(
-                    "%s: %s.\n%s" % (self.__class__.__name__, self.last_error, self.extra_error_message)
-                )
+                error_message = f"{self.__class__.__name__!s}: {self.last_error!s}.\n{self.extra_error_message!s}"
+                raise issues.ConnectionError(error_message)
 
     @property
     @tracing.with_trace()
@@ -162,7 +158,7 @@ def _wrap_static_credentials_response(rpc_state, response):
 
 class StaticCredentials(AbstractExpiringTokenCredentials):
     def __init__(self, driver_config, user, password="", tracer=None):
-        super(StaticCredentials, self).__init__(tracer)
+        super().__init__(tracer)
 
         from .driver import DriverConfig
 
@@ -177,12 +173,12 @@ class StaticCredentials(AbstractExpiringTokenCredentials):
         self.request_timeout = 10
 
     @classmethod
-    def from_user_password(cls, user: str, password: str, tracer=None):
+    def from_user_password(cls, user: str, password: str, tracer=None):  # noqa: ANN206 - Preserve the published factory signature.
         return cls(None, user, password, tracer)
 
     def _make_token_request(self):
         conn = connection.Connection.ready_factory(self.driver_config.endpoint, self.driver_config)
-        assert conn is not None, "Failed to establish connection in to %s" % self.driver_config.endpoint
+        assert conn is not None, f"Failed to establish connection in to {self.driver_config.endpoint!s}"
         try:
             result = conn(
                 ydb_auth_pb2.LoginRequest(user=self.user, password=self.password),

@@ -1,19 +1,22 @@
 import datetime
 
+import pytest
 from google.protobuf.json_format import MessageToDict
+
+from ydb import issues
 
 # Same version dispatch the module under test uses: the CI matrix runs protobuf v3..v6.
 from ydb._grpc.common.protos import ydb_topic_pb2
-
 from ydb._grpc.grpcwrapper.ydb_topic import OffsetsRange, StreamReadMessage
-from .ydb_topic import AlterTopicRequest, DescribeTopicResult
+
+from .ydb_topic import AlterTopicRequest, DescribeTopicResult, UpdateTokenResponse
 from .ydb_topic_public_types import (
     AlterTopicRequestParams,
-    PublicAlterConsumer,
     PublicAlterAutoPartitioningSettings,
+    PublicAlterConsumer,
     PublicAutoPartitioningStrategy,
-    PublicConsumer,
     PublicCodec,
+    PublicConsumer,
 )
 
 
@@ -162,3 +165,53 @@ def test_stream_read_init_request_omits_reader_name_by_default():
 
     assert request.reader_name is None
     assert request.to_proto().reader_name == ""
+
+
+@pytest.mark.parametrize(
+    "field, message_type",
+    [
+        ("update_token_response", UpdateTokenResponse),
+        ("partition_session_status_response", StreamReadMessage.PartitionSessionStatusResponse),
+    ],
+)
+def test_reader_control_message_dispatch(field, message_type):
+    response = ydb_topic_pb2.StreamReadMessage.FromServer()
+    getattr(response, field).SetInParent()
+    parsed = StreamReadMessage.FromServer.from_proto(response)
+    assert isinstance(parsed.server_message, message_type)
+
+
+def test_reader_rejects_missing_message():
+    with pytest.raises(issues.UnexpectedGrpcMessage, match="Unexpected message"):
+        StreamReadMessage.FromServer.from_proto(ydb_topic_pb2.StreamReadMessage.FromServer())
+
+
+def test_reversed_offset_range_reports_both_bounds():
+    with pytest.raises(ValueError, match="Got start=7 end=3"):
+        OffsetsRange(7, 3)
+
+
+def test_empty_write_response_is_not_an_acknowledgement():
+    from .common_utils import UnknownGrpcMessageError
+    from .ydb_topic import StreamWriteMessage
+
+    with pytest.raises(UnknownGrpcMessageError, match="Unexpected proto message"):
+        StreamWriteMessage.FromServer.from_proto(ydb_topic_pb2.StreamWriteMessage.FromServer())
+
+
+def test_topic_request_wrappers_reject_unsupported_messages():
+    from .ydb_topic import StreamWriteMessage
+
+    with pytest.raises(Exception, match="Unknown outcoming grpc message: unknown"):
+        StreamWriteMessage.FromClient("unknown").to_proto()
+    with pytest.raises(NotImplementedError, match="Unknown message type: <class 'str'>"):
+        StreamReadMessage.FromClient("unknown").to_proto()
+
+
+def test_server_issue_description_includes_code_and_message():
+    from ydb._grpc.common.protos import ydb_issue_message_pb2
+
+    from .common_utils import ServerStatus
+
+    issue = ydb_issue_message_pb2.IssueMessage(issue_code=42, message="read failed")
+    assert ServerStatus.issue_to_str(issue).strip() == 'code: 42 message: "read failed"'

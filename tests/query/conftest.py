@@ -1,6 +1,9 @@
+from contextlib import suppress
+
 import pytest
-from ydb.query.session import QuerySession
+
 from ydb.query.pool import QuerySessionPool
+from ydb.query.session import QuerySession
 
 
 @pytest.fixture
@@ -9,10 +12,8 @@ def session(driver_sync):
 
     yield session
 
-    try:
+    with suppress(BaseException):
         session.delete()
-    except BaseException:
-        pass
 
 
 @pytest.fixture
@@ -22,13 +23,10 @@ def tx(session):
 
     yield transaction
 
-    try:
+    with suppress(BaseException):
         transaction.rollback()
-    except BaseException:
-        pass
 
 
 @pytest.fixture
 def pool(driver_sync):
-    pool = QuerySessionPool(driver_sync)
-    yield pool
+    return QuerySessionPool(driver_sync)
