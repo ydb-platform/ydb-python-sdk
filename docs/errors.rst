@@ -17,7 +17,7 @@ Exception Hierarchy
     ├── ydb.Unauthenticated     — authentication failed
     ├── ydb.InternalError       — server-side internal error (usually transient)
     ├── ydb.Aborted             — transaction aborted due to a conflict; safe to retry
-    ├── ydb.Unavailable         — service temporarily unavailable; safe to retry
+    ├── ydb.Unavailable         — service temporarily unavailable
     ├── ydb.Overloaded          — server is overloaded; retry with backoff
     ├── ydb.SchemeError         — schema-related error (e.g. table not found, already exists)
     ├── ydb.GenericError        — unclassified server error
@@ -82,11 +82,26 @@ Each exception exposes:
 Retriable vs Non-Retriable Errors
 ----------------------------------
 
-Not every error is worth retrying. The SDK classifies errors into three groups:
+The retry policy depends on both the error and whether the operation could have committed.
 
-**Always retriable (fast backoff):**
+.. important::
 
-* :class:`~ydb.Unavailable` — service is temporarily unavailable.
+   In sync and asyncio Query pools, gRPC ``UNAVAILABLE`` (14) can mean that the server
+   committed a write but the reply was lost. This applies to ``CommitTransaction`` and
+   to ``ExecuteQuery`` with an implicit commit or ``commit_tx=True``. By default the SDK
+   propagates :class:`~ydb.ConnectionLost` for the RPC or :class:`~ydb.Unavailable`
+   while reading the result stream. This includes errors encountered while consuming
+   unread results on normal exit from a ``with`` or ``async with`` block. An exception
+   raised in the block takes precedence over a stream error during cleanup.
+   Check the outcome before repeating the operation.
+   Set ``idempotent=True`` only if replaying the entire query or callback is safe.
+
+   Failures before dispatch and the YDB server status ``UNAVAILABLE`` (400050)
+   retain their usual retry policy.
+
+**Retriable with fast backoff:**
+
+* :class:`~ydb.Unavailable` — service temporarily unavailable, subject to the exception above.
 * ``ClientInternalError`` — internal SDK error.
 * ``SessionExpired`` — session TTL passed; the SDK opens a new one.
 * :class:`~ydb.NotFound` — by default retried (configurable via ``retry_not_found``).
@@ -98,7 +113,7 @@ Not every error is worth retrying. The SDK classifies errors into three groups:
 * :class:`~ydb.BadSession` — session is invalid; the SDK acquires a new one.
 * :class:`~ydb.Overloaded` — server under heavy load; back off and try again.
 * :class:`~ydb.SessionPoolEmpty` — all pool sessions busy; wait and retry.
-* :class:`~ydb.ConnectionError` / :class:`~ydb.ConnectionLost` — network issues; reconnect and retry.
+* :class:`~ydb.ConnectionError` / :class:`~ydb.ConnectionLost` — network issues, subject to the exception above.
 
 **Retriable only for idempotent operations (slow backoff):**
 
@@ -126,7 +141,7 @@ All pool methods that perform retries (``execute_with_retries``, ``retry_operati
 
     retry = ydb.RetrySettings(
         max_retries=5,               # max retry attempts (default: 10)
-        idempotent=False,            # set True to also retry Undetermined errors
+        idempotent=False,            # set True only if replaying the operation is safe
         retry_cancelled=False,       # set True to retry Cancelled errors
     )
 

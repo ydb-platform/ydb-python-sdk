@@ -525,7 +525,7 @@ class QueryTxContext(BaseQueryTxContext["SyncDriver"]):
         Closes a transaction context manager and rollbacks transaction if
         it is not finished explicitly
         """
-        self._ensure_prev_stream_finished()
+        self._ensure_prev_stream_finished(*args, **kwargs)
         if self._tx_state._state == QueryTxStateEnum.BEGINED and self._external_error is None:
             # It's strictly recommended to close transactions directly
             # by using commit_tx=True flag while executing statement or by
@@ -537,11 +537,10 @@ class QueryTxContext(BaseQueryTxContext["SyncDriver"]):
             except issues.Error:
                 logger.warning("Failed to rollback leaked tx: %s", self._tx_state.tx_id)
 
-    def _ensure_prev_stream_finished(self) -> None:
+    def _ensure_prev_stream_finished(self, exc_type=None, exc_val=None, exc_tb=None) -> None:
         if self._prev_stream is not None:
-            with self._prev_stream:
-                pass
-            self._prev_stream = None
+            stream, self._prev_stream = self._prev_stream, None
+            stream.__exit__(exc_type, exc_val, exc_tb)
 
     def begin(self, settings: Optional[BaseRequestSettings] = None) -> "QueryTxContext":
         """Explicitly begins a transaction

@@ -1,5 +1,6 @@
 from .. import _utilities
 from ... import issues
+from ...query.base import _handle_drain_error
 
 
 class AsyncResponseContextIterator(_utilities.AsyncResponseIterator):
@@ -55,15 +56,9 @@ class AsyncResponseContextIterator(_utilities.AsyncResponseIterator):
         self._call_on_finish()
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        #  To close stream on YDB it is necessary to scroll through it to the end.
-        # Errors that happen during the cleanup drain have already been reported
-        # to _on_error inside _next, so swallow them here — re-raising from
-        # __aexit__ would mask whatever exception is already propagating out of
-        # the `async with` body and would leave callers (e.g. the tx __aexit__)
-        # unable to run their own cleanup (rollback).
         try:
             async for _ in self:
                 pass
-        except BaseException:
-            pass
+        except BaseException as error:
+            _handle_drain_error(error, exc_val)
         self._call_on_finish()
