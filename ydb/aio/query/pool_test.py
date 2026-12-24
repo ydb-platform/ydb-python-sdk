@@ -14,20 +14,14 @@ from ydb.aio.driver import DriverConfig
 from ydb.aio.query.pool import QuerySessionPool
 from ydb.aio.query.session import QuerySession
 from ydb.aio.query.transaction import QueryTxContext
-from ydb.observability.metrics import QuerySessionPoolMetrics
+from ydb.observability import disable_metrics, enable_metrics
+from ydb.observability.metrics import QUERY_SESSION_PENDING_REQUESTS, QUERY_SESSION_TIMEOUTS, QuerySessionPoolMetrics
 from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
 
 
 def _make_pool(size=1):
     driver = MagicMock()
-    pool = QuerySessionPool.__new__(QuerySessionPool)
-    pool._driver = driver
-    pool._size = size
-    pool._should_stop = asyncio.Event()
-    pool._queue = asyncio.Queue()
-    pool._current_size = 0
-    pool._loop = asyncio.get_event_loop()
-    pool._query_client_settings = None
+    pool = QuerySessionPool(driver, size=size)
     pool._metrics = QuerySessionPoolMetrics("test-query-session-pool", driver, size)
     return pool
 
@@ -41,6 +35,20 @@ def _make_active_session():
 async def _wait_signalled(event: asyncio.Event) -> None:
     """Wait for a test signal, bounded so a regression fails the test instead of hanging the suite."""
     await asyncio.wait_for(event.wait(), timeout=5)
+
+
+async def _queue_acquire(pool, timeout=None):
+    """Start an acquire and wait until it has yielded control."""
+    started = asyncio.Event()
+
+    async def acquire():
+        started.set()
+        return await pool.acquire(timeout=timeout)
+
+    task = asyncio.create_task(acquire())
+    await _wait_signalled(started)
+    assert not task.done()
+    return task
 
 
 class TestDiscoveryChannelRetirement(unittest.IsolatedAsyncioTestCase):
@@ -164,29 +172,18 @@ class TestAcquireTimeout(unittest.IsolatedAsyncioTestCase):
         self.assertIs(acquired, session)
 
     async def test_session_not_leaked_when_timeout_races_with_queue_get(self):
-        pool = _make_pool(size=1)
+        pool = _make_pool()
         pool._current_size = 1
+        first = await _queue_acquire(pool, timeout=10)
+        second = await _queue_acquire(pool)
+
         session = _make_active_session()
-
-        released_sessions = []
-
-        async def tracking_release(s):
-            released_sessions.append(s)
-
-        pool.release = tracking_release
-
-        async def enqueue_immediately():
-            pool._queue.put_nowait(session)
-
-        asyncio.create_task(enqueue_immediately())
-        try:
-            await pool.acquire(timeout=0.001)
-        except issues.SessionPoolEmpty:
-            pass
-
-        await asyncio.sleep(0.05)
-        total = pool._queue.qsize() + len(released_sessions)
-        self.assertGreaterEqual(total, 0)
+        clock = pool._loop.time
+        with patch.object(pool._loop, "time", side_effect=lambda: clock() + 11):
+            await pool.release(session)
+            with self.assertRaises(issues.SessionPoolEmpty):
+                await asyncio.wait_for(first, timeout=1)
+            self.assertIs(await asyncio.wait_for(second, timeout=1), session)
 
     async def test_retry_reacquires_invalidated_session_before_first_use(self):
         pool = _make_pool(size=1)
@@ -260,6 +257,165 @@ class TestAcquireCancellation(unittest.IsolatedAsyncioTestCase):
             await pool.acquire()
 
         self.assertEqual(pool._current_size, 0)
+
+    async def _check_waiter_after_create(self, size=1, replace_closed=False, fail=False):
+        pool = _make_pool(size=size)
+        pool._create_new_session = AsyncMock(side_effect=_make_active_session)
+        held = [await pool.acquire() for _ in range(size - 1)]
+        if replace_closed:
+            closed = await pool.acquire()
+            closed.is_active = False
+            await pool.release(closed)
+
+        entered = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def create():
+            entered.set()
+            await finish.wait()
+            raise issues.ConnectionError("no connection")
+
+        pool._create_new_session = create
+        creator = asyncio.create_task(pool.acquire())
+        await _wait_signalled(entered)
+        waiter = await _queue_acquire(pool)
+        self.assertEqual(pool._current_size, size)
+
+        session = _make_active_session()
+        pool._create_new_session = AsyncMock(return_value=session)
+        if fail:
+            finish.set()
+            with self.assertRaises(issues.ConnectionError):
+                await creator
+        else:
+            creator.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await creator
+
+        self.assertIs(await asyncio.wait_for(waiter, timeout=1), session)
+        pool._create_new_session.assert_awaited_once()
+        self.assertEqual(pool._current_size, size)
+        for other in held:
+            await pool.release(other)
+
+    async def test_cancelled_create_wakes_waiter(self):
+        await self._check_waiter_after_create()
+
+    async def test_cancelled_create_wakes_waiter_with_another_session_held(self):
+        await self._check_waiter_after_create(size=2)
+
+    async def test_cancelled_replacement_wakes_waiter(self):
+        await self._check_waiter_after_create(replace_closed=True)
+
+    async def test_failed_create_wakes_waiter(self):
+        await self._check_waiter_after_create(fail=True)
+
+    async def test_released_session_goes_to_waiter_before_new_acquire(self):
+        for timeout in (None, 10):
+            with self.subTest(timeout=timeout):
+                pool = _make_pool()
+                pool._create_new_session = AsyncMock(side_effect=_make_active_session)
+                session = await pool.acquire()
+                first = await _queue_acquire(pool, timeout=timeout)
+
+                await pool.release(session)
+                second = asyncio.create_task(pool.acquire())
+                done, pending = await asyncio.wait([first, second], timeout=1, return_when=asyncio.FIRST_COMPLETED)
+                self.assertEqual(done, {first})
+                self.assertEqual(pending, {second})
+                self.assertIs(first.result(), session)
+                await pool.release(session)
+                self.assertIs(await asyncio.wait_for(second, timeout=1), session)
+
+    async def test_only_notified_capacity_is_reserved(self):
+        pool = _make_pool(size=2)
+        pool._create_new_session = AsyncMock(side_effect=_make_active_session)
+        sessions = [await pool.acquire() for _ in range(2)]
+        waiter = await _queue_acquire(pool)
+
+        await pool.release(sessions[0])
+        with self.assertRaises(issues.SessionPoolEmpty):
+            await pool.acquire(timeout=0)
+        await pool.release(sessions[1])
+        other = await pool.acquire(timeout=0)
+        self.assertEqual({await asyncio.wait_for(waiter, timeout=1), other}, set(sessions))
+
+    async def test_cancelled_waiter_passes_notification_to_next_waiter(self):
+        pool = _make_pool()
+        pool._current_size = 1
+        first = await _queue_acquire(pool)
+        second = await _queue_acquire(pool)
+
+        session = _make_active_session()
+        await pool.release(session)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        self.assertIs(await asyncio.wait_for(second, timeout=1), session)
+
+    async def test_stop_wakes_all_waiters(self):
+        pool = _make_pool()
+        pool._current_size = 1
+        waiters = [await _queue_acquire(pool, timeout=t) for t in (None, 10)]
+        await pool.stop()
+        for waiter in waiters:
+            with self.assertRaises(RuntimeError):
+                await asyncio.wait_for(waiter, timeout=1)
+
+
+class TestAcquireMetricsFailure(unittest.IsolatedAsyncioTestCase):
+    def _pool_with_failing_metric(self, metric, delta):
+        provider = MagicMock()
+
+        def fail_once(name, value, attributes=None):
+            if name == metric and value == delta:
+                provider.add.side_effect = None
+                raise OSError("metrics unavailable")
+
+        provider.add.side_effect = fail_once
+        enable_metrics(provider)
+        self.addCleanup(disable_metrics)
+        return QuerySessionPool(MagicMock(), size=1)
+
+    async def test_pending_metric_failure_passes_freed_slot_to_next_waiter(self):
+        pool = self._pool_with_failing_metric(QUERY_SESSION_PENDING_REQUESTS, -1)
+        pool._create_new_session = asyncio.Event().wait
+        creator = await _queue_acquire(pool)
+        first = await _queue_acquire(pool)
+        second = await _queue_acquire(pool)
+        third = await _queue_acquire(pool)
+
+        session = _make_active_session()
+        pool._create_new_session = AsyncMock(return_value=session)
+        creator.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await creator
+        with self.assertRaisesRegex(OSError, "metrics unavailable"):
+            await asyncio.wait_for(first, timeout=1)
+        self.assertIs(await asyncio.wait_for(second, timeout=1), session)
+        self.assertFalse(third.done())
+        self.assertEqual(len(pool._waiters), 1)
+        await pool.release(session)
+        self.assertIs(await asyncio.wait_for(third, timeout=1), session)
+        pool._create_new_session.assert_awaited_once()
+        self.assertFalse(pool._waiters)
+        self.assertEqual(pool._notified_waiters, 0)
+
+    async def test_timeout_metric_failure_passes_released_session_to_next_waiter(self):
+        pool = self._pool_with_failing_metric(QUERY_SESSION_TIMEOUTS, 1)
+        pool._create_new_session = AsyncMock(side_effect=_make_active_session)
+        session = await pool.acquire()
+        first = await _queue_acquire(pool, timeout=10)
+        second = await _queue_acquire(pool)
+
+        clock = pool._loop.time
+        with patch.object(pool._loop, "time", side_effect=lambda: clock() + 11):
+            await pool.release(session)
+            with self.assertRaisesRegex(OSError, "metrics unavailable"):
+                await asyncio.wait_for(first, timeout=1)
+            self.assertIs(await asyncio.wait_for(second, timeout=1), session)
+        self.assertFalse(pool._waiters)
+        self.assertEqual(pool._notified_waiters, 0)
 
 
 class TestSessionAttachCancellation(unittest.IsolatedAsyncioTestCase):

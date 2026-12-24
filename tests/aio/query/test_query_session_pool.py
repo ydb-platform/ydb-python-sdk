@@ -200,6 +200,30 @@ class TestQuerySessionPool:
         await pool.stop()
 
     @pytest.mark.asyncio
+    async def test_queued_query_after_cancelled_session_creation(self, driver, monkeypatch):
+        started = asyncio.Event()
+
+        async def stalled_create():
+            started.set()
+            await asyncio.Future()
+
+        async with QuerySessionPool(driver, size=1) as pool:
+            with monkeypatch.context() as patch:
+                patch.setattr(pool, "_create_new_session", stalled_create)
+                creator = asyncio.create_task(pool.acquire())
+                await asyncio.wait_for(started.wait(), timeout=5)
+
+            settings = ydb.RetrySettings(max_retries=0, max_session_acquire_timeout=1)
+            query = asyncio.create_task(pool.execute_with_retries("SELECT 42 AS v", retry_settings=settings))
+            await asyncio.sleep(0)  # Let the query block on the reserved slot.
+            assert not query.done()
+            creator.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await creator
+            result = await asyncio.wait_for(query, timeout=5)
+            assert result[0].rows[0].v == 42
+
+    @pytest.mark.asyncio
     async def test_acquire_no_race_condition(self, driver):
         ids = set()
         async with ydb.aio.QuerySessionPool(driver, 1) as pool:
