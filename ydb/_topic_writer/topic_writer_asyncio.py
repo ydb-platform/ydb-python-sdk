@@ -7,6 +7,7 @@ import gzip
 import time
 import typing
 from collections import deque
+from itertools import chain
 from typing import Deque, AsyncIterator, Union, List, Optional, Dict, Callable, Tuple
 
 import logging
@@ -459,6 +460,7 @@ class WriterAsyncIOReconnector:
         self._messages_for_encode = asyncio.Queue()
         self._messages = deque()
         self._messages_future = deque()
+        self._flush_waiters: Dict[asyncio.Future, asyncio.Future] = {}
         self._new_messages = asyncio.Queue()
         self._buffer = None
         if settings.max_buffer_size_bytes is not None or settings.max_buffer_messages is not None:
@@ -502,11 +504,11 @@ class WriterAsyncIOReconnector:
         logger.debug("Close writer reconnector id=%s", self._id)
         try:
             if flush:
-                await self.flush()
-                # A caller can cancel its result future before the server acknowledges the write.
-                while self._messages_future and not self._stop_reason.done():
-                    self._state_changed.clear()
-                    await self._state_changed.wait()
+                try:
+                    await self.flush()
+                except TopicWriterStopped:
+                    # A concurrent close(flush=False) interrupts the drain.
+                    pass
             drained = not self._messages_future
         finally:
             try:
@@ -961,15 +963,12 @@ class WriterAsyncIOReconnector:
             logger.debug("writer reconnector %s handled %s acks", self._id, len(resp.acks))
 
     def _handle_receive_ack(self, ack):
-        current_message = self._messages.popleft()
-        message_future = self._messages_future.popleft()
+        current_message = self._messages[0]
         if current_message.seq_no != ack.seq_no:
             raise TopicWriterError(
                 "internal error - receive unexpected ack. Expected seqno: %s, received seqno: %s"
                 % (current_message.seq_no, ack.seq_no)
             )
-        if self._buffer is not None:
-            self._buffer.release(internal_message_size_bytes(current_message))
         write_ack_msg = StreamWriteMessage.WriteResponse.WriteAck
         status = ack.message_write_status
         if isinstance(status, write_ack_msg.StatusSkipped):
@@ -980,14 +979,19 @@ class WriterAsyncIOReconnector:
             result = PublicWriteResult.WrittenInTx()
         else:
             raise TopicWriterError("internal error - receive unexpected ack message.")
+        self._messages.popleft()
+        message_future = self._messages_future.popleft()
+        if self._buffer is not None:
+            self._buffer.release(internal_message_size_bytes(current_message))
         if self._metrics.is_instrumented:
             self._metrics.record_message_ack_duration(current_message._first_sent_at)
             self._metrics.complete_pending_message(current_message._accepted_at)
             self._metrics.record_written_messages(1)
         if not message_future.done():
             message_future.set_result(result)
-        if self._closed and not self._messages_future:
-            self._state_changed.set()
+        waiter = self._flush_waiters.pop(message_future, None)
+        if waiter is not None:
+            waiter.set_result(None)
 
     def _capture_first_send(self, messages: List[InternalMessage]) -> None:
         if not self._metrics.is_instrumented:
@@ -1058,11 +1062,12 @@ class WriterAsyncIOReconnector:
         self._stop_reason.set_exception(reason)
         self._stop_reason.exception()  # close() may itself have been cancelled.
 
-        for f in self._messages_future:
+        for f in chain(self._messages_future, self._flush_waiters.values()):
             if f.done():
                 continue
             f.set_exception(reason)
             f.exception()  # mark as retrieved so asyncio does not log "Future exception was never retrieved"
+        self._flush_waiters.clear()
 
         if self._metrics.is_instrumented:
             self._metrics.clear_pending_messages()
@@ -1075,11 +1080,17 @@ class WriterAsyncIOReconnector:
         logger.info("Stop topic writer %s: %s" % (self._id, reason))
 
     async def flush(self):
+        self._check_stop()
         if not self._messages_future:
             return
 
-        # wait last message
-        await asyncio.wait(self._messages_future)
+        # ACKs arrive in order. Use the last accepted future only as a key:
+        # the caller can cancel it before the message is even encoded.
+        last = self._messages_future[-1]
+        waiter = self._flush_waiters.get(last)
+        if waiter is None:
+            waiter = self._flush_waiters[last] = self._loop.create_future()
+        await asyncio.shield(waiter)
 
 
 class WriterAsyncIOStream:

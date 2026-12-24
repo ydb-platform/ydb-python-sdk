@@ -809,6 +809,88 @@ class TestWriterAsyncIOReconnector:
         finally:
             await writer.close(flush=False)
 
+    @pytest.mark.parametrize("wait", ["cancel", "timeout", "shield"])
+    async def test_flush_waits_for_server_ack_after_interrupted_wait(
+        self, default_driver, default_settings, get_stream_writer, wait
+    ):
+        writer = WriterAsyncIO(default_driver, default_settings)
+        stream = get_stream_writer()
+        try:
+            ack = await writer.write_with_ack_future(PublicMessage(b"pending", seqno=1))
+            await asyncio.wait_for(stream.from_client.get(), 1)
+            if wait == "cancel":
+                ack.cancel()
+            else:
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(ack) if wait == "shield" else ack, 0.01)
+            assert ack.cancelled() == (wait != "shield")
+
+            flushing = asyncio.create_task(writer.flush())
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(writer.flush(), 0.01)
+            assert not flushing.done()
+
+            later = await writer.write_with_ack_future(PublicMessage(b"later", seqno=2))
+            stream.from_server.put_nowait(self.make_default_ack_message(seq_no=1))
+            await asyncio.wait_for(flushing, 1)
+            assert not later.done()
+            assert ack.cancelled() == (wait != "shield")
+            if wait == "shield":
+                assert isinstance(ack.result(), PublicWriteResult.Written)
+        finally:
+            await writer.close(flush=False)
+
+    async def test_flush_reports_encoding_failure_after_ack_cancel(self, default_driver, default_settings, monkeypatch):
+        encoding = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fail_encoding(codec, messages):
+            encoding.set()
+            await release.wait()
+            raise ValueError("encode failure")
+
+        default_settings.codec = PublicCodec.GZIP
+        writer = WriterAsyncIO(default_driver, default_settings)
+        monkeypatch.setattr(writer._reconnector, "_encode_data_inplace", fail_encoding)
+        try:
+            ack = await writer.write_with_ack_future(PublicMessage(b"pending", seqno=1))
+            await asyncio.wait_for(encoding.wait(), 1)
+            ack.cancel()
+            flushing = asyncio.create_task(writer.flush())
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(flushing), 0.01)
+            release.set()
+            with pytest.raises(ValueError, match="encode failure"):
+                await asyncio.wait_for(flushing, 1)
+            with pytest.raises(ValueError, match="encode failure"):
+                await asyncio.wait_for(writer.flush(), 1)
+            assert ack.cancelled()
+        finally:
+            release.set()
+            with pytest.raises(ValueError, match="encode failure"):
+                await asyncio.wait_for(writer.close(), 1)
+
+    async def test_flush_rejects_out_of_order_ack_for_cancelled_batch_tail(
+        self, default_driver, default_settings, get_stream_writer
+    ):
+        writer = WriterAsyncIO(default_driver, default_settings)
+        stream = get_stream_writer()
+        try:
+            first, last = await writer.write_with_ack_future(
+                [PublicMessage(b"first", seqno=1), PublicMessage(b"last", seqno=2)]
+            )
+            await asyncio.wait_for(stream.from_client.get(), 1)
+            last.cancel()
+            stream.from_server.put_nowait(self.make_default_ack_message(seq_no=2))
+            with pytest.raises(TopicWriterError, match="unexpected ack"):
+                await asyncio.wait_for(writer.flush(), 1)
+            with pytest.raises(TopicWriterError, match="unexpected ack"):
+                first.result()
+            assert last.cancelled()
+        finally:
+            with pytest.raises(TopicWriterError, match="unexpected ack"):
+                await writer.close(flush=False)
+
     async def test_close_drains_even_if_ack_future_was_cancelled(
         self, default_driver, default_settings, get_stream_writer
     ):
