@@ -1,17 +1,14 @@
-# -*- coding: utf-8 -*-
-from typing import Any, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Optional
 
-from . import issues
-from . import _apis
+from . import _apis, issues
 
 if TYPE_CHECKING:
-    from .settings import BaseRequestSettings
     from .connection import _RpcState
+    from .settings import BaseRequestSettings
 
 
 def _forget_operation_request(operation_id: str) -> Any:
-    request = _apis.ydb_operation.ForgetOperationRequest(id=operation_id)
-    return request
+    return _apis.ydb_operation.ForgetOperationRequest(id=operation_id)
 
 
 def _forget_operation_response(rpc_state: "_RpcState", response: Any) -> None:  # pylint: disable=W0613
@@ -19,8 +16,7 @@ def _forget_operation_response(rpc_state: "_RpcState", response: Any) -> None:  
 
 
 def _cancel_operation_request(operation_id: str) -> Any:
-    request = _apis.ydb_operation.CancelOperationRequest(id=operation_id)
-    return request
+    return _apis.ydb_operation.CancelOperationRequest(id=operation_id)
 
 
 def _cancel_operation_response(rpc_state: "_RpcState", response: Any) -> None:  # pylint: disable=W0613
@@ -28,8 +24,7 @@ def _cancel_operation_response(rpc_state: "_RpcState", response: Any) -> None:  
 
 
 def _get_operation_request(operation: "Operation") -> Any:
-    request = _apis.ydb_operation.GetOperationRequest(id=operation.id)
-    return request
+    return _apis.ydb_operation.GetOperationRequest(id=operation.id)
 
 
 class OperationClient:
@@ -66,13 +61,12 @@ class Operation:
         issues._process_response(response.operation)
         self.id = response.operation.id
         self._driver = driver
-        # self.ready = operation.ready
 
     def __repr__(self) -> str:
         return self.__str__()
 
     def __str__(self) -> str:
-        return "<Operation %s>" % (self.id,)
+        return f"<Operation {self.id!s}>"
 
     def _ensure_implements(self) -> None:
         if self._driver is None:

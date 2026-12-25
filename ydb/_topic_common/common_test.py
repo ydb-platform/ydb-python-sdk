@@ -6,13 +6,14 @@ import typing
 import grpc
 import pytest
 
-from .common import CallFromSyncToAsync
-from .._grpc.grpcwrapper.common_utils import (
+from ydb import issues
+from ydb._grpc.grpcwrapper.common_utils import (
     GrpcWrapperAsyncIO,
     ServerStatus,
     callback_from_asyncio,
 )
-from .. import issues
+
+from .common import CallFromSyncToAsync
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
@@ -28,20 +29,19 @@ else:
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def separate_loop():
     loop = asyncio.new_event_loop()
 
     def run_loop():
         loop.run_forever()
-        pass
 
     t = threading.Thread(target=run_loop, name="test separate loop")
     t.start()
 
     yield loop
 
-    loop.call_soon_threadsafe(lambda: loop.stop())
+    loop.call_soon_threadsafe(loop.stop)
     t.join()
 
 
@@ -57,7 +57,7 @@ class Test:
         assert await callback_from_asyncio(sync_success) == 1
 
         def sync_failed():
-            raise TestError()
+            raise TestError
 
         with pytest.raises(TestError):
             await callback_from_asyncio(sync_failed)
@@ -70,7 +70,7 @@ class Test:
 
         async def async_failed():
             await asyncio.sleep(0)
-            raise TestError()
+            raise TestError
 
         with pytest.raises(TestError):
             await callback_from_asyncio(async_failed)
@@ -91,7 +91,7 @@ class TestGrpcWrapperAsyncIO:
 
         class FromServerMock:
             async def __anext__(self):
-                raise TestError()
+                raise TestError
 
         wrapper = GrpcWrapperAsyncIO(lambda: None)
         wrapper.from_server_grpc = FromServerMock()
@@ -135,7 +135,7 @@ class TestServerStatus:
 
 @pytest.mark.asyncio
 class TestCallFromSyncToAsync:
-    @pytest.fixture()
+    @pytest.fixture
     def caller(self, separate_loop):
         return CallFromSyncToAsync(separate_loop)
 

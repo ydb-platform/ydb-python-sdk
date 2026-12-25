@@ -1,9 +1,9 @@
 import logging
 from typing import Generic
 
-from .. import _apis, issues
-from .._grpc.grpcwrapper.ydb_coordination_public_types import NodeConfig, DescribeResult
-from .._typing import DriverT
+from ydb import _apis, issues
+from ydb._grpc.grpcwrapper.ydb_coordination_public_types import DescribeResult, NodeConfig
+from ydb._typing import DriverT
 
 logger = logging.getLogger(__name__)
 

@@ -6,20 +6,20 @@ used across the SDK for proper typing support.
 """
 
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Iterable,
     Tuple,
     TypeVar,
     Union,
-    TYPE_CHECKING,
 )
 
 import grpc
 
 if TYPE_CHECKING:
-    from .driver import Driver as _SyncDriver
     from .aio.driver import Driver as _AsyncDriver
+    from .driver import Driver as _SyncDriver
 
 
 # =============================================================================
@@ -42,10 +42,10 @@ DriverT = TypeVar("DriverT", "_SyncDriver", "_AsyncDriver")
 # and an Iterator. Since grpc doesn't export a public type for this combination,
 # we define a type that matches the actual runtime behavior.
 # See: grpc._channel._MultiThreadedRendezvous which inherits from grpc.Call, grpc.Future
-_StreamItemT = TypeVar("_StreamItemT", covariant=True)
+_StreamItemT_co = TypeVar("_StreamItemT_co", covariant=True)
 
 
-class GrpcStreamCall(grpc.Call, Iterable[_StreamItemT]):
+class GrpcStreamCall(grpc.Call, Iterable[_StreamItemT_co]):
     """Type for gRPC streaming call response.
 
     gRPC streaming calls return _MultiThreadedRendezvous which is both
@@ -55,8 +55,6 @@ class GrpcStreamCall(grpc.Call, Iterable[_StreamItemT]):
     Usage:
         _stream: Optional[GrpcStreamCall[SessionState]] = None
     """
-
-    pass
 
 
 # =============================================================================

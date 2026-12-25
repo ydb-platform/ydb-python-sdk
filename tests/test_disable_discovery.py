@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import unittest.mock
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 
 import grpc
 import pytest
@@ -147,10 +148,8 @@ def test_sync_driver_discovery_disabled_mock(
             assert_discovery_disabled(driver)
 
             # Execute a dummy call to verify no discovery requests are made
-            try:
+            with suppress(ydb.issues.Error):
                 driver(ydb.issues.Error(TEST_ERROR), _apis.OperationService.Stub, "GetOperation")
-            except ydb.issues.Error:
-                pass  # Expected exception, we just want to ensure no discovery occurs
 
             # Verify the mock wasn't called
             assert not mock_discovery_resolver.called, (
@@ -178,20 +177,22 @@ def test_sync_driver_discovery_disabled_retries_initial_connection(
     ready_connection.endpoint = "localhost:2136"
     ready_connection.node_id = "mock_node_id"
 
-    with unittest.mock.patch(
-        "ydb.connection.Connection.ready_factory",
-        side_effect=[None, ready_connection],
-    ) as mock_factory:
-        with unittest.mock.patch("ydb.pool.Discovery") as mock_discovery_class:
-            driver = ydb.Driver(driver_config=driver_config_disabled_discovery)
-            try:
-                driver.wait(timeout=5, fail_fast=True)
+    with (
+        unittest.mock.patch(
+            "ydb.connection.Connection.ready_factory",
+            side_effect=[None, ready_connection],
+        ) as mock_factory,
+        unittest.mock.patch("ydb.pool.Discovery") as mock_discovery_class,
+    ):
+        driver = ydb.Driver(driver_config=driver_config_disabled_discovery)
+        try:
+            driver.wait(timeout=5, fail_fast=True)
 
-                assert mock_factory.call_count == 2
-                mock_discovery_class.assert_not_called()
-                assert not mock_discovery_resolver.called
-            finally:
-                driver.stop()
+            assert mock_factory.call_count == 2
+            mock_discovery_class.assert_not_called()
+            assert not mock_discovery_resolver.called
+        finally:
+            driver.stop()
 
     ready_connection.close.assert_called_once()
 
@@ -272,14 +273,12 @@ async def test_aio_driver_discovery_disabled_mock(
 
                 # Execute a dummy call to verify no discovery requests are made
                 try:
-                    try:
+                    with suppress(ydb.issues.Error):
                         await driver(ydb.issues.Error(TEST_ERROR), _apis.OperationService.Stub, "GetOperation")
-                    except ydb.issues.Error:
-                        pass  # Expected exception, we just want to ensure no discovery occurs
                 except Exception as e:
                     if "discovery is disabled" in str(e).lower():
                         raise  # If the error is related to discovery being disabled, re-raise it
-                    pass  # Other exceptions are expected as we're using mocks
+                    # Other exceptions are expected as we're using mocks
 
                 # Verify the mock wasn't called
                 assert not mock_aio_discovery_resolver.called, (

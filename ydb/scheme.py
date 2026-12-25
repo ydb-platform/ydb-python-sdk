@@ -1,10 +1,9 @@
-# -*- coding: utf-8 -*-
 import abc
 import enum
 from abc import abstractmethod
-from typing import Generic, TYPE_CHECKING
+from typing import TYPE_CHECKING, Generic
 
-from . import issues, operation, settings as settings_impl, _apis
+from . import _apis, issues, operation, settings as settings_impl
 from ._typing import DriverT
 
 if TYPE_CHECKING:
@@ -40,7 +39,7 @@ class SchemeEntryType(enum.IntEnum):
     STREAMING_QUERY = 26
 
     @classmethod
-    def _missing_(cls, value):
+    def _missing_(cls, value):  # noqa: ARG003 - Required callback signature.
         return cls.TYPE_UNSPECIFIED
 
     @staticmethod
@@ -115,7 +114,7 @@ class SchemeEntryType(enum.IntEnum):
         :param entry: A scheme entry to check
         :return: True if scheme entry is a directory or database and False otherwise
         """
-        return entry == SchemeEntryType.DATABASE or entry == SchemeEntryType.DIRECTORY
+        return entry in (SchemeEntryType.DATABASE, SchemeEntryType.DIRECTORY)
 
     @staticmethod
     def is_external_table(entry):
@@ -182,7 +181,7 @@ class SchemeEntryType(enum.IntEnum):
         return entry == SchemeEntryType.STREAMING_QUERY
 
 
-class SchemeEntry(object):
+class SchemeEntry:
     __slots__ = (
         "name",
         "owner",
@@ -333,7 +332,7 @@ class Directory(SchemeEntry):
         :param permissions: A list of permissions applied to this scheme entry
         :param children: A list of children
         """
-        super(Directory, self).__init__(name, owner, type, effective_permissions, permissions, 0, **kwargs)
+        super().__init__(name, owner, type, effective_permissions, permissions, 0, **kwargs)
         self.children = children
 
 
@@ -379,7 +378,7 @@ class DescribePathSettings(settings_impl.BaseRequestSettings):
 
 class ModifyPermissionsSettings(settings_impl.BaseRequestSettings):
     def __init__(self):
-        super(ModifyPermissionsSettings, self).__init__()
+        super().__init__()
         self._pb = _apis.ydb_scheme.ModifyPermissionsRequest()
 
     def grant_permissions(self, subject, permission_names):
@@ -410,7 +409,7 @@ class ModifyPermissionsSettings(settings_impl.BaseRequestSettings):
         return self._pb
 
 
-class Permissions(object):
+class Permissions:
     __slots__ = ("subject", "permission_names")
 
     def __init__(self, subject, permission_names):
@@ -487,7 +486,7 @@ def _wrap_list_directory_response(rpc_state, response):
     message = _apis.ydb_scheme.ListDirectoryResult()
     response.operation.result.Unpack(message)
     children = []
-    supported_items = set(i.value for i in SchemeEntryType)
+    supported_items = {i.value for i in SchemeEntryType}
     for children_item in message.children:
         if children_item.type not in supported_items:
             continue
@@ -543,7 +542,6 @@ class ISchemeClient(abc.ABC):
 
         :return: An operation if success or exception on case of failure
         """
-        pass
 
 
 class BaseSchemeClient(ISchemeClient, Generic[DriverT]):

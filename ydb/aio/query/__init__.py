@@ -1,6 +1,6 @@
 __all__ = [
-    "QuerySessionPool",
     "QuerySession",
+    "QuerySessionPool",
     "QueryTxContext",
 ]
 

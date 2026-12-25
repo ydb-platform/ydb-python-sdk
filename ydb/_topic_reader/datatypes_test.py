@@ -2,7 +2,6 @@ import asyncio
 import copy
 import functools
 from collections import deque
-from typing import List
 
 import pytest
 
@@ -40,10 +39,10 @@ class TestPartitionSession:
     async def test_ack_notify(
         self,
         session,
-        offsets_waited: List[int],
+        offsets_waited: list[int],
         notify_offset: int,
-        offsets_notified: List[int],
-        offsets_waited_rest: List[int],
+        offsets_notified: list[int],
+        offsets_waited_rest: list[int],
     ):
         notified = []
 
@@ -205,10 +204,10 @@ class TestPartitionSession:
     async def test_add_waiter(
         self,
         session,
-        original: List[PartitionSession.CommitAckWaiter],
+        original: list[PartitionSession.CommitAckWaiter],
         add: int,
         is_done: bool,
-        result: List[PartitionSession.CommitAckWaiter],
+        result: list[PartitionSession.CommitAckWaiter],
     ):
         session._ack_waiters = copy.deepcopy(original)
         res = session.add_waiter(add)

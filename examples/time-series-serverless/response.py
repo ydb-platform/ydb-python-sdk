@@ -1,15 +1,16 @@
 import json
+from typing import ClassVar
 
 
 class Response:
     status = 200
-    headers = {
+    headers: ClassVar = {
         "Content-type": "application/json",
     }
-    body = {}
+    body: ClassVar = {}
 
     def as_dict(self):
-        return dict(status=self.status, headers=self.headers, body=json.dumps(self.body))
+        return {"status": self.status, "headers": self.headers, "body": json.dumps(self.body)}
 
 
 class Ok(Response):

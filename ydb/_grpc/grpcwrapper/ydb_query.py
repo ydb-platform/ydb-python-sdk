@@ -1,23 +1,21 @@
-from dataclasses import dataclass
 import typing
-from typing import Optional
+from dataclasses import dataclass
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from ..v4.protos import ydb_query_pb2
+    from ydb._grpc.v4.protos import ydb_query_pb2
 else:
-    from ..common.protos import ydb_query_pb2
+    from ydb._grpc.common.protos import ydb_query_pb2
+
+from ydb import convert
 
 from . import ydb_query_public_types as public_types
-
 from .common_utils import (
     IFromProto,
     IFromPublic,
     IToProto,
     ServerStatus,
 )
-
-from ... import convert
 
 
 @dataclass
@@ -88,7 +86,7 @@ class BeginTransactionRequest(IToProto):
 
 @dataclass
 class BeginTransactionResponse(IFromProto["ydb_query_pb2.BeginTransactionResponse", "BeginTransactionResponse"]):
-    status: Optional[ServerStatus]
+    status: ServerStatus | None
     tx_meta: TransactionMeta
 
     @staticmethod
@@ -101,14 +99,14 @@ class BeginTransactionResponse(IFromProto["ydb_query_pb2.BeginTransactionRespons
 
 @dataclass
 class CommitTransactionResponse(IFromProto["ydb_query_pb2.CommitTransactionResponse", "CommitTransactionResponse"]):
-    status: Optional[ServerStatus]
-    commit_timestamp: Optional[public_types.VirtualTimestamp] = None
+    status: ServerStatus | None
+    commit_timestamp: public_types.VirtualTimestamp | None = None
 
     @staticmethod
     def from_proto(
         msg: ydb_query_pb2.CommitTransactionResponse,
-        database: Optional[str] = None,
-        endpoint: Optional[str] = None,
+        database: str | None = None,
+        endpoint: str | None = None,
     ) -> "CommitTransactionResponse":
         return CommitTransactionResponse(
             status=ServerStatus(msg.status, msg.issues),
@@ -126,7 +124,7 @@ class CommitTransactionResponse(IFromProto["ydb_query_pb2.CommitTransactionRespo
 class RollbackTransactionResponse(
     IFromProto["ydb_query_pb2.RollbackTransactionResponse", "RollbackTransactionResponse"]
 ):
-    status: Optional[ServerStatus]
+    status: ServerStatus | None
 
     @staticmethod
     def from_proto(msg: ydb_query_pb2.RollbackTransactionResponse) -> "RollbackTransactionResponse":
@@ -150,9 +148,9 @@ class QueryContent(IToProto):
 
 @dataclass
 class TransactionControl(IToProto):
-    begin_tx: Optional[TransactionSettings]
-    commit_tx: Optional[bool]
-    tx_id: Optional[str]
+    begin_tx: TransactionSettings | None
+    commit_tx: bool | None
+    tx_id: str | None
 
     def to_proto(self) -> ydb_query_pb2.TransactionControl:
         commit_tx = self.commit_tx if self.commit_tx is not None else False
@@ -172,16 +170,16 @@ class TransactionControl(IToProto):
 class ExecuteQueryRequest(IToProto):
     session_id: str
     query_content: QueryContent
-    tx_control: Optional[TransactionControl]
+    tx_control: TransactionControl | None
     concurrent_result_sets: bool
     exec_mode: int
     parameters: dict
     stats_mode: int
     schema_inclusion_mode: int
     result_set_format: int
-    arrow_format_settings: Optional[public_types.ArrowFormatSettings]
-    pool_id: Optional[str]
-    type_mapping: Optional[typing.Mapping] = None
+    arrow_format_settings: public_types.ArrowFormatSettings | None
+    pool_id: str | None
+    type_mapping: typing.Mapping | None = None
 
     def to_proto(self) -> ydb_query_pb2.ExecuteQueryRequest:
         tx_control = self.tx_control.to_proto() if self.tx_control is not None else self.tx_control

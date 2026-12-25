@@ -1,7 +1,7 @@
 import os
 
 
-class Config(object):
+class Config:
     _ydb_endpoint = os.getenv("YDB_ENDPOINT")
     _ydb_database = os.getenv("YDB_DATABASE")
     _ydb_path = os.getenv("YDB_PATH", "")

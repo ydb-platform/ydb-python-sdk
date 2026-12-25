@@ -1,8 +1,8 @@
+import asyncio
 import os
 
 import ydb
 import ydb.aio
-import asyncio
 
 
 async def execute_query(pool):
@@ -11,8 +11,8 @@ async def execute_query(pool):
         try:
             # wait for the session checkout to complete.
             session = await asyncio.wait_for(asyncio.wrap_future(session_holder), timeout=5)
-        except asyncio.TimeoutError:
-            raise ydb.SessionPoolEmpty()
+        except asyncio.TimeoutError as exc:
+            raise ydb.SessionPoolEmpty from exc
 
         return await asyncio.wrap_future(
             session.transaction().async_execute(

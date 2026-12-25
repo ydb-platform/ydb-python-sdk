@@ -137,7 +137,7 @@ class _TracingRegistry:
     def is_active(self) -> bool:
         return self._provider is not _NOOP_PROVIDER
 
-    def set_provider(self, provider: Optional[TracingProvider]) -> None:
+    def set_provider(self, provider: TracingProvider | None) -> None:
         self._provider = provider if provider is not None else _NOOP_PROVIDER
 
     def get_provider(self) -> TracingProvider:
@@ -146,7 +146,7 @@ class _TracingRegistry:
     def create_span(self, name, attributes=None, kind=None) -> Span:
         return self._provider.create_span(name, attributes, kind=kind)
 
-    def get_trace_metadata(self) -> Iterable[Tuple[str, str]]:
+    def get_trace_metadata(self) -> Iterable[tuple[str, str]]:
         return self._provider.get_trace_metadata()
 
 
@@ -161,7 +161,7 @@ def get_trace_metadata() -> List[Tuple[str, str]]:
 TRACING_SDK_BUILD_INFO = "ydb-sdk-tracing/0.1.0"
 
 
-def _tracing_build_info_tokens() -> List[str]:
+def _tracing_build_info_tokens() -> list[str]:
     """Tracing's contribution to the ``x-ydb-sdk-build-info`` header.
 
     Returns ``["ydb-sdk-tracing/0.1.0"]`` once a provider is installed, otherwise an

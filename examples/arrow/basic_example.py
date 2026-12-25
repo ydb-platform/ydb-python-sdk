@@ -1,20 +1,21 @@
-import ydb
 import pyarrow as pa
+
+import ydb
 
 
 def main():
     driver_config = ydb.DriverConfig(
         endpoint="grpc://localhost:2136",
         database="/local",
-        # credentials=ydb.credentials_from_env_variables(),
-        # root_certificates=ydb.load_ydb_root_certificate(),
+        # For authenticated connections, pass credentials from ydb.credentials_from_env_variables().
+        # For TLS, pass root certificates from ydb.load_ydb_root_certificate().
     )
 
     try:
         driver = ydb.Driver(driver_config)
         driver.wait(timeout=5)
-    except TimeoutError:
-        raise RuntimeError("Connect failed to YDB")
+    except TimeoutError as exc:
+        raise RuntimeError("Connect failed to YDB") from exc
 
     pool = ydb.QuerySessionPool(driver)
 

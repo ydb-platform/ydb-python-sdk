@@ -1,9 +1,9 @@
-# -*- coding: utf-8 -*-
-import typing
-import json
 import abc
-import os
 import base64
+import json
+import os
+import typing
+from http import HTTPStatus as _HTTPStatus
 
 requests: typing.Any
 try:
@@ -11,8 +11,11 @@ try:
 except ImportError:
     requests = None
 
-from ydb import credentials, tracing, issues  # noqa: E402
-from .token_source import TokenSource, FixedTokenSource, JwtTokenSource  # noqa: E402
+from ydb import credentials, issues, tracing  # noqa: E402
+
+from .token_source import FixedTokenSource, JwtTokenSource, TokenSource  # noqa: E402
+
+_ACCESS_TYPE_URN = "urn:ietf:params:oauth:token-type:access_token"
 
 # method -> is HMAC
 _supported_uppercase_jwt_algs = {
@@ -41,7 +44,7 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
         scope: typing.Union[typing.List[str], str, None] = None,
         resource: typing.Union[typing.List[str], str, None] = None,
         grant_type: str = "urn:ietf:params:oauth:grant-type:token-exchange",
-        requested_token_type: str = "urn:ietf:params:oauth:token-type:access_token",
+        requested_token_type: str = _ACCESS_TYPE_URN,
     ):
         self._token_endpoint = token_endpoint
         self._subject_token_source = subject_token_source
@@ -56,13 +59,13 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
             raise Exception("Oauth2 token exchange: no token endpoint specified")
 
     def _process_response_status_code(self, content: str, status_code: int):
-        if status_code == 403:
+        if status_code == _HTTPStatus.FORBIDDEN:
             raise issues.Unauthenticated(content)
-        if status_code >= 500:
+        if status_code >= _HTTPStatus.INTERNAL_SERVER_ERROR:
             raise issues.Unavailable(content)
-        if status_code >= 400:
+        if status_code >= _HTTPStatus.BAD_REQUEST:
             raise issues.BadRequest(content)
-        if status_code != 200:
+        if status_code != _HTTPStatus.OK:
             raise issues.Error(content)
 
     def _process_response_json(self, response_json):
@@ -71,18 +74,19 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
         token_type = response_json["token_type"]
         scope = response_json.get("scope")
         if token_type.lower() != "bearer":
-            raise Exception("Oauth2 token exchange: unsupported token type: {}".format(token_type))
+            error_message = f"Oauth2 token exchange: unsupported token type: {token_type}"
+            raise Exception(error_message)
         if expires_in <= 0:
-            raise Exception("Oauth2 token exchange: incorrect expiration time: {}".format(expires_in))
+            error_message = f"Oauth2 token exchange: incorrect expiration time: {expires_in}"
+            raise Exception(error_message)
         if scope and scope != self._get_scope_param():
-            raise Exception(
-                'Oauth2 token exchange: different scope. Expected: "{}", but got: "{}"'.format(
-                    self._get_scope_param(), scope
-                )
+            error_message = (
+                f'Oauth2 token exchange: different scope. Expected: "{self._get_scope_param()}", but got: "{scope}"'
             )
+            raise Exception(error_message)
         return {"access_token": "Bearer " + access_token, "expires_in": expires_in}
 
-    def _get_scope_param(self) -> typing.Optional[str]:
+    def _get_scope_param(self) -> str | None:
         if self._scope is None:
             return None
         if isinstance(self._scope, str):
@@ -116,7 +120,7 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
     @classmethod
     def _jwt_token_source_from_config(cls, cfg_json):
         signing_method = cls._required_string_from_config(cfg_json, "alg")
-        is_hmac = _supported_uppercase_jwt_algs.get(signing_method.upper(), None)
+        is_hmac = _supported_uppercase_jwt_algs.get(signing_method.upper())
         if is_hmac is not None:  # we know this method => do uppercase
             signing_method = signing_method.upper()
         private_key = cls._required_string_from_config(cfg_json, "private-key")
@@ -146,14 +150,16 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
         if value is None:
             return None
         if not isinstance(value, dict):
-            raise Exception('Key "{}" is expected to be a json map'.format(key_name))
+            error_message = f'Key "{key_name}" is expected to be a json map'
+            raise Exception(error_message)
 
         source_type = cls._required_string_from_config(value, "type")
         if source_type.upper() == "FIXED":
             return cls._fixed_token_source_from_config(value)
         if source_type.upper() == "JWT":
             return cls._jwt_token_source_from_config(value)
-        raise Exception('"{}": unknown token source type: "{}"'.format(key_name, source_type))
+        error_message = f'"{key_name}": unknown token source type: "{source_type}"'
+        raise Exception(error_message)
 
     @classmethod
     def _list_of_strings_or_single_from_config(cls, cfg_json, key_name):
@@ -163,20 +169,20 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
         if isinstance(value, list):
             for val in value:
                 if not isinstance(val, str) or not val:
-                    raise Exception(
-                        'Key "{}" is expected to be a single string or list of nonempty strings'.format(key_name)
-                    )
+                    error_message = f'Key "{key_name}" is expected to be a single string or list of nonempty strings'
+                    raise Exception(error_message)
             return value
-        else:
-            if isinstance(value, str):
-                return value
-            raise Exception('Key "{}" is expected to be a single string or list of nonempty strings'.format(key_name))
+        if isinstance(value, str):
+            return value
+        error_message = f'Key "{key_name}" is expected to be a single string or list of nonempty strings'
+        raise Exception(error_message)
 
     @classmethod
     def _required_string_from_config(cls, cfg_json, key_name):
         value = cfg_json.get(key_name, None)
         if value is None or not isinstance(value, str) or not value:
-            raise Exception('Key "{}" is expected to be a nonempty string'.format(key_name))
+            error_message = f'Key "{key_name}" is expected to be a nonempty string'
+            raise Exception(error_message)
         return value
 
     @classmethod
@@ -185,16 +191,18 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
         if value is None:
             return default_value
         if not isinstance(value, str):
-            raise Exception('Key "{}" is expected to be a string'.format(key_name))
+            error_message = f'Key "{key_name}" is expected to be a string'
+            raise Exception(error_message)
         return value
 
     @classmethod
-    def _duration_seconds_from_config(cls, cfg_json, key_name, default_value):
+    def _duration_seconds_from_config(cls, cfg_json, key_name, default_value):  # noqa: C901
         value = cfg_json.get(key_name, None)
         if value is None:
             return default_value
         if not isinstance(value, str):
-            raise Exception('Key "{}" is expected to be a string'.format(key_name))
+            error_message = f'Key "{key_name}" is expected to be a string'
+            raise Exception(error_message)
         multiplier = 1
         if value.endswith("s"):
             multiplier = 1
@@ -219,7 +227,8 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
             value = value[:-2]
         f = float(value)
         if f < 0.0:
-            raise Exception("{}: negative duration is not allowed".format(value))
+            error_message = f"{value}: negative duration is not allowed"
+            raise Exception(error_message)
         return int(f * multiplier)
 
     @classmethod
@@ -260,7 +269,7 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
                                         subject_token_type/actor_token_type parameter
                                         in token exchange request (https://www.rfc-editor.org/rfc/rfc8693)
         """
-        with open(os.path.expanduser(cfg_file), "r") as r:
+        with open(os.path.expanduser(cfg_file)) as r:  # noqa: PTH111, PTH123 - Accept bytes paths.
             cfg = r.read()
 
         return cls.from_content(cfg, iam_endpoint=iam_endpoint)
@@ -270,12 +279,10 @@ class Oauth2TokenExchangeCredentialsBase(abc.ABC):
         try:
             cfg_json = json.loads(cfg)
         except Exception as ex:
-            raise Exception("Failed to parse json config: {}".format(ex))
+            error_message = f"Failed to parse json config: {ex}"
+            raise Exception(error_message)
 
-        if iam_endpoint is not None:
-            token_endpoint = iam_endpoint
-        else:
-            token_endpoint = cfg_json.get("token-endpoint", "")
+        token_endpoint = iam_endpoint if iam_endpoint is not None else cfg_json.get("token-endpoint", "")
 
         subject_token_source = cls._token_source_from_config(cfg_json, "subject-credentials")
         actor_token_source = cls._token_source_from_config(cfg_json, "actor-credentials")
@@ -311,10 +318,10 @@ class Oauth2TokenExchangeCredentials(credentials.AbstractExpiringTokenCredential
         scope: typing.Union[typing.List[str], str, None] = None,
         resource: typing.Union[typing.List[str], str, None] = None,
         grant_type: str = "urn:ietf:params:oauth:grant-type:token-exchange",
-        requested_token_type: str = "urn:ietf:params:oauth:token-type:access_token",
+        requested_token_type: str = _ACCESS_TYPE_URN,
         tracer=None,
     ):
-        super(Oauth2TokenExchangeCredentials, self).__init__(tracer)
+        super().__init__(tracer)
         Oauth2TokenExchangeCredentialsBase.__init__(
             self,
             token_endpoint,

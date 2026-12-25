@@ -1,13 +1,12 @@
-# -*- coding: utf-8 -*-
-from __future__ import print_function
 import os
+from concurrent.futures import TimeoutError as FutureTimeoutError
 
-import ydb
-from concurrent.futures import TimeoutError
 import sample_data
 
+import ydb
 
-class SchoolsPaginated(object):
+
+class SchoolsPaginated:
     def __init__(self, session, path, limit):
         self.session = session
         self.path = path
@@ -15,8 +14,8 @@ class SchoolsPaginated(object):
         self.last_city = None
         self.last_number = None
 
-        next_page_query = """
-        PRAGMA TablePathPrefix("{path}");
+        next_page_query = f"""
+        PRAGMA TablePathPrefix("{self.path}");
 
         DECLARE $limit AS Uint32;
         DECLARE $lastCity AS Utf8;
@@ -38,20 +37,20 @@ class SchoolsPaginated(object):
 
         $Union = (SELECT * FROM $Part1 UNION ALL SELECT * FROM $Part2);
         SELECT * FROM $Union ORDER BY `city`, `number` LIMIT $limit;
-        """.format(path=self.path)
+        """
 
         self.prepared_next_page_query = self.session.prepare(next_page_query)
 
     def get_first_page(self):
-        query = """
-        PRAGMA TablePathPrefix("{path}");
+        query = f"""
+        PRAGMA TablePathPrefix("{self.path}");
 
         DECLARE $limit AS Uint32;
 
         SELECT * FROM schools
         ORDER BY `city`, `number`
         LIMIT $limit;
-        """.format(path=self.path)
+        """
         prepared_query = self.session.prepare(query)
         result_sets = self.session.transaction(ydb.SerializableReadWrite()).execute(
             prepared_query, {"$limit": self.limit}, commit_tx=True
@@ -72,10 +71,9 @@ class SchoolsPaginated(object):
 
     def pages(self):
         while True:
-            if self.last_city is None or self.last_number is None:
-                result = self.get_first_page()
-            else:
-                result = self.get_next_page()
+            result = (
+                self.get_first_page() if self.last_city is None or self.last_number is None else self.get_next_page()
+            )
             if not result.rows:
                 return
             last_row = result.rows[-1]
@@ -94,8 +92,8 @@ def run(endpoint, database, path):
     try:
         driver = ydb.Driver(driver_config)
         driver.wait(timeout=5)
-    except TimeoutError:
-        raise RuntimeError("Connect failed to YDB")
+    except FutureTimeoutError as exc:
+        raise RuntimeError("Connect failed to YDB") from exc
 
     try:
         session = driver.table_client.session().create()
@@ -105,9 +103,9 @@ def run(endpoint, database, path):
         page_num = 0
         for page in SchoolsPaginated(session, db_path, limit=3).pages():
             page_num = page_num + 1
-            print("-- page: {} --".format(page_num))
+            print(f"-- page: {page_num} --")
             for row in page.rows:
-                print("{} | {} | {}".format(row.city, row.number, row.address))
+                print(f"{row.city} | {row.number} | {row.address}")
 
     finally:
         driver.stop()

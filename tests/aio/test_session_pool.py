@@ -1,7 +1,9 @@
 import asyncio
+from contextlib import suppress
 from types import SimpleNamespace
 
 import pytest
+
 import ydb
 
 
@@ -137,10 +139,8 @@ async def test_min_size_feature(driver):
 async def test_no_session_leak(driver, docker_project):
     pool = ydb.aio.SessionPool(driver, 1)
     docker_project.stop()
-    try:
+    with suppress(ydb.Error):
         await pool.acquire(timeout=0.5)
-    except ydb.Error:
-        pass
     assert pool._active_count == 0
 
     docker_project.start()

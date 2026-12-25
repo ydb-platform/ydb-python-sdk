@@ -24,7 +24,7 @@ class TableRunner(BaseRunner):
 
         self.logger.info("Creating table: %s", table_name)
 
-        INSERT_ROWS_TEMPLATE = """
+        insert_rows_template = """
         DECLARE $items AS List<Struct<
             object_id: Uint64,
             payload_str: Utf8,
@@ -61,7 +61,7 @@ class TableRunner(BaseRunner):
                 settings=ydb.BaseRequestSettings().with_timeout(timeout),
             )
 
-            return session.prepare(INSERT_ROWS_TEMPLATE.format(table_name))
+            return session.prepare(insert_rows_template.format(table_name))
 
         def insert_rows(pool, prepared, data, timeout):
             def transaction(session: ydb.table.Session):
@@ -99,7 +99,7 @@ class TableRunner(BaseRunner):
         assert self.driver is not None, "Driver is not initialized. Call set_driver() before running."
         session = self.driver.table_client.session().create()
         result = session.transaction().execute(
-            "SELECT MAX(`object_id`) as max_id FROM `{}`".format(table_name),
+            f"SELECT MAX(`object_id`) as max_id FROM `{table_name}`",
             commit_tx=True,
         )
         max_id = result[0].rows[0]["max_id"]
@@ -123,7 +123,7 @@ class TableRunner(BaseRunner):
         table_name = path.join(args.db, args.table_name)
 
         async with ydb.aio.QuerySessionPool(self.driver) as pool:
-            result = await pool.execute_with_retries("SELECT MAX(`object_id`) as max_id FROM `{}`".format(table_name))
+            result = await pool.execute_with_retries(f"SELECT MAX(`object_id`) as max_id FROM `{table_name}`")
         max_id = result[0].rows[0]["max_id"]
         self.logger.info("Max ID: %s", max_id)
 

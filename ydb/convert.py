@@ -1,10 +1,10 @@
-# -*- coding: utf-8 -*-
 import copy
 import decimal
 import typing
+
 from google.protobuf import struct_pb2
 
-from . import issues, models, types, _apis
+from . import _apis, issues, models, types
 
 _SHIFT_BIT_COUNT = 64
 _SHIFT = 2**64
@@ -42,7 +42,7 @@ class _DotDict(dict):
     __slots__ = ("__dict__",)
 
     def __init__(self, *args, **kwargs):
-        super(_DotDict, self).__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs)
 
     def __getattr__(self, item):
         try:
@@ -60,9 +60,9 @@ def _pb_to_decimal(type_pb, value_pb, table_client_settings):
     int128_value = value_pb.low_128 + (hi << _SHIFT_BIT_COUNT)
     if int128_value == _DecimalNanRepr:
         return decimal.Decimal("Nan")
-    elif int128_value == _DecimalInfRepr:
+    if int128_value == _DecimalInfRepr:
         return decimal.Decimal("Inf")
-    elif int128_value == _DecimalSignedInfRepr:
+    if int128_value == _DecimalSignedInfRepr:
         return decimal.Decimal("-Inf")
 
     scale = type_pb.decimal_type.scale
@@ -98,7 +98,7 @@ def _pb_to_list(type_pb, value_pb, table_client_settings):
 def _pb_to_tuple(type_pb, value_pb, table_client_settings):
     return tuple(
         _to_native_value(item_type, item_value, table_client_settings)
-        for item_type, item_value in zip(type_pb.tuple_type.elements, value_pb.items)
+        for item_type, item_value in zip(type_pb.tuple_type.elements, value_pb.items, strict=False)
     )
 
 
@@ -117,7 +117,7 @@ class _Struct(_DotDict):
 
 def _pb_to_struct(type_pb, value_pb, table_client_settings):
     result = _Struct()
-    for member, item in zip(type_pb.struct_type.members, value_pb.items):
+    for member, item in zip(type_pb.struct_type.members, value_pb.items, strict=False):
         result[member.name] = _to_native_value(member.type, item, table_client_settings)
     return result
 
@@ -147,7 +147,7 @@ def _to_native_value(type_pb, value_pb, table_client_settings=None):
 def _decimal_to_int128(value_type, value):
     if value.is_nan():
         return _DecimalNanRepr
-    elif value.is_infinite():
+    if value.is_infinite():
         if value.is_signed():
             return _DecimalSignedInfRepr
         return _DecimalInfRepr
@@ -190,19 +190,20 @@ class _ModelSerializationError(models.ModelConversionError):
     def __str__(self):
         type_pb = models._unwrap_optional_proto(self.type_pb)
         kind = type_pb.WhichOneof("type")
-        if kind in ("type_id", "decimal_type"):
-            target = str(type_to_native(type_pb))
-        else:
-            target = kind.removesuffix("_type").capitalize()
+        target = (
+            str(type_to_native(type_pb))
+            if kind in ("type_id", "decimal_type")
+            else kind.removesuffix("_type").capitalize()
+        )
         return f"Failed to serialize {self.path.lstrip('.')} as {target}: {self.cause}"
 
 
 def _reraise_serialization_error(error, model_context, path, type_pb):
     if isinstance(error, _ModelSerializationError):
         error.path = path + error.path
-        raise
+        raise  # noqa: PLE0704 - Called from an active exception handler.
     if not model_context:
-        raise
+        raise  # noqa: PLE0704 - Called from an active exception handler.
     raise _ModelSerializationError(path, type_pb, error) from error
 
 
@@ -246,7 +247,7 @@ def _list_to_pb(type_pb, value, model_context=None):
 
 def _tuple_to_pb(type_pb, value, model_context=None):
     value_pb = _apis.ydb_value.Value()
-    for element_type, element_value in zip(type_pb.tuple_type.elements, value):
+    for element_type, element_value in zip(type_pb.tuple_type.elements, value, strict=False):
         value_item_proto = value_pb.items.add()
         try:
             value_item_proto.MergeFrom(_from_native_value(element_type, element_value, model_context))
@@ -369,9 +370,7 @@ def parameters_to_pb(parameters_types, parameters_values):
     for name, type_pb in parameters_types.items():
         result = _apis.ydb_value.TypedValue()
         ttype = type_pb
-        if isinstance(type_pb, types.AbstractTypeBuilder):
-            ttype = type_pb.proto
-        elif isinstance(type_pb, types.PrimitiveType):
+        if isinstance(type_pb, (types.AbstractTypeBuilder, types.PrimitiveType)):
             ttype = type_pb.proto
         result.type.MergeFrom(ttype)
         result.value.MergeFrom(_from_native_value(ttype, parameters_values[name]))
@@ -379,13 +378,14 @@ def parameters_to_pb(parameters_types, parameters_values):
     return param_values_pb
 
 
-def query_parameters_to_pb(parameters, type_mapping=None):
+def query_parameters_to_pb(parameters, type_mapping=None):  # noqa: C901
     if parameters is None or not parameters:
         return {}
 
     type_mapping = type_mapping or None
     result = {}
-    for name, value in parameters.items():
+    for name, parameter in parameters.items():
+        value = parameter
         model_context = None
         if isinstance(value, models.ModelValue):
             model_context = _EXPLICIT_MODEL
@@ -488,7 +488,7 @@ def _detach_columns(columns):
 _ModelT = typing.TypeVar("_ModelT")
 
 
-class _ResultSet(object):
+class _ResultSet:
     __slots__ = (
         "columns",
         "rows",
@@ -574,7 +574,8 @@ class _ResultSet(object):
 
         for row_proto in message.rows:
             row = _Row(column_names)
-            for name, value, column_info in zip(column_names, row_proto.items, column_parsers):
+            for name, item, column_info in zip(column_names, row_proto.items, column_parsers, strict=False):
+                value = item
                 v_type = value.WhichOneof("value")
                 if v_type == "null_flag_value":
                     row[name] = None
@@ -588,15 +589,15 @@ class _ResultSet(object):
                 row[name] = column_parser(unwrapped_type, value, table_client_settings)
             rows.append(row)
 
-        from ydb.query import QueryResultSetFormat, ArrowFormatMeta
+        from ydb.query import ArrowFormatMeta, QueryResultSetFormat
 
-        result_format = message.format if message.format else QueryResultSetFormat.VALUE
+        result_format = message.format or QueryResultSetFormat.VALUE
 
         arrow_meta = None
         if message.HasField("arrow_format_meta"):
             arrow_meta = ArrowFormatMeta.from_proto(message.arrow_format_meta)
 
-        data = message.data if message.data else None
+        data = message.data or None
 
         return cls(
             _detach_columns(message.columns),
@@ -612,19 +613,19 @@ class _ResultSet(object):
 
     @classmethod
     def lazy_from_message(cls, message, table_client_settings=None, snapshot=None, type_mapping=None):
-        from ydb.query import QueryResultSetFormat, ArrowFormatMeta
+        from ydb.query import ArrowFormatMeta, QueryResultSetFormat
 
         # No _detach_columns here on purpose: _LazyRows defers parsing and keeps
         # message.rows, so the source arena is pinned regardless — detaching the
         # schema would only add a copy without freeing anything.
         rows = _LazyRows(message.rows, table_client_settings, message.columns)
-        result_format = message.format if message.format else QueryResultSetFormat.VALUE
+        result_format = message.format or QueryResultSetFormat.VALUE
 
         arrow_meta = None
         if message.HasField("arrow_format_meta"):
             arrow_meta = ArrowFormatMeta.from_proto(message.arrow_format_meta)
 
-        data = message.data if message.data else None
+        data = message.data or None
         return cls(
             message.columns, rows, message.truncated, snapshot, None, result_format, arrow_meta, data, type_mapping
         )
@@ -644,7 +645,7 @@ class _ResultSetsAccumulator:
     result sets.
     """
 
-    __slots__ = ("result_sets", "_by_index")
+    __slots__ = ("_by_index", "result_sets")
 
     def __init__(self):
         self.result_sets = []
@@ -684,20 +685,19 @@ class _Row(_DotDict):
     __slots__ = ("_columns",)
 
     def __init__(self, columns):
-        super(_Row, self).__init__()
+        super().__init__()
         self._columns = columns
 
     def __getitem__(self, key):
         if isinstance(key, int):
             return self[self._columns[key]]
-        elif isinstance(key, slice):
+        if isinstance(key, slice):
             return tuple(self[name] for name in self._columns[key])
-        else:
-            return super(_Row, self).__getitem__(key)
+        return super().__getitem__(key)
 
 
 class _LazyRowItem:
-    __slots__ = ["_item", "_type", "_table_client_settings", "_processed", "_parser"]
+    __slots__ = ["_item", "_parser", "_processed", "_table_client_settings", "_type"]
 
     def __init__(self, proto_item, proto_type, table_client_settings, parser):
         self._item = proto_item
@@ -717,10 +717,10 @@ class _LazyRow(_DotDict):
     __slots__ = ("_columns",)
 
     def __init__(self, columns, proto_row, table_client_settings, parsers):
-        super(_LazyRow, self).__init__()
+        super().__init__()
         self._columns = columns
-        for i, (column, row_item) in enumerate(zip(self._columns, proto_row.items)):
-            super(_LazyRow, self).__setitem__(
+        for i, (column, row_item) in enumerate(zip(self._columns, proto_row.items, strict=False)):
+            super().__setitem__(
                 column.name,
                 _LazyRowItem(row_item, column.type, table_client_settings, parsers[i]),
             )
@@ -731,16 +731,15 @@ class _LazyRow(_DotDict):
     def __getitem__(self, key):
         if isinstance(key, int):
             return self[self._columns[key].name]
-        elif isinstance(key, slice):
-            return tuple(map(lambda x: self[x.name], self._columns[key]))
-        else:
-            return super(_LazyRow, self).__getitem__(key).get()
+        if isinstance(key, slice):
+            return tuple(self[column.name] for column in self._columns[key])
+        return super().__getitem__(key).get()
 
     def __iter__(self):
-        return super(_LazyRow, self).__iter__()
+        return super().__iter__()
 
     def __next__(self):
-        return super(_LazyRow, self).__next__().get()
+        return super().__next__().get()
 
     def next(self):
         return self.__next__()
@@ -777,16 +776,16 @@ class _LazyRows:
             )
 
     def __iter__(self):
-        for row in self.fetchmany(len(self)):
+        for row in self.fetchmany(len(self)):  # noqa: UP028 - Do not forward send or throw to the inner iterator.
             yield row
 
     def fetchall(self):
-        for row in self:
+        for row in self:  # noqa: UP028 - Do not forward send or throw to the inner iterator.
             yield row
 
 
 class _LazyParser:
-    __slots__ = ["_columns", "_column_index", "_prepared"]
+    __slots__ = ["_column_index", "_columns", "_prepared"]
 
     def __init__(self, columns, column_index):
         self._columns = columns
@@ -809,9 +808,9 @@ class ResultSets(list):
 
         result_sets = []
         initializer = _ResultSet.from_message if not make_lazy else _ResultSet.lazy_from_message
-        for result_set in result_sets_pb:
-            result_set = initializer(result_set, table_client_settings, type_mapping=type_mapping)
+        for result_proto in result_sets_pb:
+            result_set = initializer(result_proto, table_client_settings, type_mapping=type_mapping)
             if result_set.truncated and not allow_truncated_result:
                 raise issues.TruncatedResponseError("Response for the request was truncated by server")
             result_sets.append(result_set)
-        super(ResultSets, self).__init__(result_sets)
+        super().__init__(result_sets)

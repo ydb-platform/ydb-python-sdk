@@ -1,7 +1,9 @@
 import abc
 from abc import abstractmethod
+
+from ydb import issues, operation
+
 from . import _apis
-from .. import issues, operation
 
 
 class IDynamicConfigClient(abc.ABC):
@@ -26,7 +28,7 @@ class IDynamicConfigClient(abc.ABC):
         pass
 
 
-class DynamicConfig(object):
+class DynamicConfig:
     __slots__ = ("version", "cluster", "config")
 
     def __init__(self, version, cluster, config, *args, **kwargs):
@@ -35,8 +37,8 @@ class DynamicConfig(object):
         self.config = config
 
 
-class NodeLabels(object):
-    __slots__ = "labels"
+class NodeLabels:
+    __slots__ = "labels"  # noqa: PLC0205 - Preserve the public __slots__ value.
 
     def __init__(self, labels, *args, **kwargs):
         self.labels = labels
@@ -59,8 +61,7 @@ def _set_config_request_factory(config, dry_run, allow_unknown_fields):
 
 
 def _get_config_request_factory():
-    request = _apis.ydb_dynamic_config.GetConfigRequest()
-    return request
+    return _apis.ydb_dynamic_config.GetConfigRequest()
 
 
 def _get_node_labels_request_factory(node_id):
@@ -85,7 +86,7 @@ def _wrap_get_config_response(rpc_state, response):
 
 def _wrap_node_labels(labels_pb, node_labels_cls=None, *args, **kwargs):
     node_labels_cls = NodeLabels if node_labels_cls is None else node_labels_cls
-    return node_labels_cls(dict([(entry.label, entry.value) for entry in labels_pb.labels]), *args, **kwargs)
+    return node_labels_cls({entry.label: entry.value for entry in labels_pb.labels}, *args, **kwargs)
 
 
 def _wrap_get_node_labels_response(rpc_state, response):

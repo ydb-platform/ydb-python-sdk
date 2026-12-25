@@ -7,9 +7,11 @@ import os
 import random
 import time
 import uuid
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Dict, Optional, Tuple
+from typing import Any
 
 import ydb
 from ydb.opentelemetry import enable_metrics
@@ -115,9 +117,9 @@ def _publish_run_id(run_id: str, run_id_file: str, ready_file: str) -> None:
     if run_id_file:
         target = Path(run_id_file)
         target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name("%s.%s.tmp" % (target.name, uuid.uuid4().hex))
-        temporary.write_text("%s\n" % run_id, encoding="utf-8")
-        os.replace(temporary, target)
+        temporary = target.with_name(f"{target.name!s}.{uuid.uuid4().hex!s}.tmp")
+        temporary.write_text(f"{run_id!s}\n", encoding="utf-8")
+        temporary.replace(target)
 
     if ready_file:
         target = Path(ready_file)
@@ -127,7 +129,7 @@ def _publish_run_id(run_id: str, run_id_file: str, ready_file: str) -> None:
 
 async def _await_with_background(
     awaitable: Awaitable[Any],
-    background_tasks: Dict[asyncio.Task, str],
+    background_tasks: dict[asyncio.Task, str],
 ) -> Any:
     operation_task = asyncio.ensure_future(awaitable)
     try:
@@ -154,15 +156,18 @@ async def _raise_background_failure(task: asyncio.Task, name: str) -> None:
     try:
         await task
     except asyncio.CancelledError as error:
-        raise RuntimeError("%s was cancelled unexpectedly" % name) from error
+        error_message = f"{name!s} was cancelled unexpectedly"
+        raise RuntimeError(error_message) from error
     except Exception as error:
-        raise RuntimeError("%s failed" % name) from error
-    raise RuntimeError("%s stopped unexpectedly" % name)
+        error_message = f"{name!s} failed"
+        raise RuntimeError(error_message) from error
+    error_message = f"{name!s} stopped unexpectedly"
+    raise RuntimeError(error_message)
 
 
 async def _cancel_background_tasks(
-    background_tasks: Dict[asyncio.Task, str],
-    excluded_task: Optional[asyncio.Task] = None,
+    background_tasks: dict[asyncio.Task, str],
+    excluded_task: asyncio.Task | None = None,
     raise_failures: bool = False,
 ) -> None:
     tasks = [(task, name) for task, name in background_tasks.items() if task is not excluded_task]
@@ -176,12 +181,12 @@ async def _cancel_background_tasks(
         return
     if unexpectedly_done:
         await _raise_background_failure(*unexpectedly_done[0])
-    for (task, name), result in zip(tasks, results):
+    for (task, name), result in zip(tasks, results, strict=False):
         if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
             await _raise_background_failure(task, name)
 
 
-async def _load_steps(config: LoadConfig) -> AsyncIterator[Tuple[int, str, int]]:
+async def _load_steps(config: LoadConfig) -> AsyncIterator[tuple[int, str, int]]:
     pattern = (
         (config.peak_rps, "Peak", config.peak_duration),
         (config.medium_rps, "Medium down", config.medium_duration),
@@ -213,7 +218,7 @@ async def _worker(
         try:
             await pool.execute_with_retries(query)
         except Exception as exc:
-            print("Load operation failed: %s" % exc)
+            print(f"Load operation failed: {exc!s}")
         finally:
             queue.task_done()
 
@@ -241,18 +246,14 @@ async def _error_worker(pool: ydb.aio.QuerySessionPool, config: LoadConfig, stop
     next_tick = time.monotonic()
 
     while not stop.is_set():
-        try:
+        with suppress(ydb.SchemeError):
             await pool.execute_with_retries(config.error_query)
-        except ydb.SchemeError:
-            pass
 
         next_tick += interval
         delay = next_tick - time.monotonic()
         if delay > 0:
-            try:
+            with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=delay)
-            except asyncio.TimeoutError:
-                pass
         else:
             await asyncio.sleep(0)
 
@@ -286,10 +287,8 @@ async def _pool_pressure_worker(driver: ydb.aio.Driver, config: LoadConfig, stop
     ) as pool:
         while not stop.is_set():
             await _pressure_round(pool, config)
-            try:
+            with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=config.pressure_interval)
-            except asyncio.TimeoutError:
-                pass
 
 
 async def _session_churn_worker(driver: ydb.aio.Driver, config: LoadConfig, stop: asyncio.Event) -> None:
@@ -300,10 +299,8 @@ async def _session_churn_worker(driver: ydb.aio.Driver, config: LoadConfig, stop
         async with ydb.aio.QuerySessionPool(driver, size=1, name="session-churn") as pool:
             await pool.execute_with_retries("SELECT 1 AS value")
 
-        try:
+        with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=config.session_churn_interval)
-        except asyncio.TimeoutError:
-            pass
 
 
 async def _retry_probe_worker(config: LoadConfig, stop: asyncio.Event) -> None:
@@ -321,14 +318,12 @@ async def _retry_probe_worker(config: LoadConfig, stop: asyncio.Event) -> None:
                 raise ydb.Aborted("load-tank retry probe")
 
         await ydb.retry_operation_async(transient_failure, retry_settings)
-        try:
+        with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=config.retry_probe_interval)
-        except asyncio.TimeoutError:
-            pass
 
 
 def _topic_payload(sequence_number: int, size: int) -> bytes:
-    prefix = "%s:%s" % (sequence_number, time.time_ns())
+    prefix = f"{sequence_number!s}:{time.time_ns()!s}"
     return prefix.encode("ascii").ljust(max(size, 1), b"x")[: max(size, 1)]
 
 
@@ -343,10 +338,8 @@ async def _topic_writer(writer, config: LoadConfig, stop: asyncio.Event) -> None
         next_tick += interval
         delay = next_tick - time.monotonic()
         if delay > 0:
-            try:
+            with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=delay)
-            except asyncio.TimeoutError:
-                pass
         else:
             await asyncio.sleep(0)
 
@@ -359,10 +352,8 @@ async def _topic_reader(reader, config: LoadConfig, stop: asyncio.Event) -> None
             continue
 
         if config.topic_read_delay > 0:
-            try:
+            with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=config.topic_read_delay)
-            except asyncio.TimeoutError:
-                pass
         await reader.commit_with_ack(message)
 
 
@@ -370,7 +361,7 @@ async def _topic_stream_worker(driver: ydb.aio.Driver, config: LoadConfig, stop:
     if config.topic_write_rps <= 0:
         return
 
-    topic_path = "%s/otel-load-%s" % (config.database.rstrip("/"), uuid.uuid4().hex)
+    topic_path = f"{config.database.rstrip('/')!s}/otel-load-{uuid.uuid4().hex!s}"
     consumer = "load-tank-consumer"
     await driver.topic_client.create_topic(
         topic_path,
@@ -379,31 +370,28 @@ async def _topic_stream_worker(driver: ydb.aio.Driver, config: LoadConfig, stop:
         consumers=[consumer],
     )
     print(
-        "Topic stream: path=%s writer=%s RPS reader_delay=%ss message_size=%sB partitions=%s"
-        % (
-            topic_path,
-            config.topic_write_rps,
-            config.topic_read_delay,
-            config.topic_message_size,
-            config.topic_partitions,
-        )
+        f"Topic stream: path={topic_path!s} writer={config.topic_write_rps!s} RPS reader_delay="
+        f"{config.topic_read_delay!s}s message_size={config.topic_message_size!s}B partitions="
+        f"{config.topic_partitions!s}"
     )
 
     try:
-        async with driver.topic_client.writer(topic_path, codec=ydb.TopicCodec.GZIP) as writer:
-            async with driver.topic_client.reader(
+        async with (
+            driver.topic_client.writer(topic_path, codec=ydb.TopicCodec.GZIP) as writer,
+            driver.topic_client.reader(
                 topic_path,
                 consumer,
                 reader_name=config.topic_reader_name,
-            ) as reader:
-                writer_task = asyncio.create_task(_topic_writer(writer, config, stop))
-                reader_task = asyncio.create_task(_topic_reader(reader, config, stop))
-                try:
-                    await asyncio.gather(writer_task, reader_task)
-                finally:
-                    writer_task.cancel()
-                    reader_task.cancel()
-                    await asyncio.gather(writer_task, reader_task, return_exceptions=True)
+            ) as reader,
+        ):
+            writer_task = asyncio.create_task(_topic_writer(writer, config, stop))
+            reader_task = asyncio.create_task(_topic_reader(reader, config, stop))
+            try:
+                await asyncio.gather(writer_task, reader_task)
+            finally:
+                writer_task.cancel()
+                reader_task.cancel()
+                await asyncio.gather(writer_task, reader_task, return_exceptions=True)
     finally:
         await driver.topic_client.drop_topic(topic_path)
 
@@ -412,28 +400,30 @@ async def _topic_error_probe(config: LoadConfig) -> None:
     if config.topic_error_probe_seconds <= 0:
         return
 
-    topic_path = "%s/otel-unreachable" % config.database.rstrip("/")
+    topic_path = f"{config.database.rstrip('/')!s}/otel-unreachable"
     try:
-        async with ydb.aio.Driver(
-            endpoint=config.topic_error_probe_endpoint,
-            database=config.database,
-            disable_discovery=True,
-        ) as driver:
-            async with driver.topic_client.reader(
+        async with (
+            ydb.aio.Driver(
+                endpoint=config.topic_error_probe_endpoint,
+                database=config.database,
+                disable_discovery=True,
+            ) as driver,
+            driver.topic_client.reader(
                 topic_path,
                 "load-tank-error-probe",
                 reader_name="load-tank-topic-error-probe",
-            ) as reader:
-                await asyncio.wait_for(reader.wait_message(), timeout=config.topic_error_probe_seconds)
+            ) as reader,
+        ):
+            await asyncio.wait_for(reader.wait_message(), timeout=config.topic_error_probe_seconds)
     except ydb.SchemeError as error:
-        print("Topic error probe produced the expected session failure: %s" % type(error).__name__)
+        print(f"Topic error probe produced the expected session failure: {type(error).__name__!s}")
     except asyncio.TimeoutError as error:
         raise RuntimeError("Topic error probe did not produce SCHEME_ERROR before its timeout") from error
     else:
         raise RuntimeError("Topic error probe unexpectedly received a message")
 
 
-async def main() -> None:
+async def main() -> None:  # noqa: C901, PLR0912, PLR0915
     from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics._internal.export import PeriodicExportingMetricReader
@@ -455,40 +445,18 @@ async def main() -> None:
     enable_metrics(meter_provider)
 
     print(
-        "=== YDB Python SDK load tank ===\n"
-        "    run_id=%s total=%ss workers=%s pool_size=%s query=%r error_rps=%s\n"
-        "    pressure_pool_size=%s pressure_workers=%s pressure_timeout=%ss session_churn_interval=%ss\n"
-        "    retry_probe_interval=%ss retry_probe_failures=%s\n"
-        "    topic_write_rps=%s topic_read_delay=%ss topic_message_size=%sB topic_partitions=%s\n"
-        "    topic_error_probe=%ss at %s\n"
-        "    pattern: Peak(%s rps, %ss) -> Medium(%s rps, %ss) -> "
-        "Min(%s rps, %ss) -> Medium -> repeat"
-        % (
-            config.run_id,
-            config.total_time,
-            config.worker_count,
-            config.pool_size,
-            config.query,
-            config.error_rps,
-            config.pressure_pool_size,
-            config.pressure_workers,
-            config.pressure_acquire_timeout,
-            config.session_churn_interval,
-            config.retry_probe_interval,
-            config.retry_probe_failures,
-            config.topic_write_rps,
-            config.topic_read_delay,
-            config.topic_message_size,
-            config.topic_partitions,
-            config.topic_error_probe_seconds,
-            config.topic_error_probe_endpoint,
-            config.peak_rps,
-            config.peak_duration,
-            config.medium_rps,
-            config.medium_duration,
-            config.min_rps,
-            config.min_duration,
-        )
+        f"=== YDB Python SDK load tank ===\n    run_id={config.run_id!s} total={config.total_time!s}"
+        f"s workers={config.worker_count!s} pool_size={config.pool_size!s} query={config.query!r}"
+        f" error_rps={config.error_rps!s}\n    pressure_pool_size={config.pressure_pool_size!s}"
+        f" pressure_workers={config.pressure_workers!s} pressure_timeout="
+        f"{config.pressure_acquire_timeout!s}s session_churn_interval={config.session_churn_interval!s}"
+        f"s\n    retry_probe_interval={config.retry_probe_interval!s}s retry_probe_failures="
+        f"{config.retry_probe_failures!s}\n    topic_write_rps={config.topic_write_rps!s} topic_read_delay="
+        f"{config.topic_read_delay!s}s topic_message_size={config.topic_message_size!s}B topic_partitions="
+        f"{config.topic_partitions!s}\n    topic_error_probe={config.topic_error_probe_seconds!s}s at "
+        f"{config.topic_error_probe_endpoint!s}\n    pattern: Peak({config.peak_rps!s} rps, "
+        f"{config.peak_duration!s}s) -> Medium({config.medium_rps!s} rps, {config.medium_duration!s}"
+        f"s) -> Min({config.min_rps!s} rps, {config.min_duration!s}s) -> Medium -> repeat"
     )
 
     try:
@@ -504,7 +472,7 @@ async def main() -> None:
             async with ydb.aio.QuerySessionPool(driver, size=config.pool_size, name="load-tank") as pool:
                 queue: asyncio.Queue[object] = asyncio.Queue(maxsize=max(config.worker_count * 4, config.peak_rps))
                 stop = asyncio.Event()
-                background_tasks: Dict[asyncio.Task, str] = {}
+                background_tasks: dict[asyncio.Task, str] = {}
 
                 def start(coroutine: Awaitable[None], name: str) -> asyncio.Task:
                     task = asyncio.create_task(coroutine)
@@ -512,7 +480,7 @@ async def main() -> None:
                     return task
 
                 for index in range(config.worker_count):
-                    start(_worker(pool, queue, config.query, stop), "query worker %s" % index)
+                    start(_worker(pool, queue, config.query, stop), f"query worker {index!s}")
                 if config.error_rps > 0:
                     start(_error_worker(pool, config, stop), "query error worker")
                 if config.pressure_workers > 0 and config.pressure_pool_size > 0:
@@ -528,7 +496,7 @@ async def main() -> None:
                 completed = False
                 try:
                     async for rps, label, duration in _load_steps(config):
-                        print("[%s] Phase: %s (%s RPS for %ss)" % (time.strftime("%H:%M:%S"), label, rps, duration))
+                        print(f"[{time.strftime('%H:%M:%S')!s}] Phase: {label!s} ({rps!s} RPS for {duration!s}s)")
                         await _await_with_background(_feed_phase(queue, rps, duration), background_tasks)
                         await _await_with_background(asyncio.sleep(random.random() / 10.0), background_tasks)
 
@@ -552,11 +520,11 @@ async def main() -> None:
                     if topic_task is not None:
                         try:
                             await asyncio.wait_for(topic_task, timeout=30)
-                        except asyncio.TimeoutError:
+                        except asyncio.TimeoutError as exc:
                             topic_task.cancel()
                             await asyncio.gather(topic_task, return_exceptions=True)
                             if completed:
-                                raise RuntimeError("Topic load did not stop within 30 seconds")
+                                raise RuntimeError("Topic load did not stop within 30 seconds") from exc
                         except Exception:
                             if completed:
                                 raise

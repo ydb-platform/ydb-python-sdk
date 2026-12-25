@@ -1,8 +1,9 @@
-# -*- coding: utf-8 -*-
-from .credentials import AbstractExpiringTokenCredentials
-from ydb.oauth2_token_exchange.token_source import TokenSource
-from ydb.oauth2_token_exchange.token_exchange import Oauth2TokenExchangeCredentialsBase
 import typing
+
+from ydb.oauth2_token_exchange.token_exchange import _ACCESS_TYPE_URN, Oauth2TokenExchangeCredentialsBase
+from ydb.oauth2_token_exchange.token_source import TokenSource
+
+from .credentials import AbstractExpiringTokenCredentials
 
 aiohttp: typing.Any
 try:
@@ -21,10 +22,10 @@ class Oauth2TokenExchangeCredentials(AbstractExpiringTokenCredentials, Oauth2Tok
         scope: typing.Union[typing.List[str], str, None] = None,
         resource: typing.Optional[str] = None,
         grant_type: str = "urn:ietf:params:oauth:grant-type:token-exchange",
-        requested_token_type: str = "urn:ietf:params:oauth:token-type:access_token",
+        requested_token_type: str = _ACCESS_TYPE_URN,
     ):
         assert aiohttp is not None, "Install aiohttp library to use OAuth 2.0 token exchange credentials provider"
-        super(Oauth2TokenExchangeCredentials, self).__init__()
+        super().__init__()
         Oauth2TokenExchangeCredentialsBase.__init__(
             self,
             token_endpoint,
@@ -42,7 +43,9 @@ class Oauth2TokenExchangeCredentials(AbstractExpiringTokenCredentials, Oauth2Tok
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
         timeout = aiohttp.ClientTimeout(total=2)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(self._token_endpoint, data=params, headers=headers) as response:
-                self._process_response_status_code(await response.text(), response.status)
-                return self._process_response_json(await response.json())
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(self._token_endpoint, data=params, headers=headers) as response,
+        ):
+            self._process_response_status_code(await response.text(), response.status)
+            return self._process_response_json(await response.json())

@@ -1,9 +1,8 @@
 import pytest
-import ydb
 
+import ydb
 from ydb.query.base import QueryStatsMode
-from ydb.query.transaction import QueryTxContext
-from ydb.query.transaction import QueryTxStateEnum
+from ydb.query.transaction import QueryTxContext, QueryTxStateEnum
 
 
 class TestQueryTransaction:
@@ -101,18 +100,17 @@ class TestQueryTransaction:
         assert tx._tx_state._state == QueryTxStateEnum.COMMITTED
 
     def test_context_manager_does_not_hide_exceptions(self, tx: QueryTxContext):
-        class CustomException(Exception):
+        class CustomError(Exception):
             pass
 
-        with pytest.raises(CustomException):
-            with tx:
-                raise CustomException()
+        with pytest.raises(CustomError), tx:
+            raise CustomError
 
     def test_execute_as_context_manager(self, tx: QueryTxContext):
         tx.begin()
 
         with tx.execute("select 1;") as results:
-            res = [result_set for result_set in results]
+            res = list(results)
 
         assert len(res) == 1
 

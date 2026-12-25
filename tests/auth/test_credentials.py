@@ -1,12 +1,11 @@
-import jwt
 import concurrent.futures
-import grpc
 import time
 
-import ydb.iam
+import grpc
+import jwt
+from yandex.cloud.iam.v1 import iam_token_service_pb2, iam_token_service_pb2_grpc
 
-from yandex.cloud.iam.v1 import iam_token_service_pb2_grpc
-from yandex.cloud.iam.v1 import iam_token_service_pb2
+import ydb.iam
 
 SERVICE_ACCOUNT_ID = "sa_id"
 ACCESS_KEY_ID = "key_id"
@@ -27,7 +26,7 @@ def test_metadata_credentials():
 
 class IamTokenServiceForTest(iam_token_service_pb2_grpc.IamTokenServiceServicer):
     def Create(self, request, context):
-        print("IAM token service request: {}".format(request))
+        print(f"IAM token service request: {request}")
         # Validate jwt:
         decoded = jwt.decode(
             request.jwt, key=PUBLIC_KEY, algorithms=["PS256"], audience="https://iam.api.cloud.yandex.net/iam/v1/tokens"
@@ -42,7 +41,7 @@ class IamTokenServiceForTest(iam_token_service_pb2_grpc.IamTokenServiceServicer)
         return response
 
 
-class IamTokenServiceTestServer(object):
+class IamTokenServiceTestServer:
     def __init__(self):
         self.server = grpc.server(concurrent.futures.ThreadPoolExecutor(max_workers=2))
         iam_token_service_pb2_grpc.add_IamTokenServiceServicer_to_server(IamTokenServiceForTest(), self.server)

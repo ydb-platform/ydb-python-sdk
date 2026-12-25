@@ -87,11 +87,13 @@ def __getattr__(name):
         try:
             module = __import__(module_name, fromlist=[attr])
         except ImportError:
-            raise AttributeError(
+            error_message = (
                 f"{name} requires the OpenTelemetry packages. Install them with: pip install ydb[opentelemetry]"
-            ) from None
+            )
+            raise AttributeError(error_message) from None
         return getattr(module, attr)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    error_message = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(error_message)
 
 
 __all__ = [

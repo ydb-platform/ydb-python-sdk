@@ -14,7 +14,7 @@ class Parameters:
     sigma: float
 
     @classmethod
-    def from_strings(cls, start: str, end: str, interval: str, mean: str, sigma: str):
+    def from_strings(cls, start: str, end: str, interval: str, mean: str, sigma: str) -> "Parameters":
         try:
             parameters = cls(
                 start_us=int(start) * US_IN_MSEC,
@@ -23,8 +23,8 @@ class Parameters:
                 mean=float(mean),
                 sigma=float(sigma),
             )
-        except ValueError:
-            raise ValidationError
+        except ValueError as exc:
+            raise ValidationError from exc
 
         parameters.validate()
 

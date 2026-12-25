@@ -1,4 +1,5 @@
 import os
+
 import ydb
 
 SESSION_QUERY = "SELECT 1"

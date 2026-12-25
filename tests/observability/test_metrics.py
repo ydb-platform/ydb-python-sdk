@@ -10,11 +10,11 @@ import pytest
 from opentelemetry.metrics import Meter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from ydb._grpc.common.protos import ydb_query_pb2
 
 from ydb import issues
-from ydb._topic_writer.topic_writer_asyncio import WriterBuffer
-from ydb._grpc.common.protos import ydb_query_pb2
 from ydb._grpc.grpcwrapper.common_utils import ServerStatus
+from ydb._topic_writer.topic_writer_asyncio import WriterBuffer
 from ydb.aio.query.base import AsyncResponseContextIterator
 from ydb.aio.query.pool import QuerySessionPool as AsyncQuerySessionPool
 from ydb.aio.query.session import QuerySession as AsyncQuerySession
@@ -120,7 +120,7 @@ def _topic_read_response(partition_messages, bytes_size=30):
                                 offset=offset,
                                 seq_no=offset + 1,
                                 created_at=now,
-                                data=("message-%d" % offset).encode(),
+                                data=(f"message-{offset}").encode(),
                                 metadata_items={},
                                 uncompresed_size=10,
                                 message_group_id="group",
@@ -161,8 +161,10 @@ def test_metrics_build_info_version(metrics_setup):
 def test_metrics_registry_records_all_instruments(metrics_setup, monkeypatch):
     from ydb import issues
     from ydb.observability.metrics import (
+        ATTEMPT_BUCKETS,
         CLIENT_OPERATION_DURATION,
         CLIENT_OPERATION_FAILED,
+        DURATION_BUCKETS_SECONDS,
         QUERY_SESSION_CLOSED,
         QUERY_SESSION_COUNT,
         QUERY_SESSION_CREATE_TIME,
@@ -172,6 +174,7 @@ def test_metrics_registry_records_all_instruments(metrics_setup, monkeypatch):
         QUERY_SESSION_TIMEOUTS,
         RETRY_ATTEMPTS,
         RETRY_DURATION,
+        RETRY_DURATION_BUCKETS_SECONDS,
         TOPIC_READER_COMMIT_ACKNOWLEDGED,
         TOPIC_READER_COMMIT_OFFSET_LAG_MAX,
         TOPIC_READER_COMMIT_QUEUED,
@@ -196,9 +199,6 @@ def test_metrics_registry_records_all_instruments(metrics_setup, monkeypatch):
         TOPIC_WRITER_SENDING_OLDEST_AGE,
         TOPIC_WRITER_SESSION_ERRORS,
         TOPIC_WRITER_WRITTEN_MESSAGES,
-        ATTEMPT_BUCKETS,
-        DURATION_BUCKETS_SECONDS,
-        RETRY_DURATION_BUCKETS_SECONDS,
         SessionMetrics,
         TopicReaderMetrics,
         TopicWriterMetrics,
@@ -216,9 +216,8 @@ def test_metrics_registry_records_all_instruments(metrics_setup, monkeypatch):
         MagicMock(return_value=10.0),
     )
 
-    with pytest.raises(issues.Unavailable):
-        with create_metrics_operation("ExecuteQuery"):
-            raise issues.Unavailable("transient")
+    with pytest.raises(issues.Unavailable), create_metrics_operation("ExecuteQuery"):
+        raise issues.Unavailable("transient")
 
     record_query_session_count(2, "main", "used")
     session_metrics = SessionMetrics()
@@ -447,9 +446,9 @@ def test_metrics_registry_is_noop_without_meter(monkeypatch):
         _NOOP_TOPIC_WRITER_METRICS,
         QuerySessionPoolMetrics,
         SessionMetrics,
+        create_metrics_operation,
         create_query_session_pool_metrics,
         create_session_metrics,
-        create_metrics_operation,
         create_topic_reader_metrics,
         create_topic_writer_metrics,
         record_query_session_create_time,
@@ -617,9 +616,8 @@ def test_metrics_operation_records_ydb_error(metrics_setup, monkeypatch):
 
     monkeypatch.setattr("ydb.observability.metrics.time.monotonic", MagicMock(side_effect=[1.0, 1.1]))
 
-    with pytest.raises(issues.Unavailable):
-        with create_metrics_operation("ExecuteQuery"):
-            raise issues.Unavailable("transient")
+    with pytest.raises(issues.Unavailable), create_metrics_operation("ExecuteQuery"):
+        raise issues.Unavailable("transient")
 
     point = _single_point(metrics_setup, CLIENT_OPERATION_FAILED)
 
@@ -631,9 +629,8 @@ def test_metrics_operation_records_ydb_error(metrics_setup, monkeypatch):
 def test_metrics_operation_records_generic_error_status_code(metrics_setup):
     from ydb.observability.metrics import CLIENT_OPERATION_FAILED, create_metrics_operation
 
-    with pytest.raises(ValueError):
-        with create_metrics_operation("ExecuteQuery"):
-            raise ValueError("bad value")
+    with pytest.raises(ValueError), create_metrics_operation("ExecuteQuery"):
+        raise ValueError("bad value")
 
     assert _single_point(metrics_setup, CLIENT_OPERATION_FAILED).attributes["status_code"] == "ValueError"
 
@@ -694,9 +691,8 @@ def test_metrics_operation_context_records_error_on_exit(metrics_setup):
     from ydb.observability.metrics import CLIENT_OPERATION_FAILED, create_metrics_operation
 
     operation = create_metrics_operation("ExecuteQuery")
-    with pytest.raises(RuntimeError, match="boom"):
-        with operation.attach_context():
-            raise RuntimeError("boom")
+    with pytest.raises(RuntimeError, match="boom"), operation.attach_context():
+        raise RuntimeError("boom")
 
     assert _single_point(metrics_setup, CLIENT_OPERATION_FAILED).attributes["status_code"] == "RuntimeError"
 
@@ -791,6 +787,33 @@ def test_query_session_count_accumulates_by_attributes(metrics_setup):
         ]
         == 1
     )
+
+
+def test_remove_query_session_pool_metrics_preserves_other_pools(metrics_setup):
+    from ydb.observability.metrics import (
+        QUERY_SESSION_COUNT,
+        QUERY_SESSION_MAX,
+        record_query_session_count,
+        record_query_session_max,
+        remove_query_session_pool_metrics,
+    )
+
+    for pool in ("main", "backup"):
+        record_query_session_count(2, pool, "idle")
+        record_query_session_count(3, pool, "used")
+        record_query_session_max(10, pool)
+
+    remove_query_session_pool_metrics("main")
+
+    metrics = _metrics_by_name(metrics_setup)
+    counts = {
+        (point.attributes["ydb.query.session.pool.name"], point.attributes["ydb.query.session.state"]): point.value
+        for point in metrics[QUERY_SESSION_COUNT].data.data_points
+    }
+    assert counts == {("backup", "idle"): 2, ("backup", "used"): 3}
+    maximum = _single_point_from_metrics(metrics, QUERY_SESSION_MAX)
+    assert maximum.attributes == {"ydb.query.session.pool.name": "backup"}
+    assert maximum.value == 10
 
 
 def test_query_session_helpers_record_pool_attributes(metrics_setup):
@@ -1028,8 +1051,8 @@ async def test_retry_operation_async_records_retry_metrics(metrics_setup):
 
 class TestOpenTelemetryPublicApi:
     def test_enable_disable_metrics_roundtrip(self):
-        from ydb.opentelemetry import disable_metrics, enable_metrics
         from ydb.observability.metrics import is_metrics_enabled
+        from ydb.opentelemetry import disable_metrics, enable_metrics
 
         reader = InMemoryMetricReader()
         provider = MeterProvider(metric_readers=[reader])
@@ -1044,9 +1067,9 @@ class TestOpenTelemetryPublicApi:
 
     def test_enable_metrics_does_not_retrofit_existing_pool(self):
         from ydb.observability.metrics import (
-            QUERY_SESSION_MAX,
             _NOOP_QUERY_SESSION_POOL_METRICS,
             _NOOP_SESSION_METRICS,
+            QUERY_SESSION_MAX,
         )
         from ydb.opentelemetry import disable_metrics, enable_metrics
         from ydb.query.pool import QuerySessionPool
@@ -1074,8 +1097,8 @@ class TestOpenTelemetryPublicApi:
     async def test_enable_metrics_does_not_retrofit_existing_async_pool(self):
         from ydb.aio.query.pool import QuerySessionPool
         from ydb.observability.metrics import (
-            QUERY_SESSION_MAX,
             _NOOP_QUERY_SESSION_POOL_METRICS,
+            QUERY_SESSION_MAX,
         )
         from ydb.opentelemetry import disable_metrics, enable_metrics
 
@@ -1355,8 +1378,7 @@ class TestOpenTelemetryPublicApi:
             disable_metrics()
 
     def test_disable_metrics_serializes_state_reset_with_concurrent_enable(self):
-        from ydb.observability import disable_metrics, enable_metrics
-        from ydb.observability import metrics
+        from ydb.observability import disable_metrics, enable_metrics, metrics
         from ydb.observability.metrics import create_topic_writer_metrics
 
         first_provider = MagicMock()
@@ -1405,8 +1427,7 @@ class TestOpenTelemetryPublicApi:
             disable_metrics()
 
     def test_gauge_callback_drops_snapshot_if_provider_changes_during_collection(self):
-        from ydb.observability import disable_metrics, enable_metrics
-        from ydb.observability import metrics
+        from ydb.observability import disable_metrics, enable_metrics, metrics
 
         first_provider = MagicMock()
         second_provider = MagicMock()
@@ -1499,9 +1520,9 @@ class TestOpenTelemetryPublicApi:
             disable_metrics()
 
     def test_enable_metrics_is_idempotent(self):
-        from ydb.opentelemetry.metrics_plugin import _enable_metrics
         from ydb.observability.metrics import is_metrics_enabled
         from ydb.opentelemetry import disable_metrics
+        from ydb.opentelemetry.metrics_plugin import _enable_metrics
 
         disable_metrics()
         reader = InMemoryMetricReader()
@@ -1513,8 +1534,8 @@ class TestOpenTelemetryPublicApi:
         provider.shutdown()
 
     def test_enable_metrics_with_none_uses_default_meter(self):
-        from ydb.opentelemetry import disable_metrics
         from ydb.observability.metrics import is_metrics_enabled
+        from ydb.opentelemetry import disable_metrics
         from ydb.opentelemetry.metrics_plugin import _disable_metrics, _enable_metrics
 
         disable_metrics()
@@ -1524,8 +1545,8 @@ class TestOpenTelemetryPublicApi:
         assert not is_metrics_enabled()
 
     def test_enable_metrics_rejects_invalid_provider(self):
-        from ydb.opentelemetry.metrics_plugin import _enable_metrics
         from ydb.opentelemetry import disable_metrics
+        from ydb.opentelemetry.metrics_plugin import _enable_metrics
 
         disable_metrics()
         with pytest.raises(TypeError, match="MeterProvider"):
@@ -2459,7 +2480,7 @@ def test_topic_reader_session_errors_are_split_by_retry_decision(metrics_setup):
 
 
 @pytest.mark.parametrize(
-    ("error", "status_code", "error_type", "session_closed"),
+    "error, status_code, error_type, session_closed",
     [
         (issues.ConnectionLost("lost"), "CONNECTION_LOST", "transport_error", False),
         (issues.ConnectionError("connection"), "unknown", "transport_error", False),
@@ -2879,7 +2900,7 @@ async def test_topic_reader_gauges_reset_across_stream_reconnect(metrics_setup, 
             await asyncio.wait_for(second_stream_ready.wait(), timeout=1)
 
             async def wait_until_second_stream_is_installed():
-                while reader._reconnector._stream_reader is not streams[1]:
+                while reader._reconnector._stream_reader is not streams[1]:  # noqa: ASYNC110 - Poll state without a notification API.
                     await asyncio.sleep(0)
 
             await asyncio.wait_for(wait_until_second_stream_is_installed(), timeout=1)
@@ -3193,6 +3214,7 @@ class TestTracingTelemetryFacade:
 
     def test_tracing_plugin_sets_transport_error(self, otel_setup):
         from opentelemetry import trace
+
         from ydb import issues
         from ydb.opentelemetry.plugin import _set_error_on_span
 
@@ -3208,6 +3230,7 @@ class TestTracingTelemetryFacade:
 
     def test_tracing_plugin_sets_generic_error_type(self, otel_setup):
         from opentelemetry import trace
+
         from ydb.opentelemetry.plugin import _set_error_on_span
 
         raw_span = trace.get_tracer("test").start_span("x")
@@ -3219,6 +3242,7 @@ class TestTracingTelemetryFacade:
 
     def test_tracing_plugin_attach_context_without_end_on_exit(self, otel_setup):
         from opentelemetry import trace
+
         from ydb.opentelemetry.plugin import TracingSpan
 
         raw_span = trace.get_tracer("test").start_span("x")
@@ -3234,8 +3258,8 @@ class TestTracingTelemetryFacade:
 class TestQuerySessionPoolMetricsInstrumentation:
     @staticmethod
     def _counted_session(pool_name="session-pool", async_=False):
-        QuerySession = AsyncQuerySession if async_ else SyncQuerySession
-        session = QuerySession(MagicMock())
+        session_cls = AsyncQuerySession if async_ else SyncQuerySession
+        session = session_cls(MagicMock())
         session._session_id = "session-1"
         session._session_metrics.pool_name = pool_name
         session._session_metrics.count_open()
@@ -3410,9 +3434,9 @@ class TestQuerySessionPoolMetricsInstrumentation:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("async_", [False, True], ids=["sync", "async"])
     async def test_pool_graceful_shutdown_records_closed_session(self, metrics_setup, async_):
-        QuerySessionPool = AsyncQuerySessionPool if async_ else SyncQuerySessionPool
+        pool_cls = AsyncQuerySessionPool if async_ else SyncQuerySessionPool
         pool_name = "async-pool" if async_ else "sync-pool"
-        pool = QuerySessionPool(driver=MagicMock(), size=2, name=pool_name)
+        pool = pool_cls(driver=MagicMock(), size=2, name=pool_name)
         session = self._counted_session(pool_name, async_=async_)
         session._delete_call = AsyncMock() if async_ else MagicMock()
         pool._queue.put_nowait(session)
@@ -3425,7 +3449,7 @@ class TestQuerySessionPoolMetricsInstrumentation:
         _assert_closed_metric(metrics_setup, pool_name, "pool_graceful_shutdown")
 
     @pytest.mark.parametrize(
-        ("hint", "reason"),
+        "hint, reason",
         [
             ("node_shutdown", "node_shutdown"),
             ("session_shutdown", "session_shutdown"),
@@ -3445,7 +3469,7 @@ class TestQuerySessionPoolMetricsInstrumentation:
         _assert_closed_metric(metrics_setup, "sync-pool", reason)
 
     @pytest.mark.parametrize(
-        ("async_", "error", "reason"),
+        "async_, error, reason",
         [
             (False, None, "attach_closed"),
             (False, RuntimeError("transport error"), "transport_error"),
@@ -3473,7 +3497,7 @@ class TestQuerySessionPoolMetricsInstrumentation:
 
     @pytest.mark.parametrize("async_", [False, True], ids=["sync", "async"])
     @pytest.mark.parametrize(
-        ("status", "reason"),
+        "status, reason",
         [
             (issues.StatusCode.BAD_SESSION, "bad_session"),
             (issues.StatusCode.SESSION_EXPIRED, "bad_session"),
@@ -3511,7 +3535,7 @@ class TestQuerySessionPoolMetricsInstrumentation:
         session._close_session()
 
     @pytest.mark.parametrize(
-        ("error", "reason"),
+        "error, reason",
         [
             (issues.DeadlineExceed("deadline"), "client_timeout"),
             (issues.Cancelled("cancelled"), "client_cancelled"),
@@ -3540,11 +3564,9 @@ class TestQuerySessionPoolMetricsInstrumentation:
     @pytest.mark.parametrize("iterator_type", ["sync", "async"])
     @pytest.mark.parametrize("finished", [False, True])
     def test_explicit_query_stream_cancel_records_only_unfinished_session(self, metrics_setup, iterator_type, finished):
-        ResponseContextIterator = (
-            SyncResponseContextIterator if iterator_type == "sync" else AsyncResponseContextIterator
-        )
+        iterator_cls = SyncResponseContextIterator if iterator_type == "sync" else AsyncResponseContextIterator
         session = self._counted_session("sync-pool")
-        iterator = ResponseContextIterator(
+        iterator = iterator_cls(
             MagicMock(),
             MagicMock(),
             on_error=session._on_execute_stream_error,
@@ -3582,9 +3604,9 @@ class TestQuerySessionPoolMetricsInstrumentation:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("async_", [False, True], ids=["sync", "async"])
     async def test_initial_attach_error_does_not_record_closed_session(self, metrics_setup, monkeypatch, async_):
-        QuerySession = AsyncQuerySession if async_ else SyncQuerySession
+        session_cls = AsyncQuerySession if async_ else SyncQuerySession
         pool_name = "async-pool" if async_ else "sync-pool"
-        session = QuerySession(MagicMock())
+        session = session_cls(MagicMock())
         session._session_id = "session-1"
         session._session_metrics.pool_name = pool_name
         mock_type = AsyncMock if async_ else MagicMock
@@ -3608,9 +3630,9 @@ class TestQuerySessionPoolMetricsInstrumentation:
     async def test_initial_attach_counts_only_open_session(
         self, metrics_setup, monkeypatch, async_, closed_before_count
     ):
-        QuerySession = AsyncQuerySession if async_ else SyncQuerySession
+        session_cls = AsyncQuerySession if async_ else SyncQuerySession
         module = "ydb.aio.query.session" if async_ else "ydb.query.session"
-        session = QuerySession(MagicMock())
+        session = session_cls(MagicMock())
         session._session_id = "session-1"
         session._session_metrics.pool_name = "async-pool" if async_ else "sync-pool"
         stream = MagicMock()
@@ -3807,7 +3829,7 @@ async def test_opentelemetry_load_tank_retry_probe_records_multiple_attempts(met
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("query_error", "should_raise"),
+    "query_error, should_raise",
     [
         (issues.SchemeError("expected query failure"), False),
         (RuntimeError("unexpected failure"), True),
@@ -3981,7 +4003,7 @@ async def test_opentelemetry_load_tank_propagates_failure_during_worker_cancella
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("probe_error", "expected_error"),
+    "probe_error, expected_error",
     [
         (issues.SchemeError("missing topic"), None),
         (RuntimeError("unexpected failure"), RuntimeError),
@@ -4030,7 +4052,7 @@ async def test_opentelemetry_load_tank_topic_error_probe_is_strict(
 
 
 def test_topic_provider_failure_is_isolated():
-    from ydb.observability import enable_metrics, disable_metrics
+    from ydb.observability import disable_metrics, enable_metrics
     from ydb.observability.metrics import create_topic_reader_metrics
 
     provider = MagicMock()

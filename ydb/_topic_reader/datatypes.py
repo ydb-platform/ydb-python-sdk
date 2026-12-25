@@ -3,13 +3,13 @@ from __future__ import annotations
 import abc
 import asyncio
 import bisect
+import datetime
 import enum
 from collections import deque
 from dataclasses import dataclass, field
-import datetime
-from typing import Union, Any, List, Dict, Deque, Optional, Tuple
+from typing import Any, Dict, List, Optional, Union
 
-from ydb._grpc.grpcwrapper.ydb_topic import OffsetsRange, Codec
+from ydb._grpc.grpcwrapper.ydb_topic import Codec, OffsetsRange
 from ydb._topic_reader import topic_reader_asyncio
 
 
@@ -62,7 +62,7 @@ class PublicMessage(ICommittable, ISessionAlive):
 @dataclass
 class PartitionSession:
     id: int
-    state: "PartitionSession.State"
+    state: PartitionSession.State
     topic_path: str
     partition_id: int
     committed_offset: int  # last commit offset, acked from server. Processed messages up to the field-1 offset.
@@ -70,15 +70,15 @@ class PartitionSession:
     reader_stream_id: int
     _next_message_start_commit_offset: int = field(init=False)
 
-    # todo: check if deque is optimal
-    _ack_waiters: Deque["PartitionSession.CommitAckWaiter"] = field(init=False, default_factory=lambda: deque())
+    # TODO: check if deque is optimal
+    _ack_waiters: deque[PartitionSession.CommitAckWaiter] = field(init=False, default_factory=deque)
 
-    _state_changed: asyncio.Event = field(init=False, default_factory=lambda: asyncio.Event(), compare=False)
+    _state_changed: asyncio.Event = field(init=False, default_factory=asyncio.Event, compare=False)
 
     def __post_init__(self):
         self._next_message_start_commit_offset = self.committed_offset
 
-    def add_waiter(self, end_offset: int) -> "PartitionSession.CommitAckWaiter":
+    def add_waiter(self, end_offset: int) -> PartitionSession.CommitAckWaiter:
         self._ensure_not_closed()
 
         waiter = PartitionSession.CommitAckWaiter(end_offset, asyncio.Future())
@@ -102,7 +102,7 @@ class PartitionSession:
         acknowledged_messages = self.committed_offset - previous_committed_offset
 
         if not self._ack_waiters:
-            # todo log warning
+            # TODO: log warning
             # must be never receive ack for not sended request
             return acknowledged_messages
 
@@ -142,7 +142,7 @@ class PartitionSession:
 
     def _ensure_not_closed(self):
         if self.state == PartitionSession.State.Stopped:
-            raise topic_reader_asyncio.PublicTopicReaderPartitionExpiredError()
+            raise topic_reader_asyncio.PublicTopicReaderPartitionExpiredError
 
     class State(enum.Enum):
         Active = 1
@@ -155,7 +155,7 @@ class PartitionSession:
         end_offset: int
         future: asyncio.Future = field(compare=False)
         _done: bool = field(default=False, init=False)
-        _exception: Optional[Exception] = field(default=None, init=False)
+        _exception: Exception | None = field(default=None, init=False)
 
         def _finish_ok(self):
             self._done = True
@@ -198,11 +198,11 @@ class PublicBatch(ICommittable, ISessionAlive):
         self.messages.extend(batch.messages)
         self._bytes_size += batch._bytes_size
 
-    def _pop(self) -> Tuple[PublicMessage, bool]:
-        msgs_left = True if len(self.messages) > 1 else False
+    def _pop(self) -> tuple[PublicMessage, bool]:
+        msgs_left = len(self.messages) > 1
         return self.messages.pop(0), msgs_left
 
-    def _pop_batch(self, max_messages: Optional[int] = None, max_bytes: Optional[int] = None) -> PublicBatch:
+    def _pop_batch(self, max_messages: int | None = None, max_bytes: int | None = None) -> PublicBatch:
         """Split off and return a prefix of the batch, capped by max_messages and/or
         max_bytes. The remainder stays in self (empty if the whole batch was taken).
         At least one message is always taken (even for a non-positive max_messages or
@@ -224,12 +224,13 @@ class PublicBatch(ICommittable, ISessionAlive):
     def _pop_batch_count(self, message_count: int) -> PublicBatch:
         initial_length = len(self.messages)
 
-        if message_count >= initial_length:
-            # Take the whole batch, keeping its exact byte size (the proportional
-            # split below would drop the integer-division remainder).
-            new_bytes_size = self._bytes_size
-        else:
-            new_bytes_size = (self._bytes_size // initial_length) * message_count
+        # Take the whole batch, keeping its exact byte size (the proportional
+        # split below would drop the integer-division remainder).
+        new_bytes_size = (
+            self._bytes_size
+            if message_count >= initial_length
+            else (self._bytes_size // initial_length) * message_count
+        )
 
         new_batch = PublicBatch(
             messages=self.messages[:message_count],

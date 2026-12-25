@@ -1,4 +1,4 @@
-import os.path
+from pathlib import PurePosixPath
 
 import pytest
 
@@ -30,7 +30,7 @@ class TestTopicClientControlPlaneAsyncIO:
     async def test_describe_topic(self, driver, topic_path: str, topic_consumer):
         res = await driver.topic_client.describe_topic(topic_path)
 
-        assert res.self.name == os.path.basename(topic_path)
+        assert res.self.name == PurePosixPath(topic_path).name
 
         has_consumer = False
         for consumer in res.consumers:
@@ -172,7 +172,7 @@ class TestTopicClientControlPlane:
     def test_describe_topic(self, driver_sync, topic_path: str, topic_consumer):
         res = driver_sync.topic_client.describe_topic(topic_path)
 
-        assert res.self.name == os.path.basename(topic_path)
+        assert res.self.name == PurePosixPath(topic_path).name
 
         has_consumer = False
         for consumer in res.consumers:

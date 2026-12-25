@@ -1,7 +1,5 @@
-# -*- coding: utf-8 -*-
-from __future__ import print_function
 import os
-from concurrent.futures import TimeoutError
+from concurrent.futures import TimeoutError as FutureTimeoutError
 
 import ydb
 
@@ -62,7 +60,7 @@ def is_directory_exists(driver, path):
 
 
 def ensure_path_exists(driver, database, path):
-    paths_to_create = list()
+    paths_to_create = []
     path = path.rstrip("/")
 
     if path == "":
@@ -78,7 +76,7 @@ def ensure_path_exists(driver, database, path):
 
     while True:
         full_path = paths_to_create.pop(-1)
-        print("Creating directory %s" % full_path)
+        print(f"Creating directory {full_path!s}")
         driver.scheme_client.make_directory(full_path)
 
         if not paths_to_create:
@@ -90,7 +88,7 @@ def create_tables(session_pool, path):
     def callee(session):
         # Documents table stores the contents of web pages.
         # The table is partitioned by hash(Url) in order to evenly distribute the load.
-        print("Creating table %s" % os.path.join(path, "documents"))
+        print(f"Creating table {os.path.join(path, 'documents')!s}")
         session.create_table(
             os.path.join(path, "documents"),
             ydb.TableDescription()
@@ -116,15 +114,7 @@ def add_document(session_pool, path, url, html, timestamp):
     # this will keep prepared query in cache
     def callee(session):
         prepared = session.prepare(ADD_DOCUMENT_TRANSACTION % path)
-        print(
-            "> AddDocument: \n"
-            " Url: %s\n"
-            " Timestamp %d"
-            % (
-                url,
-                timestamp,
-            )
-        )
+        print(f"> AddDocument: \n Url: {url!s}\n Timestamp {timestamp}")
         session.transaction().execute(
             prepared,
             {"$url": url, "$html": html, "$timestamp": timestamp},
@@ -138,7 +128,7 @@ def add_document(session_pool, path, url, html, timestamp):
 def read_document(session_pool, path, url):
     def callee(session):
         prepared = session.prepare(READ_DOCUMENT_TRANSACTION % path)
-        print("> ReadDocument %s:" % url)
+        print(f"> ReadDocument {url!s}:")
         result_sets = session.transaction().execute(prepared, {"$url": url}, commit_tx=True)
         result_set = result_sets[0]
         if len(result_set.rows) < 1:
@@ -147,16 +137,7 @@ def read_document(session_pool, path, url):
 
         document = result_sets[0].rows[0]
         print(
-            " DocId: %s\n"
-            " Url: %s\n"
-            " Timestamp: %d\n"
-            " Html: %s"
-            % (
-                document.doc_id,
-                document.url,
-                document.timestamp,
-                document.html,
-            )
+            f" DocId: {document.doc_id!s}\n Url: {document.url!s}\n Timestamp: {document.timestamp}\n Html: {document.html!s}"
         )
 
     return session_pool.retry_operation_sync(callee)
@@ -164,7 +145,7 @@ def read_document(session_pool, path, url):
 
 def delete_expired_documents(session_pool, path, expired_documents, timestamp):
     def callee(session):
-        print("> DeleteExpiredDocuments: %s" % ", ".join(str(document.doc_id) for document in expired_documents))
+        print(f"> DeleteExpiredDocuments: {', '.join(str(document.doc_id) for document in expired_documents)!s}")
         prepared = session.prepare(DELETE_EXPIRED_DOCUMENTS % path)
         session.transaction().execute(
             prepared,
@@ -180,7 +161,7 @@ def delete_expired_documents(session_pool, path, expired_documents, timestamp):
 
 def delete_expired_range(session_pool, path, key_range, timestamp):
     def callee(session):
-        print("> DeleteExpiredRange, From: %s, To %s" % (str(key_range.from_bound), str(key_range.to_bound)))
+        print(f"> DeleteExpiredRange, From: {key_range.from_bound!s}, To {key_range.to_bound!s}")
         # As single key range usually represents a single shard, so we batch deletions here
         # without introducing distributed transactions.
         return session.read_table(os.path.join(path, "documents"), key_range, columns=("doc_id", "timestamp"))
@@ -206,7 +187,7 @@ def delete_expired_range(session_pool, path, key_range, timestamp):
 
 
 def delete_expired(session_pool, path, timestamp):
-    print("> DeleteExpired, timestamp %s" % str(timestamp))
+    print(f"> DeleteExpired, timestamp {timestamp!s}")
     table_description = session_pool.retry_operation_sync(
         lambda session: session.describe_table(path, ydb.DescribeTableSettings().with_include_shard_key_bounds(True))
     )
@@ -272,8 +253,8 @@ def run(endpoint, database, path):
     with ydb.Driver(driver_config) as driver:
         try:
             driver.wait(timeout=5)
-        except TimeoutError:
-            raise RuntimeError("Connect failed to YDB")
+        except FutureTimeoutError as exc:
+            raise RuntimeError("Connect failed to YDB") from exc
 
         with ydb.SessionPool(driver, size=10) as session_pool:
             _run(driver, session_pool, database, path)

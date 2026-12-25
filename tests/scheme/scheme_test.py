@@ -1,4 +1,5 @@
 import typing  # noqa: F401
+
 import pytest
 
 import ydb
@@ -6,8 +7,8 @@ import ydb
 
 class TestSchemeEntryType:
     def test_tables(self, driver_sync: ydb.Driver, database: str, table_name: str, column_table_name: str):
-        dir = driver_sync.scheme_client.list_directory(database)  # type: ydb.Directory
-        children = dir.children  # type: typing.List[ydb.SchemeEntry]
+        directory = driver_sync.scheme_client.list_directory(database)  # type: ydb.Directory
+        children = directory.children  # type: typing.List[ydb.SchemeEntry]
 
         has_column_table = False
         has_row_table = False
@@ -51,7 +52,7 @@ class TestSchemeEntryType:
         ],
     )
     def test_scheme_entry(self, scheme_entry_type):
-        from ydb.scheme import SchemeEntryType as et
+        from ydb.scheme import SchemeEntryType
 
         scheme_entry = ydb.scheme.SchemeEntry(
             effective_permissions=None,
@@ -63,17 +64,21 @@ class TestSchemeEntryType:
             type=scheme_entry_type,
         )
 
-        assert scheme_entry.is_table() == (scheme_entry_type in (et.TABLE,))
-        assert scheme_entry.is_any_table() == (scheme_entry_type in (et.TABLE, et.COLUMN_TABLE))
-        assert scheme_entry.is_column_table() == (scheme_entry_type in (et.COLUMN_TABLE,))
-        assert scheme_entry.is_column_store() == (scheme_entry_type in (et.COLUMN_STORE,))
-        assert scheme_entry.is_row_table() == (scheme_entry_type in (et.TABLE,))
-        assert scheme_entry.is_directory() == (scheme_entry_type in (et.DIRECTORY,))
-        assert scheme_entry.is_database() == (scheme_entry_type in (et.DATABASE,))
-        assert scheme_entry.is_coordination_node() == (scheme_entry_type in (et.COORDINATION_NODE,))
-        assert scheme_entry.is_directory_or_database() == (scheme_entry_type in (et.DIRECTORY, et.DATABASE))
-        assert scheme_entry.is_external_table() == (scheme_entry_type in (et.EXTERNAL_TABLE,))
-        assert scheme_entry.is_external_data_source() == (scheme_entry_type in (et.EXTERNAL_DATA_SOURCE,))
-        assert scheme_entry.is_view() == (scheme_entry_type in (et.VIEW,))
-        assert scheme_entry.is_resource_pool() == (scheme_entry_type in (et.RESOURCE_POOL,))
-        assert scheme_entry.is_secret() == (scheme_entry_type in (et.SECRET,))
+        assert scheme_entry.is_table() == (scheme_entry_type == SchemeEntryType.TABLE)
+        assert scheme_entry.is_any_table() == (
+            scheme_entry_type in (SchemeEntryType.TABLE, SchemeEntryType.COLUMN_TABLE)
+        )
+        assert scheme_entry.is_column_table() == (scheme_entry_type == SchemeEntryType.COLUMN_TABLE)
+        assert scheme_entry.is_column_store() == (scheme_entry_type == SchemeEntryType.COLUMN_STORE)
+        assert scheme_entry.is_row_table() == (scheme_entry_type == SchemeEntryType.TABLE)
+        assert scheme_entry.is_directory() == (scheme_entry_type == SchemeEntryType.DIRECTORY)
+        assert scheme_entry.is_database() == (scheme_entry_type == SchemeEntryType.DATABASE)
+        assert scheme_entry.is_coordination_node() == (scheme_entry_type == SchemeEntryType.COORDINATION_NODE)
+        assert scheme_entry.is_directory_or_database() == (
+            scheme_entry_type in (SchemeEntryType.DIRECTORY, SchemeEntryType.DATABASE)
+        )
+        assert scheme_entry.is_external_table() == (scheme_entry_type == SchemeEntryType.EXTERNAL_TABLE)
+        assert scheme_entry.is_external_data_source() == (scheme_entry_type == SchemeEntryType.EXTERNAL_DATA_SOURCE)
+        assert scheme_entry.is_view() == (scheme_entry_type == SchemeEntryType.VIEW)
+        assert scheme_entry.is_resource_pool() == (scheme_entry_type == SchemeEntryType.RESOURCE_POOL)
+        assert scheme_entry.is_secret() == (scheme_entry_type == SchemeEntryType.SECRET)

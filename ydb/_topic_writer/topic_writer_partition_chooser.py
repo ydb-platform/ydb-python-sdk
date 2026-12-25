@@ -2,8 +2,9 @@ import abc
 import bisect
 from typing import Callable, List, Tuple
 
+from ydb._grpc.grpcwrapper.ydb_topic_public_types import PublicDescribeTopicResult
+
 from .topic_writer import PublicMessage, TopicWriterError
-from .._grpc.grpcwrapper.ydb_topic_public_types import PublicDescribeTopicResult
 
 _MASK32 = 0xFFFFFFFF
 _MASK64 = 0xFFFFFFFFFFFFFFFF
@@ -30,14 +31,8 @@ def murmur2_32(data: bytes, seed: int = 0) -> int:
         h = (h * m) & _MASK32
         h ^= k
 
-    rem = n % 4
-    if rem:
-        tail = data[body:]
-        if rem >= 3:
-            h ^= tail[2] << 16
-        if rem >= 2:
-            h ^= tail[1] << 8
-        h ^= tail[0]
+    if body < n:
+        h ^= int.from_bytes(data[body:], "little")
         h = (h * m) & _MASK32
 
     h ^= h >> 13
@@ -140,7 +135,7 @@ class PublicPartitionByKeyBound(PublicPartitionChooser):
         self._key_hasher = key_hasher
         # (from_bound, to_bound, partition_id) sorted by from_bound. An empty from_bound is the
         # start of the key space, an empty to_bound is its end.
-        self._partitions: List[Tuple[bytes, bytes, int]] = []
+        self._partitions: list[tuple[bytes, bytes, int]] = []
 
     def add_partitions(self, partitions: List[PartitionInfo]) -> None:
         # Normalise and sort before validating: the caller may pass partitions in any order
@@ -156,10 +151,8 @@ class PublicPartitionByKeyBound(PublicPartitionChooser):
 
         for i, (from_bound, _to_bound, partition_id) in enumerate(added):
             if i > 0 and not from_bound:
-                raise ValueError(
-                    "partition %d has no from_bound key range, but only the leftmost partition may"
-                    " have an open lower bound" % partition_id
-                )
+                error_message = f"partition {partition_id} has no from_bound key range, but only the leftmost partition may have an open lower bound"
+                raise ValueError(error_message)
 
         self._partitions.extend(added)
         self._partitions.sort(key=lambda x: x[0])
@@ -185,15 +178,13 @@ class PublicPartitionByKeyBound(PublicPartitionChooser):
         if idx == 0:
             raise RuntimeError("inconsistent partition bounds: lower-bound search returned 0")
 
-        from_bound, to_bound, partition_id = self._partitions[idx - 1]
+        _from_bound, to_bound, partition_id = self._partitions[idx - 1]
         # A key range is [from_bound, to_bound); an empty to_bound means the range runs to the
         # end of the key space. Landing past to_bound means the known partitions have a hole --
         # e.g. only one child of a split is visible yet -- and the greatest-lower-bound search
         # silently points at the *sibling* that owns the range to the left. Refuse instead:
         # routing a key into a sibling branch is exactly what breaks one-key-one-lineage.
         if to_bound and hashed >= to_bound:
-            raise RuntimeError(
-                "key is not covered by any known partition: it is above partition %d to_bound;"
-                " the partition set is incomplete" % partition_id
-            )
+            error_message = f"key is not covered by any known partition: it is above partition {partition_id} to_bound; the partition set is incomplete"
+            raise RuntimeError(error_message)
         return partition_id

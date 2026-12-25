@@ -1,1 +1,1 @@
-from .dynamic_config import *  # noqa
+from .dynamic_config import *

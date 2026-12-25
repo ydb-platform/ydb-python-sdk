@@ -4,49 +4,47 @@ import asyncio
 import concurrent.futures
 import functools
 import gzip
+import logging
 import math
-from time import monotonic
 import typing
 from asyncio import Task
-from collections import defaultdict, OrderedDict
-from typing import Optional, Set, Dict, Union, Callable
+from collections import OrderedDict, defaultdict
+from time import monotonic
+from typing import Callable, Optional, Union
 
 import ydb
-from .. import _apis, issues
-from .._topic_common import common as topic_common
-from .._utilities import AtomicCounter
-from ..aio import Driver
-from ..issues import Error as YdbError, _process_response
-from . import datatypes
-from . import events
-from . import topic_reader
-from .._grpc.grpcwrapper.common_utils import (
+from ydb import _apis, issues
+from ydb._errors import check_retriable_error
+from ydb._grpc.grpcwrapper.common_utils import (
+    GrpcWrapperAsyncIO,
     IGrpcWrapperAsyncIO,
     SupportedDriverType,
     to_thread,
-    GrpcWrapperAsyncIO,
 )
-from .._grpc.grpcwrapper.ydb_topic import (
+from ydb._grpc.grpcwrapper.ydb_topic import (
+    Codec,
     StreamReadMessage,
+    UpdateOffsetsInTransactionRequest,
     UpdateTokenRequest,
     UpdateTokenResponse,
-    UpdateOffsetsInTransactionRequest,
-    Codec,
 )
-from .._errors import check_retriable_error
-import logging
-
-from ..query.base import TxEvent
-from ..observability.metrics import (
-    TopicReaderMetrics,
+from ydb._topic_common import common as topic_common
+from ydb._utilities import AtomicCounter
+from ydb.aio import Driver
+from ydb.issues import Error as YdbError, _process_response
+from ydb.observability.metrics import (
     _NOOP_TOPIC_READER_METRICS,
+    TopicReaderMetrics,
     create_topic_reader_metrics,
 )
+from ydb.query.base import TxEvent
+
+from . import datatypes, events, topic_reader
 
 if typing.TYPE_CHECKING:
-    from ..query.transaction import BaseQueryTxContext
+    from ydb.query.transaction import BaseQueryTxContext
 
-from .._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
+from ydb._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -250,7 +248,7 @@ class PublicAsyncIOReader:
 
     async def close(self, flush: bool = True):
         if self._closed:
-            raise TopicReaderClosedError()
+            raise TopicReaderClosedError
 
         logger.debug("%s close", self._log_prefix)
         self._closed = True
@@ -268,34 +266,34 @@ class ReaderReconnector:
     _id: int
     _settings: topic_reader.PublicReaderSettings
     _driver: Driver
-    _background_tasks: Set[Task]
+    _background_tasks: set[Task]
     _reader_name: str
     _metrics: TopicReaderMetrics
     _log_prefix: str
 
     _state_changed: asyncio.Event
-    _stream_reader: Optional["ReaderStream"]
+    _stream_reader: ReaderStream | None
     _first_error: asyncio.Future[YdbError]
-    _tx_to_batches_map: Dict[str, typing.List[datatypes.PublicBatch]]
+    _tx_to_batches_map: dict[str, list[datatypes.PublicBatch]]
     _closed: bool
 
     def __init__(
         self,
         driver: Driver,
         settings: topic_reader.PublicReaderSettings,
-        loop: Optional[asyncio.AbstractEventLoop] = None,
+        loop: asyncio.AbstractEventLoop | None = None,
     ):
         self._id = ReaderReconnector._static_reader_reconnector_counter.inc_and_get()
         self._settings = settings
         self._driver = driver
-        self._reader_name = settings.reader_name or "reader-%d" % self._id
+        self._reader_name = settings.reader_name or f"reader-{self._id}"
         self._metrics = create_topic_reader_metrics(
             driver,
             consumer_name=settings.consumer,
             reader_name=settings.reader_name,
             topics=settings.topic,
         )
-        self._log_prefix = "topic reader reader_name=%r reader_id=%s" % (self._reader_name, self._id)
+        self._log_prefix = f"topic reader reader_name={self._reader_name!r} reader_id={self._id!s}"
         self._loop = loop if loop is not None else asyncio.get_running_loop()
         self._background_tasks = set()
         logger.debug("%s initialize reconnector", self._log_prefix)
@@ -306,7 +304,7 @@ class ReaderReconnector:
         self._background_tasks.add(asyncio.create_task(self._connection_loop()))
         self._first_error = asyncio.get_running_loop().create_future()
 
-        self._tx_to_batches_map = dict()
+        self._tx_to_batches_map = {}
 
     async def _connection_loop(self):
         attempt = 0
@@ -358,7 +356,7 @@ class ReaderReconnector:
                         # propagate cancellation (e.g. from reader.close()) so the loop stops
                         # instead of swallowing it and reconnecting into a zombie stream
                         raise
-                    except Exception:
+                    except Exception:  # noqa: S110 - Best-effort cleanup.
                         # suppress any error on close stream reader
                         pass
 
@@ -370,14 +368,15 @@ class ReaderReconnector:
             if self._stream_reader:
                 try:
                     await self._stream_reader.wait_messages()
-                    return
                 except YdbError:
                     pass  # handle errors in reconnection loop
+                else:
+                    return
 
             await self._state_changed.wait()
             self._state_changed.clear()
 
-    def receive_batch_nowait(self, max_messages: Optional[int] = None, max_bytes: Optional[int] = None):
+    def receive_batch_nowait(self, max_messages: int | None = None, max_bytes: int | None = None):
         if self._stream_reader is None:
             return None
         batch = self._stream_reader.receive_batch_nowait(
@@ -392,7 +391,7 @@ class ReaderReconnector:
         return batch
 
     def receive_batch_with_tx_nowait(
-        self, tx: "BaseQueryTxContext", max_messages: Optional[int] = None, max_bytes: Optional[int] = None
+        self, tx: BaseQueryTxContext, max_messages: int | None = None, max_bytes: int | None = None
     ):
         if self._stream_reader is None:
             return None
@@ -427,7 +426,7 @@ class ReaderReconnector:
             )
         return message
 
-    def _init_tx(self, tx: "BaseQueryTxContext"):
+    def _init_tx(self, tx: BaseQueryTxContext):
         tx_id = tx.tx_id
         if tx_id is None:
             raise TopicReaderError("Transaction ID is None")
@@ -451,7 +450,7 @@ class ReaderReconnector:
             or partition_session.id not in stream._partition_sessions
         )
 
-    async def _commit_batches_with_tx(self, tx: "BaseQueryTxContext"):
+    async def _commit_batches_with_tx(self, tx: BaseQueryTxContext):  # noqa: C901, PLR0912
         tx_id = tx.tx_id
         if tx_id is None:
             raise TopicReaderError("Transaction ID is None")
@@ -471,11 +470,9 @@ class ReaderReconnector:
             )
             tx._set_external_error(err)
             del self._tx_to_batches_map[tx_id]
-            return
+            return None
 
-        grouped_batches: Dict[str, Dict[int, typing.List[datatypes.PublicBatch]]] = defaultdict(
-            lambda: defaultdict(list)
-        )
+        grouped_batches: dict[str, dict[int, list[datatypes.PublicBatch]]] = defaultdict(lambda: defaultdict(list))
         for batch in batches:
             grouped_batches[batch._partition_session.topic_path][batch._partition_session.partition_id].append(batch)
 
@@ -484,10 +481,10 @@ class ReaderReconnector:
             raise TopicReaderError("Consumer is None")
         request = UpdateOffsetsInTransactionRequest(tx=tx._tx_identity(), consumer=consumer, topics=[])
 
-        for topic_path in grouped_batches:
+        for topic_path, partitions in grouped_batches.items():
             topic_offsets = UpdateOffsetsInTransactionRequest.TopicOffsets(path=topic_path, partitions=[])
-            for partition_id in grouped_batches[topic_path]:
-                ranges = [batch._commit_get_offsets_range() for batch in grouped_batches[topic_path][partition_id]]
+            for partition_id, batches in partitions.items():
+                ranges = [batch._commit_get_offsets_range() for batch in batches]
                 partition_offsets = UpdateOffsetsInTransactionRequest.TopicOffsets.PartitionOffsets(
                     partition_id=partition_id,
                     partition_offsets=ranges,
@@ -529,15 +526,13 @@ class ReaderReconnector:
 
         return res
 
-    async def _handle_after_tx_rollback(
-        self, tx_id: str, tx: "BaseQueryTxContext", exc: Optional[BaseException]
-    ) -> None:
+    async def _handle_after_tx_rollback(self, tx_id: str, tx: BaseQueryTxContext, exc: BaseException | None) -> None:
         self._tx_to_batches_map.pop(tx_id, None)
         err = issues.ClientInternalError("Reconnect due to transaction rollback")
         if self._stream_reader is not None:
             self._stream_reader._set_first_error(err)
 
-    async def _handle_after_tx_commit(self, tx_id: str, tx: "BaseQueryTxContext", exc: Optional[BaseException]) -> None:
+    async def _handle_after_tx_commit(self, tx_id: str, tx: BaseQueryTxContext, exc: BaseException | None) -> None:
         batches = self._tx_to_batches_map.pop(tx_id, [])
 
         if exc is None and self._metrics.events_enabled:
@@ -594,7 +589,7 @@ class ReaderReconnector:
             pass
 
     @property
-    def read_session_id(self) -> Optional[str]:
+    def read_session_id(self) -> str | None:
         if not self._stream_reader:
             return None
         return self._stream_reader._session_id
@@ -609,15 +604,15 @@ class ReaderStream:
     _reader_name: str
     _metrics: TopicReaderMetrics
     _session_id: str
-    _stream: Optional[IGrpcWrapperAsyncIO]
+    _stream: IGrpcWrapperAsyncIO | None
     _started: bool
-    _background_tasks: Set[asyncio.Task]
-    _partition_sessions: Dict[int, datatypes.PartitionSession]
+    _background_tasks: set[asyncio.Task]
+    _partition_sessions: dict[int, datatypes.PartitionSession]
     _buffer_size_bytes: int  # use for init request, then for debug purposes only
     _min_buffer_release_bytes: int
     _pending_buffer_release_bytes: int
-    _decode_executor: Optional[concurrent.futures.Executor]
-    _decoders: Dict[int, typing.Callable[[bytes], bytes]]  # dict[codec_code] func(encoded_bytes)->decoded_bytes
+    _decode_executor: concurrent.futures.Executor | None
+    _decoders: dict[int, typing.Callable[[bytes], bytes]]  # dict[codec_code] func(encoded_bytes)->decoded_bytes
 
     if typing.TYPE_CHECKING:
         _batches_to_decode: asyncio.Queue[datatypes.PublicBatch]
@@ -626,19 +621,19 @@ class ReaderStream:
 
     _state_changed: asyncio.Event
     _closed: bool
-    _message_batches: "OrderedDict[int, datatypes.PublicBatch]"  # keys are partition session ID
+    _message_batches: OrderedDict[int, datatypes.PublicBatch]  # keys are partition session ID
     _first_error: asyncio.Future[YdbError]
 
     _update_token_interval: Union[int, float]
     _update_token_event: asyncio.Event
-    _get_token_function: Optional[Callable[[], str]]
+    _get_token_function: Callable[[], str] | None
     _settings: topic_reader.PublicReaderSettings
 
     def __init__(
         self,
         reader_reconnector_id: int,
         settings: topic_reader.PublicReaderSettings,
-        get_token_function: Optional[Callable[[], str]] = None,
+        get_token_function: Callable[[], str] | None = None,
         *,
         reader_name: str,
         metrics: TopicReaderMetrics = _NOOP_TOPIC_READER_METRICS,
@@ -649,16 +644,14 @@ class ReaderStream:
         self._reader_name = reader_name
         self._metrics = metrics
         self._session_id = "not initialized"
-        self._log_prefix = "topic reader reader_name=%r reader_id=%s stream_id=%s session_id=%s" % (
-            self._reader_name,
-            self._reader_reconnector_id,
-            self._id,
-            self._session_id,
+        self._log_prefix = (
+            f"topic reader reader_name={self._reader_name!r} reader_id={self._reader_reconnector_id!s}"
+            f" stream_id={self._id!s} session_id={self._session_id!s}"
         )
         self._stream = None
         self._started = False
         self._background_tasks = set()
-        self._partition_sessions = dict()
+        self._partition_sessions = {}
         self._buffer_size_bytes = settings.buffer_size_bytes
         self._min_buffer_release_bytes = math.ceil(settings.buffer_size_bytes * settings.buffer_release_threshold)
         self._pending_buffer_release_bytes = 0
@@ -690,7 +683,7 @@ class ReaderStream:
         *,
         reader_name: str,
         metrics: TopicReaderMetrics = _NOOP_TOPIC_READER_METRICS,
-    ) -> "ReaderStream":
+    ) -> ReaderStream:
         stream = GrpcWrapperAsyncIO(StreamReadMessage.FromServer.from_proto)
         reader = None
         try:
@@ -734,15 +727,14 @@ class ReaderStream:
 
         if isinstance(init_response.server_message, StreamReadMessage.InitResponse):
             self._session_id = init_response.server_message.session_id
-            self._log_prefix = "topic reader reader_name=%r reader_id=%s stream_id=%s session_id=%s" % (
-                self._reader_name,
-                self._reader_reconnector_id,
-                self._id,
-                self._session_id,
+            self._log_prefix = (
+                f"topic reader reader_name={self._reader_name!r} reader_id={self._reader_reconnector_id!s}"
+                f" stream_id={self._id!s} session_id={self._session_id!s}"
             )
             logger.debug("%s initialized", self._log_prefix)
         else:
-            raise TopicReaderError("Unexpected message after InitRequest: %s" % init_response)
+            error_message = f"Unexpected message after InitRequest: {init_response!s}"
+            raise TopicReaderError(error_message)
 
         self._update_token_event.set()
 
@@ -778,7 +770,7 @@ class ReaderStream:
             await self._state_changed.wait()
             self._state_changed.clear()
 
-    def _get_first_batch(self) -> typing.Tuple[int, datatypes.PublicBatch]:
+    def _get_first_batch(self) -> tuple[int, datatypes.PublicBatch]:
         partition_session_id, batch = self._message_batches.popitem(last=False)
         return partition_session_id, batch
 
@@ -790,7 +782,7 @@ class ReaderStream:
         if part_sess_id in self._partition_sessions and self._partition_sessions[part_sess_id].ended:
             self._message_batches.move_to_end(part_sess_id, last=False)
 
-    def receive_batch_nowait(self, max_messages: Optional[int] = None, max_bytes: Optional[int] = None):
+    def receive_batch_nowait(self, max_messages: int | None = None, max_bytes: int | None = None):
         first_error = self._get_first_error()
         if first_error is not None:
             raise first_error
@@ -873,7 +865,6 @@ class ReaderStream:
     async def _handle_background_errors(self):
         done, _ = await asyncio.wait(self._background_tasks, return_when=asyncio.FIRST_EXCEPTION)
         for f in done:
-            f = f  # type: asyncio.Future
             err = f.exception()
             if not isinstance(err, ydb.Error):
                 old_err = err
@@ -881,7 +872,7 @@ class ReaderStream:
                 err.__cause__ = old_err
             self._set_first_error(err)
 
-    async def _read_messages_loop(self):
+    async def _read_messages_loop(self):  # noqa: C901
         try:
             logger.debug("%s start read loop", self._log_prefix)
             initial_credit_bytes = self._buffer_size_bytes
@@ -942,9 +933,8 @@ class ReaderStream:
                         self._update_token_event.set()
 
                     else:
-                        raise issues.UnexpectedGrpcMessage(
-                            "Unexpected message in _read_messages_loop: %s" % type(message.server_message)
-                        )
+                        error_message = f"Unexpected message in _read_messages_loop: {type(message.server_message)!s}"
+                        raise issues.UnexpectedGrpcMessage(error_message)
                 except issues.UnexpectedGrpcMessage as e:
                     logger.exception("%s unexpected message in stream reader: %s", self._log_prefix, e)
 
@@ -981,9 +971,8 @@ class ReaderStream:
     async def _on_start_partition_session(self, message: StreamReadMessage.StartPartitionSessionRequest):
         try:
             if message.partition_session.partition_session_id in self._partition_sessions:
-                raise TopicReaderError(
-                    "Double start partition session: %s" % message.partition_session.partition_session_id
-                )
+                error_message = f"Double start partition session: {message.partition_session.partition_session_id!s}"
+                raise TopicReaderError(error_message)
 
             partition_session = datatypes.PartitionSession(
                 id=message.partition_session.partition_session_id,
@@ -1018,8 +1007,8 @@ class ReaderStream:
     def _confirm_partition_session_start(
         self,
         partition_session: datatypes.PartitionSession,
-        read_offset: Optional[int],
-        commit_offset: Optional[int],
+        read_offset: int | None,
+        commit_offset: int | None,
     ):
         try:
             in_reader_loop = asyncio.get_running_loop() is self._loop
@@ -1085,8 +1074,9 @@ class ReaderStream:
 
     def _on_end_partition_session(self, message: StreamReadMessage.EndPartitionSession):
         logger.debug(
-            f"End partition session with id: {message.partition_session_id}, "
-            f"child partitions: {message.child_partition_ids}"
+            "End partition session with id: %s, child partitions: %s",
+            message.partition_session_id,
+            message.child_partition_ids,
         )
 
         if message.partition_session_id in self._partition_sessions:
@@ -1143,8 +1133,8 @@ class ReaderStream:
             self._pending_buffer_release_bytes = 0
             self._metrics.add_credit_balance_bytes(released_bytes)
 
-    def _read_response_to_batches(self, message: StreamReadMessage.ReadResponse) -> typing.List[datatypes.PublicBatch]:
-        batches: typing.List[datatypes.PublicBatch] = []
+    def _read_response_to_batches(self, message: StreamReadMessage.ReadResponse) -> list[datatypes.PublicBatch]:
+        batches: list[datatypes.PublicBatch] = []
 
         batch_count = sum(len(p.batches) for p in message.partition_data)
         if batch_count == 0:
@@ -1215,14 +1205,14 @@ class ReaderStream:
             len(batch.messages),
         )
 
-    async def _decode_batch_inplace(self, batch):
+    async def _decode_batch_inplace(self, batch):  # noqa: C901
         if batch._codec == Codec.CODEC_RAW:
             return
 
         try:
             decode_func = self._decoders[batch._codec]
         except KeyError:
-            error = PublicTopicReaderUnexpectedCodecError("Receive message with unexpected codec: %s" % batch._codec)
+            error = PublicTopicReaderUnexpectedCodecError(f"Receive message with unexpected codec: {batch._codec!s}")
             if batch._received_at is not None and self._metrics.events_enabled:
                 processing_duration = monotonic() - batch._received_at
                 codec = _codec_name(batch._codec)
@@ -1290,7 +1280,7 @@ class ReaderStream:
             # skip later set errors
             pass
 
-    def _get_first_error(self) -> Optional[YdbError]:
+    def _get_first_error(self) -> YdbError | None:
         if self._first_error.done():
             return self._first_error.result()
         return None

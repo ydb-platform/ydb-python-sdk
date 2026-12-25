@@ -1,5 +1,6 @@
-import pytest
 from contextlib import suppress
+
+import pytest
 
 import ydb.iam
 
@@ -87,16 +88,16 @@ def test_split_transactions_deny_split(driver_sync, table_name):
 
         def check_transaction(s: ydb.table.Session):
             with s.transaction(allow_split_transactions=False) as tx:
-                tx.execute("INSERT INTO %s (id) VALUES (1)" % table_name)
+                tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (1)")
                 tx.commit()
 
                 with pytest.raises(RuntimeError):
-                    tx.execute("INSERT INTO %s (id) VALUES (2)" % table_name)
+                    tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (2)")
 
                 tx.commit()
 
             with s.transaction() as tx:
-                rs = tx.execute("SELECT COUNT(*) as cnt FROM %s" % table_name)
+                rs = tx.execute(f"SELECT COUNT(*) as cnt FROM {table_name!s}")
                 assert rs[0].rows[0].cnt == 1
 
         pool.retry_operation_sync(check_transaction)
@@ -107,15 +108,15 @@ def test_split_transactions_deny_split_flag_commit(driver_sync, table_name):
 
         def check_transaction(s: ydb.table.Session):
             with s.transaction(allow_split_transactions=False) as tx:
-                tx.execute("INSERT INTO %s (id) VALUES (1)" % table_name, commit_tx=True)
+                tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (1)", commit_tx=True)
 
                 with pytest.raises(RuntimeError):
-                    tx.execute("INSERT INTO %s (id) VALUES (2)" % table_name)
+                    tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (2)")
 
                 tx.commit()
 
             with s.transaction() as tx:
-                rs = tx.execute("SELECT COUNT(*) as cnt FROM %s" % table_name)
+                rs = tx.execute(f"SELECT COUNT(*) as cnt FROM {table_name!s}")
                 assert rs[0].rows[0].cnt == 1
 
         pool.retry_operation_sync(check_transaction)
@@ -126,14 +127,14 @@ def test_split_transactions_allow_split(driver_sync, table_name):
 
         def check_transaction(s: ydb.table.Session):
             with s.transaction(allow_split_transactions=True) as tx:
-                tx.execute("INSERT INTO %s (id) VALUES (1)" % table_name)
+                tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (1)")
                 tx.commit()
 
-                tx.execute("INSERT INTO %s (id) VALUES (2)" % table_name)
+                tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (2)")
                 tx.commit()
 
             with s.transaction() as tx:
-                rs = tx.execute("SELECT COUNT(*) as cnt FROM %s" % table_name)
+                rs = tx.execute(f"SELECT COUNT(*) as cnt FROM {table_name!s}")
                 assert rs[0].rows[0].cnt == 2
 
         pool.retry_operation_sync(check_transaction)
@@ -144,16 +145,16 @@ def test_split_transactions_default(driver_sync, table_name):
 
         def check_transaction(s: ydb.table.Session):
             with s.transaction() as tx:
-                tx.execute("INSERT INTO %s (id) VALUES (1)" % table_name)
+                tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (1)")
                 tx.commit()
 
                 with pytest.raises(RuntimeError):
-                    tx.execute("INSERT INTO %s (id) VALUES (2)" % table_name)
+                    tx.execute(f"INSERT INTO {table_name!s} (id) VALUES (2)")
 
                 tx.commit()
 
             with s.transaction() as tx:
-                rs = tx.execute("SELECT COUNT(*) as cnt FROM %s" % table_name)
+                rs = tx.execute(f"SELECT COUNT(*) as cnt FROM {table_name!s}")
                 assert rs[0].rows[0].cnt == 1
 
         pool.retry_operation_sync(check_transaction)
@@ -175,7 +176,7 @@ def test_truncated_response(driver_sync, table_name, table_path):
     s.create()
     t = s.transaction()
     with pytest.raises(ydb.TruncatedResponseError):
-        t.execute("SELECT * FROM %s" % table_name)
+        t.execute(f"SELECT * FROM {table_name!s}")
 
 
 def test_truncated_response_allow(driver_sync, table_name, table_path):
@@ -193,6 +194,6 @@ def test_truncated_response_allow(driver_sync, table_name, table_path):
     s = table_client.session()
     s.create()
     t = s.transaction()
-    result = t.execute("SELECT * FROM %s" % table_name)
+    result = t.execute(f"SELECT * FROM {table_name!s}")
     assert result[0].truncated
     assert len(result[0].rows) == 1000

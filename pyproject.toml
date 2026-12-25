@@ -4,22 +4,75 @@ line-length = 120
 builtins = ["_"]
 include = ["*.py", "*.pyi"]
 force-exclude = true
-extend-exclude = [".?*", "__pycache__", "_darcs", "build", "CVS", "*egg", "doc"]
+extend-exclude = [
+    ".?*", "__pycache__", "_darcs", "build", "CVS", "*egg", "doc",
+    # Legacy adapters are maintained in separate repositories.
+    "ydb/dbapi/**", "ydb/sqlalchemy/**", "tests/sqlalchemy/**",
+]
 
 [tool.ruff.lint]
-select = ["E", "F", "W"]
+select = ["ALL"]
+fixable = ["ALL"]
+unfixable = ["B"]
+ignore = [
+    # Documentation, licensing, TODO metadata and formatter-owned commas.
+    "D", "CPY001", "FIX002", "TD002", "TD003", "COM812",
+    # Existing APIs include positional flags, partial annotations and callback parameters.
+    "FBT", "PLR0913", "PLR0917", "ARG001", "ARG002", "N818",
+    "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN401",
+    # Keep runtime annotations, re-exports, slot order and optional imports stable.
+    "UP006", "UP007", "UP035", "UP037", "UP045", "PYI034", "PYI036",
+    "TC001", "TC002", "TC003", "PLC0414", "PLC0415", "RUF023",
+    # Optional ABC hooks, unhashable value objects, shared state and debug assertions.
+    "B024", "PLW1641", "SLF001", "PLW0603", "S101",
+    # Retry and cleanup boundaries preserve exception types, chaining and log records.
+    "BLE001", "B904", "SIM105", "EM101", "TRY002", "TRY003", "TRY004", "TRY301", "TRY400", "TRY401",
+    # Batch processing may accumulate results or handle errors per item.
+    "PERF401", "PERF203",
+]
 exclude = [
     "docs/**", "client/**", "dbapi/**", "persqueue/**",
     "ydb/public/api/protos/**", "ydb/public/api/grpc/**",
-    "*_pb2.py", "*_pb2.pyi", "*_grpc.py", "ydb/default_pem.py",
+    "ydb/_grpc/v[3-6]/**", "*_pb2.py", "*_pb2.pyi", "*_grpc.py", "ydb/default_pem.py",
 ]
-dummy-variable-rgx = "^_$"
+dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
 [tool.ruff.lint.pycodestyle]
 max-line-length = 160
 
+[tool.ruff.lint.isort]
+combine-as-imports = true
+
+[tool.ruff.lint.flake8-import-conventions]
+extend-aliases = { datetime = "datetime" }
+
+[tool.ruff.lint.flake8-annotations]
+ignore-fully-untyped = true
+suppress-none-returning = true
+
+[tool.ruff.lint.flake8-pytest-style]
+parametrize-names-type = "csv"
+# ValueError is part of the validation contract. Messages can vary by Python version.
+raises-require-match-for = ["BaseException", "Exception", "OSError", "IOError", "EnvironmentError", "socket.error"]
+
+[tool.ruff.lint.flake8-builtins]
+ignorelist = ["ConnectionError", "id", "type", "format"]
+
+[tool.ruff.lint.pep8-naming]
+# gRPC methods follow their protocol names.
+extend-ignore-names = ["Create", "DescribePath", "Login"]
+
 [tool.ruff.lint.per-file-ignores]
-"ydb/table.py" = ["F401"]
+# Package exports are order-sensitive.
+"__init__.py" = ["F401", "F403", "I001"]
+# Fixtures use sample secrets, subprocesses, naive dates and UTF-8 test vectors.
+"**/{test_*,*_test,conftest}.py" = [
+    "S105", "S106", "S107", "S603", "S607", "S608", "PLR2004", "PLR0915", "PT009", "PT027", "PT012", "PT017",
+    "DTZ001", "DTZ002", "DTZ003", "T201", "RUF001", "ARG005",
+]
+# Standalone scenarios and examples print results and build YQL with table paths.
+"tests/**/*.py" = ["INP001", "PLR2004", "PTH118", "S311", "S608", "DTZ005"]
+"examples/**/*.py" = ["INP001", "T201", "PLR2004", "S311", "S608", "PTH118", "PTH120", "DTZ001", "DTZ005", "LOG015"]
 
 [tool.ruff.format]
 exclude = ["ydb/_grpc/v[3-6]/**"]

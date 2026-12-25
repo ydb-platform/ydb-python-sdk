@@ -1,9 +1,9 @@
-# -*- coding: utf-8 -*-
 import argparse
 import asyncio
+import logging
+
 from basic_example import run as run_sync
 from basic_example_async import run as run_async
-import logging
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
@@ -36,4 +36,5 @@ if __name__ == "__main__":
             )
         )
     else:
-        raise ValueError(f"Unsupported mode: {args.mode}, use one of sync|async")
+        error_message = f"Unsupported mode: {args.mode}, use one of sync|async"
+        raise ValueError(error_message)

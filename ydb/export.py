@@ -1,17 +1,15 @@
 import enum
 import typing
 
-from . import _apis
-
-from . import settings_impl as s_impl
+from . import _apis, settings_impl as s_impl
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from ._grpc.v4.protos import ydb_export_pb2
     from ._grpc.v4 import ydb_export_v1_pb2_grpc
+    from ._grpc.v4.protos import ydb_export_pb2
 else:
-    from ._grpc.common.protos import ydb_export_pb2
     from ._grpc.common import ydb_export_v1_pb2_grpc
+    from ._grpc.common.protos import ydb_export_pb2
 
 from . import operation
 
@@ -40,17 +38,14 @@ _initialize_progresses()
 
 class ExportToYTOperation(operation.Operation):
     def __init__(self, rpc_state, response, driver):
-        super(ExportToYTOperation, self).__init__(rpc_state, response, driver)
+        super().__init__(rpc_state, response, driver)
         metadata = ydb_export_pb2.ExportToYtMetadata()
         response.operation.metadata.Unpack(metadata)
         self.progress = _progresses.get(metadata.progress)
         self.items_progress = metadata.items_progress
 
     def __str__(self):
-        return "ExportToYTOperation<id: %s, progress: %s>" % (
-            self.id,
-            self.progress.name,
-        )
+        return f"ExportToYTOperation<id: {self.id!s}, progress: {self.progress.name!s}>"
 
     def __repr__(self):
         return self.__str__()
@@ -58,17 +53,14 @@ class ExportToYTOperation(operation.Operation):
 
 class ExportToS3Operation(operation.Operation):
     def __init__(self, rpc_state, response, driver):
-        super(ExportToS3Operation, self).__init__(rpc_state, response, driver)
+        super().__init__(rpc_state, response, driver)
         metadata = ydb_export_pb2.ExportToS3Metadata()
         response.operation.metadata.Unpack(metadata)
         self.progress = _progresses.get(metadata.progress)
         self.items_progress = metadata.items_progress
 
     def __str__(self):
-        return "ExportToS3Operation<id: %s, progress: %s>" % (
-            self.id,
-            self.progress.name,
-        )
+        return f"ExportToS3Operation<id: {self.id!s}, progress: {self.progress.name!s}>"
 
     def __repr__(self):
         return self.__str__()
@@ -76,7 +68,7 @@ class ExportToS3Operation(operation.Operation):
 
 class ExportToYTSettings(s_impl.BaseRequestSettings):
     def __init__(self):
-        super(ExportToYTSettings, self).__init__()
+        super().__init__()
         self.items = []
         self.number_of_retries = 0
         self.token = None
@@ -126,7 +118,7 @@ class ExportToYTSettings(s_impl.BaseRequestSettings):
 
 class ExportToS3Settings(s_impl.BaseRequestSettings):
     def __init__(self):
-        super(ExportToS3Settings, self).__init__()
+        super().__init__()
         self.items = []
         self.bucket = None
         self.endpoint = None
@@ -207,8 +199,7 @@ def _export_to_yt_request_factory(settings):
 
 
 def _get_operation_request(operation_id):
-    request = _apis.ydb_operation.GetOperationRequest(id=operation_id)
-    return request
+    return _apis.ydb_operation.GetOperationRequest(id=operation_id)
 
 
 def _export_to_s3_request_factory(settings):
@@ -241,7 +232,7 @@ def _export_to_s3_request_factory(settings):
     return request
 
 
-class ExportClient(object):
+class ExportClient:
     def __init__(self, driver):
         self._driver = driver
 

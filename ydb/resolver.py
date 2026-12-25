@@ -1,28 +1,26 @@
-# -*- coding: utf-8 -*-
 from __future__ import annotations
 
 import contextlib
-import logging
-import threading
-import random
 import itertools
+import logging
+import random
+import threading
 import typing
-from typing import Callable, Any, ContextManager, Dict, List, Optional, Iterator
-from . import connection as conn_impl, driver, issues, settings as settings_impl, _apis
+from typing import Any, Callable, ContextManager, Dict, Iterator, List as List, Optional
+
+from . import _apis, connection as conn_impl, driver, issues, settings as settings_impl
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from ._grpc.v4.protos import ydb_discovery_pb2
-    from ._grpc.v4.protos import ydb_bridge_common_pb2
+    from ._grpc.v4.protos import ydb_bridge_common_pb2, ydb_discovery_pb2
 else:
-    from ._grpc.common.protos import ydb_discovery_pb2
-    from ._grpc.common.protos import ydb_bridge_common_pb2
+    from ._grpc.common.protos import ydb_bridge_common_pb2, ydb_discovery_pb2
 
 
 logger = logging.getLogger(__name__)
 
 
-class EndpointInfo(object):
+class EndpointInfo:
     __slots__ = (
         "address",
         "endpoint",
@@ -38,7 +36,7 @@ class EndpointInfo(object):
 
     def __init__(self, endpoint_info: ydb_discovery_pb2.EndpointInfo):
         self.address = endpoint_info.address
-        self.endpoint = "%s:%s" % (endpoint_info.address, endpoint_info.port)
+        self.endpoint = f"{endpoint_info.address!s}:{endpoint_info.port!s}"
         self.location = endpoint_info.location
         self.port = endpoint_info.port
         self.ssl = endpoint_info.ssl
@@ -66,18 +64,14 @@ class EndpointInfo(object):
 
         if self.ipv6_addrs or self.ipv4_addrs:
             for ipv6addr in self.ipv6_addrs:
-                yield ("ipv6:[%s]:%s" % (ipv6addr, self.port), endpoint_options)
+                yield (f"ipv6:[{ipv6addr!s}]:{self.port!s}", endpoint_options)
             for ipv4addr in self.ipv4_addrs:
-                yield ("ipv4:%s:%s" % (ipv4addr, self.port), endpoint_options)
+                yield (f"ipv4:{ipv4addr!s}:{self.port!s}", endpoint_options)
         else:
             yield (self.endpoint, endpoint_options)
 
     def __str__(self):
-        return "<Endpoint %s, location %s, ssl: %s>" % (
-            self.endpoint,
-            self.location,
-            self.ssl,
-        )
+        return f"<Endpoint {self.endpoint!s}, location {self.location!s}, ssl: {self.ssl!s}>"
 
     def __repr__(self):
         return self.__str__()
@@ -100,7 +94,7 @@ def _list_endpoints_request_factory(
     return request
 
 
-class DiscoveryResult(object):
+class DiscoveryResult:
     def __init__(
         self, self_location: str, endpoints: "list[EndpointInfo]", pile_states: Optional[Dict[str, int]] = None
     ):
@@ -128,10 +122,7 @@ class DiscoveryResult(object):
         return priorities
 
     def __str__(self):
-        return "DiscoveryResult <self_location: %s, endpoints %s>" % (
-            self.self_location,
-            self.endpoints,
-        )
+        return f"DiscoveryResult <self_location: {self.self_location!s}, endpoints {self.endpoints!s}>"
 
     def __repr__(self):
         return self.__str__()
@@ -139,7 +130,7 @@ class DiscoveryResult(object):
     @classmethod
     def from_response(
         cls,
-        rpc_state: conn_impl._RpcState,
+        rpc_state: conn_impl._RpcState,  # noqa: ARG003 - Required callback signature.
         response: ydb_discovery_pb2.ListEndpointsResponse,
         use_all_nodes: bool = False,
         prefer_primary_pile: bool = False,
@@ -170,7 +161,7 @@ class DiscoveryUnchanged(Exception):
     """The conditional discovery request reached its deadline."""
 
 
-class DiscoveryEndpointsResolver(object):
+class DiscoveryEndpointsResolver:
     _lock: ContextManager[Any]  # Can be threading.Lock or _FakeLock in async subclass
 
     def __init__(self, driver_config: driver.DriverConfig):
@@ -179,12 +170,12 @@ class DiscoveryEndpointsResolver(object):
         self.snapshot_hash = b""
         self._base_discovery_interval = 60
         self._generation = 0
-        self._cancel_poll: Optional[Callable[[], Any]] = None
+        self._cancel_poll: Callable[[], Any] | None = None
         self._ready_timeout = getattr(self._driver_config, "discovery_request_timeout", 10)
         self._lock = threading.Lock()
         self._last_failure: Optional[str] = None
         self._debug_details_history_size = 20
-        self._debug_details_items: List[str] = []
+        self._debug_details_items: list[str] = []
         self._endpoints = []
         self._endpoints.append(driver_config.endpoint)
         self._endpoints.extend(driver_config.endpoints)
@@ -192,7 +183,7 @@ class DiscoveryEndpointsResolver(object):
         self._endpoints_iter = itertools.cycle(self._endpoints)
 
     def discovery_interval(self) -> float:
-        return (1 + random.random()) * self._base_discovery_interval
+        return (1 + random.random()) * self._base_discovery_interval  # noqa: S311 - Interval jitter.
 
     def _request_settings(self, snapshot_hash: bytes) -> settings_impl.BaseRequestSettings:
         timeout = self.discovery_interval() if snapshot_hash else self._ready_timeout
@@ -234,10 +225,11 @@ class DiscoveryEndpointsResolver(object):
                 error = cause
 
         # RPC details and credential provider exceptions may contain secrets.
-        if isinstance(error, issues.Error) and error.status is not None:
-            reason = f"{error.status.name} ({error.status.value})"
-        else:
-            reason = type(error).__name__
+        reason = (
+            f"{error.status.name} ({error.status.value})"
+            if isinstance(error, issues.Error) and error.status is not None
+            else type(error).__name__
+        )
         self._last_failure = f"Endpoint discovery failed: {reason}"
 
     def discovery_error(self) -> issues.ConnectionFailure:

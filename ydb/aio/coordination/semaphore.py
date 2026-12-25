@@ -1,13 +1,12 @@
-from ... import StatusCode, issues
-
-from ..._grpc.grpcwrapper.ydb_coordination import (
+from ydb import StatusCode, issues
+from ydb._grpc.grpcwrapper.ydb_coordination import (
     AcquireSemaphore,
+    CreateSemaphore,
+    DescribeSemaphore,
     ReleaseSemaphore,
     UpdateSemaphore,
-    DescribeSemaphore,
-    CreateSemaphore,
 )
-from ..._grpc.grpcwrapper.ydb_coordination_public_types import (
+from ydb._grpc.grpcwrapper.ydb_coordination_public_types import (
     DescribeLockResult,
 )
 
@@ -25,7 +24,8 @@ class CoordinationSemaphore:
         resp = await self._try_acquire(count)
 
         if resp.status != StatusCode.SUCCESS:
-            raise issues.Error(f"Failed to acquire lock {self._name}: {resp.status}")
+            error_message = f"Failed to acquire lock {self._name}: {resp.status}"
+            raise issues.Error(error_message)
 
         return self
 
@@ -36,7 +36,7 @@ class CoordinationSemaphore:
         )
         try:
             await self._session._reconnector.send_and_wait(req)
-        except Exception:
+        except Exception:  # noqa: S110 - Best-effort cleanup.
             pass
 
     async def describe(self) -> DescribeLockResult:
@@ -60,7 +60,8 @@ class CoordinationSemaphore:
         resp = await self._session._reconnector.send_and_wait(req)
 
         if resp.status != StatusCode.SUCCESS:
-            raise issues.Error(f"Failed to update lock {self._name}: {resp.status}")
+            error_message = f"Failed to update lock {self._name}: {resp.status}"
+            raise issues.Error(error_message)
 
     async def close(self):
         await self.release()
@@ -95,4 +96,5 @@ class CoordinationSemaphore:
             StatusCode.SUCCESS,
             StatusCode.ALREADY_EXISTS,
         ):
-            raise issues.Error(f"Failed to create lock {self._name}: {resp.status}")
+            error_message = f"Failed to create lock {self._name}: {resp.status}"
+            raise issues.Error(error_message)

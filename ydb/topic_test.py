@@ -5,6 +5,14 @@ import pytest
 from . import issues, topic
 
 
+def test_topic_compatibility_exports():
+    from ._grpc.grpcwrapper.ydb_topic_public_types import PublicPartitionStats
+    from ._topic_writer.topic_writer import RetryPolicy
+
+    assert topic.TopicPartitionStats is PublicPartitionStats
+    assert topic.TopicWriterRetryPolicy is RetryPolicy
+
+
 class _CapturedWriter:
     """Records what the client factory built, so the test can check the wiring only."""
 
@@ -113,3 +121,28 @@ def test_delete_of_a_closed_sync_client_does_nothing():
     with mock.patch.object(topic.TopicClient, "close") as close:
         client.__del__()
     close.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "event_type, method",
+    [
+        (topic.TopicReaderEvents.OnInitPartition, "on_init_partition"),
+        (topic.TopicReaderEvents.OnShutdownPartition, "on_shutdown_partition"),
+    ],
+)
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_reader_dispatches_partition_lifecycle_events(event_type, method, asynchronous):
+    handler = topic.TopicReaderEvents.EventHandler()
+    callback = mock.AsyncMock() if asynchronous else mock.Mock()
+    setattr(handler, method, callback)
+    event = event_type()
+    assert await handler._dispatch(event) is None
+    if asynchronous:
+        callback.assert_awaited_once_with(event)
+    else:
+        callback.assert_called_once_with(event)
+
+
+async def test_reader_rejects_unknown_event():
+    with pytest.raises(issues.ClientInternalError, match="Unsupported topic reader event"):
+        await topic.TopicReaderEvents.EventHandler()._dispatch(object())

@@ -1,20 +1,18 @@
 import os
 import pathlib
 import shutil
-
-from typing import List
 from argparse import ArgumentParser
 
 from grpc_tools import command
 
 
-def files_filter(dir, items: List[str]) -> List[str]:
-    ignored_names = ['.git']
+def files_filter(directory: str, items: list[str]) -> list[str]:
+    ignored_names = [".git"]
 
     ignore = []
     for item in items:
-        fullpath = os.path.join(dir, item)
-        if os.path.isdir(fullpath) and item not in ignored_names:
+        fullpath = pathlib.Path(directory) / item
+        if fullpath.is_dir() and item not in ignored_names:
             continue
         if item.endswith(".proto"):
             continue
@@ -25,7 +23,7 @@ def files_filter(dir, items: List[str]) -> List[str]:
 
 def create_init_files(rootdirpath: str):
     for root, _dirs, _files in os.walk(rootdirpath):
-        init_path = pathlib.Path(os.path.join(root, '__init__.py'))
+        init_path = pathlib.Path(root) / "__init__.py"
         if not init_path.exists():
             init_path.touch()
 
@@ -34,10 +32,10 @@ def remove_protos(rootdirpath: str):
     for root, _dirs, files in os.walk(rootdirpath):
         for file in files:
             if file.endswith(".proto"):
-                os.remove(os.path.join(root, file))
+                (pathlib.Path(root) / file).unlink()
 
 
-def fix_file_contents(rootdir, protobuf_version: str):
+def fix_file_contents(rootdir: str, protobuf_version: str):
     flake_ignore_line = "# flake8: " + "noqa"  # prevent ignore the file
     package_path = "ydb._grpc." + protobuf_version + ".protos"
     draft_package_path = "ydb._grpc." + protobuf_version + ".draft.protos"
@@ -47,7 +45,7 @@ def fix_file_contents(rootdir, protobuf_version: str):
             if not fname.endswith(".py"):
                 continue
 
-            with open(os.path.join(dirpath, fname), 'r+t') as f:
+            with (pathlib.Path(dirpath) / fname).open("r+") as f:
                 content = f.read()
 
                 # Fix imports
@@ -60,7 +58,7 @@ def fix_file_contents(rootdir, protobuf_version: str):
                 f.write(content)
 
 
-def generate_protobuf(src_proto_dir: str, dst_dir, protobuf_version: str):
+def generate_protobuf(src_proto_dir: str, dst_dir: str, protobuf_version: str):
     shutil.rmtree(dst_dir, ignore_errors=True)
 
     shutil.copytree(src_proto_dir, dst_dir, ignore=files_filter)
@@ -71,7 +69,7 @@ def generate_protobuf(src_proto_dir: str, dst_dir, protobuf_version: str):
     fix_file_contents(dst_dir, protobuf_version)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("--target-version", default="v4", help="Protobuf version")
 

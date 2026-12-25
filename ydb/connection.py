@@ -1,31 +1,30 @@
-# -*- coding: utf-8 -*-
-import logging
+import collections
 import copy
-from concurrent import futures
+import logging
+import threading
+import time
 import uuid
 import weakref
-import threading
-import collections
-import time
+from concurrent import futures
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
-    List,
+    List as List,
     Optional,
     Tuple,
     Union,
-    TYPE_CHECKING,
 )
 
 if TYPE_CHECKING:
-    from .settings import BaseRequestSettings
     from .driver import DriverConfig
+    from .settings import BaseRequestSettings
 
-from google.protobuf import text_format
 import grpc
-from . import issues, _apis, _utilities
-from . import default_pem
+from google.protobuf import text_format
+
+from . import _apis, _utilities, default_pem, issues
 from .observability import sdk_build_info_tokens
 from .observability.tracing import get_trace_metadata
 
@@ -80,10 +79,10 @@ def _log_request(rpc_state: "_RpcState", request: Any) -> None:
         logger.debug("%s: request = { %s }", rpc_state, _message_to_string(request))
 
 
-def _rpc_error_handler(
+def _rpc_error_handler(  # noqa: C901, PLR0911
     rpc_state: Union["_RpcState", str],
-    rpc_error: Union[grpc.RpcError, grpc.aio.AioRpcError, grpc.Call, grpc.aio.Call],
-    on_disconnected: Optional[Callable[[], None]] = None,
+    rpc_error: grpc.RpcError | grpc.aio.AioRpcError | grpc.Call | grpc.aio.Call,
+    on_disconnected: Callable[[], None] | None = None,
     use_unavailable: bool = False,
 ) -> issues.Error:
     """
@@ -96,15 +95,15 @@ def _rpc_error_handler(
     if isinstance(rpc_error, (grpc.RpcError, grpc.aio.AioRpcError, grpc.Call, grpc.aio.Call)):
         if rpc_error.code() == grpc.StatusCode.UNAUTHENTICATED:
             return issues.Unauthenticated(rpc_error.details())
-        elif rpc_error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+        if rpc_error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
             return issues.DeadlineExceed("Deadline exceeded on request")
-        elif rpc_error.code() == grpc.StatusCode.UNIMPLEMENTED:
+        if rpc_error.code() == grpc.StatusCode.UNIMPLEMENTED:
             return issues.Unimplemented("Method or feature is not implemented on server!")
-        elif rpc_error.code() == grpc.StatusCode.CANCELLED:
+        if rpc_error.code() == grpc.StatusCode.CANCELLED:
             if isinstance(rpc_state, _RpcState) and rpc_state.channel_retired:
                 return issues.ConnectionLost("Endpoint removed by discovery")
             return issues.Cancelled(rpc_error.details())
-        elif rpc_error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
+        if rpc_error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
             if "Sent message larger than max" in rpc_error.details():
                 return issues.BadRequest(rpc_error.details())
         elif use_unavailable and rpc_error.code() == grpc.StatusCode.UNAVAILABLE:
@@ -114,7 +113,7 @@ def _rpc_error_handler(
     if on_disconnected is not None:
         on_disconnected()
 
-    return issues.ConnectionLost("Rpc error, reason %s" % str(rpc_error))
+    return issues.ConnectionLost(f"Rpc error, reason {rpc_error!s}")
 
 
 def _is_disconnect_needed(error):
@@ -203,7 +202,7 @@ def _get_request_timeout(settings):
     return settings.timeout
 
 
-class EndpointOptions(object):
+class EndpointOptions:
     __slots__ = ("ssl_target_name_override", "node_id", "address", "port", "location")
 
     def __init__(self, ssl_target_name_override=None, node_id=None, address=None, port=None, location=None):
@@ -255,7 +254,7 @@ def _construct_channel_options(driver_config, endpoint_options=None):
     if driver_config.channel_options is None:
         return _default_connect_options
     channel_options = copy.deepcopy(driver_config.channel_options)
-    custom_options_keys = set(i[0] for i in driver_config.channel_options)
+    custom_options_keys = {i[0] for i in driver_config.channel_options}
     for item in filter(lambda x: x[0] not in custom_options_keys, _default_connect_options):
         channel_options.append(item)
     return channel_options
@@ -297,16 +296,17 @@ class _RpcState:
         self.streaming = False
 
     def __str__(self) -> str:
-        return "RpcState(%s, %s, %s)" % (self.rpc_name, self.request_id, self.endpoint)
+        return f"RpcState({self.rpc_name!s}, {self.request_id!s}, {self.endpoint!s})"
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Execute a RPC."""
         try:
             response, rendezvous = self._start_rpc(self.rpc.with_call, *args, **kwargs)
             self.rendezvous = rendezvous
-            return response
         except AttributeError:
             return self._start_rpc(self.rpc, *args, **kwargs)
+        else:
+            return response
 
     def _start_rpc(self, start: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         try:
@@ -362,7 +362,7 @@ def _set_server_timeouts(request, settings, default_value):
 def channel_factory(endpoint, driver_config, channel_provider=None, endpoint_options=None):
     channel_provider = channel_provider if channel_provider is not None else grpc
     options = _construct_channel_options(driver_config, endpoint_options)
-    logger.debug("Channel options: {}".format(options))
+    logger.debug("Channel options: %s", options)
 
     if driver_config.root_certificates is None and not driver_config.secure_channel:
         return channel_provider.insecure_channel(
@@ -383,7 +383,7 @@ def channel_factory(endpoint, driver_config, channel_provider=None, endpoint_opt
     )
 
 
-class EndpointKey(object):
+class EndpointKey:
     __slots__ = ("endpoint", "node_id")
 
     def __init__(self, endpoint, node_id):
@@ -431,7 +431,7 @@ class _SafeSyncIterator:
         return getattr(self.resp, item)
 
 
-class Connection(object):
+class Connection:
     __slots__ = (
         "endpoint",
         "_channel",
@@ -471,8 +471,8 @@ class Connection(object):
         self._channel = channel_factory(self.endpoint, driver_config, endpoint_options=endpoint_options)
         self._driver_config = driver_config
         self._active_calls: set[_RpcState] = set()
-        self._stub_instances: Dict[Any, Any] = {}
-        self._cleanup_callbacks: List[Callable[["Connection"], None]] = []
+        self._stub_instances: dict[Any, Any] = {}
+        self._cleanup_callbacks: list[Callable[[Connection], None]] = []
         # pre-initialize stubs
         for stub in _stubs_list:
             self._stub_instances[stub] = stub(self._channel)
@@ -555,7 +555,7 @@ class Connection(object):
             self._finish_call(rpc_state)
             raise
         rendezvous.add_done_callback(
-            lambda resp_future: _on_response_callback(
+            lambda _resp_future: _on_response_callback(
                 rpc_state,
                 lambda: self._finish_call(rpc_state),
                 wrap_result,
@@ -616,7 +616,6 @@ class Connection(object):
         ready_future = candidate.ready_future()
         try:
             ready_future.result(timeout=ready_timeout)
-            return candidate
         except grpc.FutureTimeoutError:
             ready_future.cancel()
             candidate.close()
@@ -625,6 +624,8 @@ class Connection(object):
         except Exception:
             candidate.close()
             return None
+        else:
+            return candidate
 
     def __enter__(self):
         return self

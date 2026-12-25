@@ -1,14 +1,13 @@
-# -*- coding: utf-8 -*-
 import abc
-import typing
-import time
 import os
-from datetime import datetime
+import time
+import typing
+from datetime import datetime, timezone as _timezone
 
 try:
     import jwt
 except ImportError:
-    jwt = None  # type: ignore
+    jwt = None
 
 
 class Token(abc.ABC):
@@ -23,7 +22,6 @@ class TokenSource(abc.ABC):
         """
         :return: A Token object ready for exchange
         """
-        pass
 
 
 class FixedTokenSource(TokenSource):
@@ -56,8 +54,7 @@ class JwtTokenSource(TokenSource):
         if private_key:
             self._private_key = private_key
         if private_key_file:
-            private_key_file = os.path.expanduser(private_key_file)
-            with open(private_key_file, "r") as key_file:
+            with open(os.path.expanduser(private_key_file)) as key_file:  # noqa: PTH111, PTH123 - Accept bytes paths.
                 self._private_key = key_file.read()
         self._issuer = issuer
         self._subject = subject
@@ -73,9 +70,9 @@ class JwtTokenSource(TokenSource):
 
     def token(self) -> Token:
         now = time.time()
-        now_utc = datetime.utcfromtimestamp(now)
-        exp_utc = datetime.utcfromtimestamp(now + self._token_ttl_seconds)
-        payload: typing.Dict[str, typing.Any] = {
+        now_utc = datetime.fromtimestamp(now, _timezone.utc).replace(tzinfo=None)
+        exp_utc = datetime.fromtimestamp(now + self._token_ttl_seconds, _timezone.utc).replace(tzinfo=None)
+        payload: dict[str, typing.Any] = {
             "iat": now_utc,
             "exp": exp_utc,
         }

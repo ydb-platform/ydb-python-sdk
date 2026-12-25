@@ -1,25 +1,24 @@
-# -*- coding: utf-8 -*-
 import abc
-from concurrent import futures
-from dataclasses import dataclass
-import ydb
-from abc import abstractmethod
-import logging
 import enum
-import typing
+import logging
+import typing as typing
 import warnings
-
+from abc import abstractmethod
+from concurrent import futures as futures
+from dataclasses import dataclass
 from typing import (
+    TYPE_CHECKING,
     Any,
     Dict,
     Generic,
     List,
-    Mapping,
+    Mapping as Mapping,
     Optional,
     Tuple,
-    TYPE_CHECKING,
     Union,
 )
+
+import ydb
 
 from ._typing import DriverT
 
@@ -27,25 +26,24 @@ if TYPE_CHECKING:
     from .driver import Driver as SyncDriver
 
 from . import (
-    issues,
-    convert,
-    settings as settings_impl,
-    scheme,
-    types,
-    _utilities,
     _apis,
-    _sp_impl,
     _session_impl,
+    _sp_impl,
     _tx_ctx_impl,
+    _utilities,
+    convert,
+    issues,
+    scheme,
+    settings as settings_impl,
     tracing,
+    types,
 )
-
 from .retries import (
-    YdbRetryOperationFinalResult,  # noqa
-    YdbRetryOperationSleepOpt,  # noqa
-    BackoffSettings,  # noqa
-    retry_operation_impl,  # noqa
+    BackoffSettings as BackoffSettings,
     RetrySettings,
+    YdbRetryOperationFinalResult as YdbRetryOperationFinalResult,
+    YdbRetryOperationSleepOpt as YdbRetryOperationSleepOpt,
+    retry_operation_impl as retry_operation_impl,
     retry_operation_sync,
 )
 
@@ -67,7 +65,7 @@ DataQuery = types.DataQuery
 
 class DescribeTableSettings(settings_impl.BaseRequestSettings):
     def __init__(self):
-        super(DescribeTableSettings, self).__init__()
+        super().__init__()
         self.include_shard_key_bounds = False
         self.include_table_stats = False
 
@@ -82,7 +80,7 @@ class DescribeTableSettings(settings_impl.BaseRequestSettings):
 
 class ExecDataQuerySettings(settings_impl.BaseRequestSettings):
     def __init__(self):
-        super(ExecDataQuerySettings, self).__init__()
+        super().__init__()
         self.keep_in_cache = True
 
     def with_keep_in_cache(self, value):
@@ -90,7 +88,7 @@ class ExecDataQuerySettings(settings_impl.BaseRequestSettings):
         return self
 
 
-class KeyBound(object):
+class KeyBound:
     __slots__ = ("_equal", "value", "type")
 
     def __init__(self, key_value, key_type=None, inclusive=False):
@@ -104,7 +102,7 @@ class KeyBound(object):
         try:
             iter(key_value)
         except TypeError:
-            assert False, "value must be iterable!"
+            assert False, "value must be iterable!"  # noqa: B011, PT015 - Keep the existing behavior when assertions are disabled.
 
         if isinstance(key_type, types.TupleType):
             key_type = key_type.proto
@@ -121,8 +119,8 @@ class KeyBound(object):
 
     def __str__(self):
         if self._equal:
-            return "InclusiveKeyBound(Tuple%s)" % str(self.value)
-        return "ExclusiveKeyBound(Tuple%s)" % str(self.value)
+            return f"InclusiveKeyBound(Tuple{self.value!s})"
+        return f"ExclusiveKeyBound(Tuple{self.value!s})"
 
     @classmethod
     def inclusive(cls, key_value, key_type):
@@ -133,7 +131,7 @@ class KeyBound(object):
         return cls(key_value, key_type, False)
 
 
-class KeyRange(object):
+class KeyRange:
     __slots__ = ("from_bound", "to_bound")
 
     def __init__(self, from_bound, to_bound):
@@ -144,10 +142,10 @@ class KeyRange(object):
         return self.__str__()
 
     def __str__(self):
-        return "KeyRange(%s, %s)" % (str(self.from_bound), str(self.to_bound))
+        return f"KeyRange({self.from_bound!s}, {self.to_bound!s})"
 
 
-class Column(object):
+class Column:
     def __init__(self, name, type, family=None):
         self._name = name
         self._type = type
@@ -198,7 +196,7 @@ class IndexStatus(enum.IntEnum):
     BUILDING = 2
 
 
-class CachingPolicy(object):
+class CachingPolicy:
     def __init__(self):
         self._pb = _apis.ydb_table.CachingPolicy()
         self.preset_name = None
@@ -212,7 +210,7 @@ class CachingPolicy(object):
         return self._pb
 
 
-class ExecutionPolicy(object):
+class ExecutionPolicy:
     def __init__(self):
         self._pb = _apis.ydb_table.ExecutionPolicy()
         self.preset_name = None
@@ -226,7 +224,7 @@ class ExecutionPolicy(object):
         return self._pb
 
 
-class CompactionPolicy(object):
+class CompactionPolicy:
     def __init__(self):
         self._pb = _apis.ydb_table.CompactionPolicy()
         self.preset_name = None
@@ -240,7 +238,7 @@ class CompactionPolicy(object):
         return self._pb
 
 
-class SplitPoint(object):
+class SplitPoint:
     def __init__(self, *args):
         self._value = tuple(args)
 
@@ -249,12 +247,12 @@ class SplitPoint(object):
         return self._value
 
 
-class ExplicitPartitions(object):
+class ExplicitPartitions:
     def __init__(self, split_points):
         self.split_points = split_points
 
 
-class PartitioningPolicy(object):
+class PartitioningPolicy:
     def __init__(self):
         self._pb = _apis.ydb_table.PartitioningPolicy()
         self.preset_name = None
@@ -305,7 +303,7 @@ class PartitioningPolicy(object):
         return self._pb
 
 
-class TableIndex(object):
+class TableIndex:
     def __init__(self, name):
         self._pb = _apis.ydb_table.TableIndex()
         self._pb.name = name
@@ -353,7 +351,7 @@ class RenameIndexItem:
         )
 
 
-class ReplicationPolicy(object):
+class ReplicationPolicy:
     def __init__(self):
         self._pb = _apis.ydb_table.ReplicationPolicy()
         self.preset_name = None
@@ -385,7 +383,7 @@ class ReplicationPolicy(object):
         return self._pb
 
 
-class StoragePool(object):
+class StoragePool:
     def __init__(self, media):
         self.media = media
 
@@ -393,7 +391,7 @@ class StoragePool(object):
         return _apis.ydb_table.StoragePool(media=self.media)
 
 
-class StoragePolicy(object):
+class StoragePolicy:
     def __init__(self):
         self._pb = _apis.ydb_table.StoragePolicy()
         self.preset_name = None
@@ -437,7 +435,7 @@ class StoragePolicy(object):
         return self._pb
 
 
-class TableProfile(object):
+class TableProfile:
     def __init__(self):
         self.preset_name = None
         self.compaction_policy = None
@@ -502,7 +500,7 @@ class TableProfile(object):
         return pb
 
 
-class DateTypeColumnModeSettings(object):
+class DateTypeColumnModeSettings:
     def __init__(self, column_name, expire_after_seconds=0):
         self.column_name = column_name
         self.expire_after_seconds = expire_after_seconds
@@ -525,7 +523,7 @@ class ColumnUnit(enum.IntEnum):
     UNIT_NANOSECONDS = 4
 
 
-class ValueSinceUnixEpochModeSettings(object):
+class ValueSinceUnixEpochModeSettings:
     def __init__(self, column_name, column_unit, expire_after_seconds=0):
         self.column_name = column_name
         self.column_unit = column_unit
@@ -541,7 +539,7 @@ class ValueSinceUnixEpochModeSettings(object):
         return pb
 
 
-class TtlSettings(object):
+class TtlSettings:
     def __init__(self):
         self.date_type_column = None
         self.value_since_unix_epoch = None
@@ -567,7 +565,7 @@ class TtlSettings(object):
         return pb
 
 
-class TableStats(object):
+class TableStats:
     def __init__(self):
         self.partitions = None
         self.store_size = 0
@@ -596,7 +594,7 @@ class TableStats(object):
         return self
 
 
-class ReadReplicasSettings(object):
+class ReadReplicasSettings:
     def __init__(self):
         self.per_az_read_replicas_count = 0
         self.any_az_read_replicas_count = 0
@@ -618,7 +616,7 @@ class ReadReplicasSettings(object):
         return pb
 
 
-class PartitioningSettings(object):
+class PartitioningSettings:
     def __init__(self):
         self.partitioning_by_size = 0
         self.partition_size_mb = 0
@@ -656,7 +654,7 @@ class PartitioningSettings(object):
         return pb
 
 
-class StorageSettings(object):
+class StorageSettings:
     def __init__(self):
         self.tablet_commit_log0 = None
         self.tablet_commit_log1 = None
@@ -698,7 +696,7 @@ class Compression(enum.IntEnum):
     LZ4 = 2
 
 
-class ColumnFamily(object):
+class ColumnFamily:
     def __init__(self):
         self.compression = 0
         self.name = None
@@ -732,7 +730,7 @@ class ColumnFamily(object):
         return cm
 
 
-class TableDescription(object):
+class TableDescription:
     def __init__(self):
         self.columns = []
         self.primary_key = []
@@ -907,7 +905,7 @@ class StaleReadOnly(AbstractTransactionModeBuilder):
         return self._name
 
 
-class TableClientSettings(object):
+class TableClientSettings:
     def __init__(self):
         self._client_query_cache_enabled = False
         self._native_datetime_in_result_sets = False
@@ -959,7 +957,7 @@ class TableClientSettings(object):
         return self
 
 
-class ScanQueryResult(object):
+class ScanQueryResult:
     def __init__(self, result, table_client_settings, type_mapping=None):
         self._result = result
         self.query_stats = result.query_stats
@@ -979,7 +977,7 @@ class QueryStatsCollectionMode(enum.IntEnum):
 
 class ScanQuerySettings(settings_impl.BaseRequestSettings):
     def __init__(self):
-        super(ScanQuerySettings, self).__init__()
+        super().__init__()
         self.collect_stats = None
 
     def with_collect_stats(self, collect_stats_mode):
@@ -987,7 +985,7 @@ class ScanQuerySettings(settings_impl.BaseRequestSettings):
         return self
 
 
-class ScanQuery(object):
+class ScanQuery:
     def __init__(self, yql_text, parameters_types):
         self.yql_text = yql_text
         self.parameters_types = parameters_types
@@ -1043,7 +1041,6 @@ class ISession(abc.ABC):
         """
         Return True if session is successfully initialized with a session_id and False otherwise.
         """
-        pass
 
     @abstractmethod
     def pending_query(self):
@@ -1054,7 +1051,6 @@ class ISession(abc.ABC):
         """
         Perform session state reset (that includes cleanup of the session_id, query cache, and etc.)
         """
-        pass
 
     @abstractmethod
     def read_table(
@@ -1082,7 +1078,6 @@ class ISession(abc.ABC):
 
         :return: SyncResponseIterator instance
         """
-        pass
 
     @abstractmethod
     def keep_alive(self, settings=None):
@@ -1122,7 +1117,6 @@ class ISession(abc.ABC):
 
         :return:
         """
-        pass
 
     @abstractmethod
     def create_table(self, path, table_description, settings=None):
@@ -1135,7 +1129,6 @@ class ISession(abc.ABC):
 
         :return: A description of created scheme entry or error otherwise.
         """
-        pass
 
     @abstractmethod
     def drop_table(self, path, settings=None):
@@ -1181,12 +1174,12 @@ class ISession(abc.ABC):
 
         :return: Description of a table
         """
-        pass
+        return
 
 
 class ITableClient(abc.ABC):
     def __init__(self, driver, table_client_settings=None):
-        pass
+        return None
 
     @abstractmethod
     def session(self):
@@ -1197,7 +1190,6 @@ class ITableClient(abc.ABC):
         """
         Deprecated: use QueryService (:class:`ydb.QuerySessionPool`) instead.
         """
-        pass
 
     @abstractmethod
     def bulk_upsert(self, table_path, rows, column_types=None, settings=None, *, model=None):
@@ -1210,7 +1202,6 @@ class ITableClient(abc.ABC):
         :param model: Dataclass or Pydantic model used to infer column types, including for an empty rows list.
 
         """
-        pass
 
     @abstractmethod
     def read_rows(self, table_path, keys, key_types, columns=None, settings=None):
@@ -1224,7 +1215,6 @@ class ITableClient(abc.ABC):
         :param settings: Request settings.
 
         """
-        pass
 
 
 class BaseTableClient(ITableClient, Generic[DriverT]):
@@ -1341,7 +1331,7 @@ class BaseTableClient(ITableClient, Generic[DriverT]):
 class TableClient(BaseTableClient["SyncDriver"]):
     def __init__(self, driver: "SyncDriver", table_client_settings: Optional[TableClientSettings] = None) -> None:
         super().__init__(driver=driver, table_client_settings=table_client_settings)
-        self._pool: Optional[SessionPool] = None
+        self._pool: SessionPool | None = None
 
     def __del__(self):
         self._stop_pool_if_needed()
@@ -1402,9 +1392,10 @@ class TableClient(BaseTableClient["SyncDriver"]):
             (SystemViewSchemeEntry,),
         )
 
-    def _init_pool_if_needed(self) -> None:
+    def _init_pool_if_needed(self) -> "SessionPool":
         if self._pool is None:
             self._pool = SessionPool(self._driver, 10)
+        return self._pool
 
     def _stop_pool_if_needed(self, timeout=10):
         if self._pool is not None:
@@ -1426,13 +1417,12 @@ class TableClient(BaseTableClient["SyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         def callee(session: Session):
             return session.create_table(path=path, table_description=table_description, settings=settings)
 
-        return self._pool.retry_operation_sync(callee)
+        return pool.retry_operation_sync(callee)
 
     def drop_table(
         self,
@@ -1448,13 +1438,12 @@ class TableClient(BaseTableClient["SyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         def callee(session: Session):
             return session.drop_table(path=path, settings=settings)
 
-        return self._pool.retry_operation_sync(callee)
+        return pool.retry_operation_sync(callee)
 
     def alter_table(
         self,
@@ -1462,7 +1451,7 @@ class TableClient(BaseTableClient["SyncDriver"]):
         add_columns: Optional[List["ydb.Column"]] = None,
         drop_columns: Optional[List[str]] = None,
         settings: Optional["settings_impl.BaseRequestSettings"] = None,
-        alter_attributes: Optional[Optional[Dict[str, str]]] = None,
+        alter_attributes: Union[Dict[str, str], None] = None,
         add_indexes: Optional[List["ydb.TableIndex"]] = None,
         drop_indexes: Optional[List[str]] = None,
         set_ttl_settings: Optional["ydb.TtlSettings"] = None,
@@ -1499,8 +1488,7 @@ class TableClient(BaseTableClient["SyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         def callee(session: Session):
             return session.alter_table(
@@ -1523,7 +1511,7 @@ class TableClient(BaseTableClient["SyncDriver"]):
                 rename_indexes=rename_indexes,
             )
 
-        return self._pool.retry_operation_sync(callee)
+        return pool.retry_operation_sync(callee)
 
     def describe_table(
         self,
@@ -1539,13 +1527,12 @@ class TableClient(BaseTableClient["SyncDriver"]):
         :return: TableSchemeEntry or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         def callee(session: Session):
             return session.describe_table(path=path, settings=settings)
 
-        return self._pool.retry_operation_sync(callee)
+        return pool.retry_operation_sync(callee)
 
     def copy_table(
         self,
@@ -1563,8 +1550,7 @@ class TableClient(BaseTableClient["SyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         def callee(session: Session):
             return session.copy_table(
@@ -1573,7 +1559,7 @@ class TableClient(BaseTableClient["SyncDriver"]):
                 settings=settings,
             )
 
-        return self._pool.retry_operation_sync(callee)
+        return pool.retry_operation_sync(callee)
 
     def copy_tables(
         self,
@@ -1589,13 +1575,12 @@ class TableClient(BaseTableClient["SyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         def callee(session: Session):
             return session.copy_tables(source_destination_pairs=source_destination_pairs, settings=settings)
 
-        return self._pool.retry_operation_sync(callee)
+        return pool.retry_operation_sync(callee)
 
     def rename_tables(
         self,
@@ -1611,13 +1596,12 @@ class TableClient(BaseTableClient["SyncDriver"]):
         :return: Operation or YDB error otherwise.
         """
 
-        self._init_pool_if_needed()
-        assert self._pool is not None
+        pool = self._init_pool_if_needed()
 
         def callee(session: Session):
             return session.rename_tables(rename_items=rename_items, settings=settings)
 
-        return self._pool.retry_operation_sync(callee)
+        return pool.retry_operation_sync(callee)
 
 
 def _make_index_description(index):
@@ -1627,7 +1611,7 @@ def _make_index_description(index):
 
 
 class TableSchemeEntry(scheme.SchemeEntry):
-    def __init__(
+    def __init__(  # noqa: C901, PLR0912, PLR0915
         self,
         name,
         owner,
@@ -1652,11 +1636,9 @@ class TableSchemeEntry(scheme.SchemeEntry):
         **kwargs,
     ):
 
-        super(TableSchemeEntry, self).__init__(
-            name, owner, type, effective_permissions, permissions, size_bytes, *args, **kwargs
-        )
+        super().__init__(name, owner, type, effective_permissions, permissions, size_bytes, *args, **kwargs)
         self.store_type = store_type
-        self.primary_key = [pk for pk in primary_key]
+        self.primary_key = list(primary_key)
         self.columns = [Column(column.name, convert.type_to_native(column.type), column.family) for column in columns]
         self.indexes = [_make_index_description(index) for index in indexes]
         self.shard_key_ranges = []
@@ -1797,13 +1779,11 @@ class SystemViewSchemeEntry(scheme.SchemeEntry):
         *args,
         **kwargs,
     ):
-        super(SystemViewSchemeEntry, self).__init__(
-            name, owner, type, effective_permissions, permissions, size_bytes, *args, **kwargs
-        )
+        super().__init__(name, owner, type, effective_permissions, permissions, size_bytes, *args, **kwargs)
         self.sys_view_id = sys_view_id
         self.sys_view_name = sys_view_name
         self.columns = [Column(column.name, convert.type_to_native(column.type), column.family) for column in columns]
-        self.primary_key = [pk for pk in primary_key]
+        self.primary_key = list(primary_key)
         self.attributes = attributes
 
 
@@ -2387,7 +2367,6 @@ class ITxContext(abc.ABC):
          2) OnlineReadOnly();
          3) StaleReadOnly().
         """
-        pass
 
     @abstractmethod
     def __enter__(self):
@@ -2396,7 +2375,6 @@ class ITxContext(abc.ABC):
 
         :return: A session instance
         """
-        pass
 
     @abstractmethod
     def __exit__(self, *args, **kwargs):
@@ -2404,7 +2382,6 @@ class ITxContext(abc.ABC):
         Closes a transaction context manager and rollbacks transaction if
         it is not rolled back explicitly
         """
-        pass
 
     @property
     @abstractmethod
@@ -2414,7 +2391,6 @@ class ITxContext(abc.ABC):
 
         :return: A transaction's session id
         """
-        pass
 
     @property
     @abstractmethod
@@ -2424,7 +2400,6 @@ class ITxContext(abc.ABC):
 
         :return: A id of open transaction or None otherwise
         """
-        pass
 
     @abstractmethod
     def execute(self, query, parameters=None, commit_tx=False, settings=None):
@@ -2439,7 +2414,6 @@ class ITxContext(abc.ABC):
 
         :return: A result sets or exception in case of execution errors
         """
-        pass
 
     @abstractmethod
     def commit(self, settings=None):
@@ -2451,7 +2425,6 @@ class ITxContext(abc.ABC):
 
         :return: A committed transaction or exception if commit is failed
         """
-        pass
 
     @abstractmethod
     def rollback(self, settings=None):
@@ -2463,7 +2436,6 @@ class ITxContext(abc.ABC):
 
         :return: A rolled back transaction or exception if rollback is failed
         """
-        pass
 
     @abstractmethod
     def begin(self, settings=None):
@@ -2474,7 +2446,6 @@ class ITxContext(abc.ABC):
 
         :return: An open transaction
         """
-        pass
 
 
 class BaseTxContext(ITxContext):
@@ -2685,7 +2656,7 @@ class BaseTxContext(ITxContext):
         if allow_split_transaction:
             return
 
-        if self._finished != "" and self._finished != allow:
+        if self._finished not in ("", allow):
             raise RuntimeError("Any operation with finished transaction is denied")
 
 
@@ -2802,7 +2773,7 @@ class TxContext(BaseTxContext):
         )
 
 
-class SessionPool(object):
+class SessionPool:
     def __init__(
         self,
         driver,
@@ -2898,7 +2869,7 @@ class SessionPool(object):
         self.stop()
 
 
-class AsyncSessionCheckout(object):
+class AsyncSessionCheckout:
     __slots__ = ("subscription", "pool")
 
     def __init__(self, pool):
@@ -2919,7 +2890,7 @@ class AsyncSessionCheckout(object):
         self.pool.unsubscribe(self.subscription)
 
 
-class SessionCheckout(object):
+class SessionCheckout:
     __slots__ = ("_acquired", "_pool", "_blocking", "_timeout")
 
     def __init__(self, pool, blocking, timeout):

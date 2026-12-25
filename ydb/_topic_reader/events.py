@@ -3,17 +3,17 @@ import threading
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional, Union
 
-from ..issues import ClientInternalError
+from ydb.issues import ClientInternalError
 
 __all__ = [
+    "EventHandler",
     "OnCommit",
+    "OnInitPartition",
     "OnPartitionGetStartOffsetRequest",
     "OnPartitionGetStartOffsetResponse",
     "OnPartitionSessionStart",
     "OnPartitionSessionStop",
-    "OnInitPartition",
     "OnShutdownPartition",
-    "EventHandler",
 ]
 
 
@@ -94,7 +94,7 @@ TopicEventDispatchType = Optional[OnPartitionGetStartOffsetResponse]
 
 
 class EventHandler:
-    def on_commit(self, event: OnCommit) -> Union[None, Awaitable[None]]:
+    def on_commit(self, event: OnCommit) -> Optional[Awaitable[None]]:
         return None
 
     def on_partition_get_start_offset(
@@ -103,7 +103,7 @@ class EventHandler:
     ) -> Union[OnPartitionGetStartOffsetResponse, Awaitable[OnPartitionGetStartOffsetResponse]]:
         return OnPartitionGetStartOffsetResponse(start_offset=None)
 
-    def on_partition_session_start(self, event: OnPartitionSessionStart) -> Union[None, Awaitable[None]]:
+    def on_partition_session_start(self, event: OnPartitionSessionStart) -> Optional[Awaitable[None]]:
         """
         Override to confirm partitions manually. The overridden method must call event.confirm(),
         now or later, otherwise the partition is never read.
@@ -111,49 +111,48 @@ class EventHandler:
         """
         return self._confirm_with_start_offset(event)
 
-    def on_partition_session_stop(self, event: OnPartitionSessionStop) -> Union[None, Awaitable[None]]:
+    def on_partition_session_stop(self, event: OnPartitionSessionStop) -> Optional[Awaitable[None]]:
         return None
 
-    def on_init_partition(self, event: OnInitPartition) -> Union[None, Awaitable[None]]:
+    def on_init_partition(self, event: OnInitPartition) -> Optional[Awaitable[None]]:
         return None
 
-    def on_shutdown_partition(self, event: OnShutdownPartition) -> Union[None, Awaitable[None]]:
+    def on_shutdown_partition(self, event: OnShutdownPartition) -> Optional[Awaitable[None]]:
         return None
 
     async def _confirm_with_start_offset(self, event: OnPartitionSessionStart) -> None:
         resp = await self._dispatch(OnPartitionGetStartOffsetRequest(event.topic, event.partition_id))
         event.confirm(read_offset=None if resp is None else resp.start_offset)
 
-    async def _dispatch(self, event: BaseReaderEvent) -> TopicEventDispatchType:
+    async def _dispatch(self, event: BaseReaderEvent) -> TopicEventDispatchType:  # noqa: C901, PLR0911
         if isinstance(event, OnCommit):
             commit_result = self.on_commit(event)
             if asyncio.iscoroutine(commit_result):
                 await commit_result
             return None
-        elif isinstance(event, OnPartitionGetStartOffsetRequest):
+        if isinstance(event, OnPartitionGetStartOffsetRequest):
             offset_result = self.on_partition_get_start_offset(event)
             if asyncio.iscoroutine(offset_result):
                 return await offset_result
             return offset_result  # type: ignore[return-value]
-        elif isinstance(event, OnPartitionSessionStart):
+        if isinstance(event, OnPartitionSessionStart):
             start_result = self.on_partition_session_start(event)
             if start_result is not None:
                 await start_result
             return None
-        elif isinstance(event, OnPartitionSessionStop):
+        if isinstance(event, OnPartitionSessionStop):
             stop_result = self.on_partition_session_stop(event)
             if stop_result is not None:
                 await stop_result
             return None
-        elif isinstance(event, OnInitPartition):
+        if isinstance(event, OnInitPartition):
             init_result = self.on_init_partition(event)
             if asyncio.iscoroutine(init_result):
                 await init_result
             return None
-        elif isinstance(event, OnShutdownPartition):
+        if isinstance(event, OnShutdownPartition):
             shutdown_result = self.on_shutdown_partition(event)
             if asyncio.iscoroutine(shutdown_result):
                 await shutdown_result
             return None
-        else:
-            raise ClientInternalError("Unsupported topic reader event")
+        raise ClientInternalError("Unsupported topic reader event")
