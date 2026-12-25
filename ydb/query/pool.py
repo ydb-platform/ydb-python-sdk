@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from concurrent import futures
+from contextlib import ExitStack
+from copy import copy
 from typing import (
     Callable,
     Optional,
@@ -36,6 +39,52 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class _SessionAcquireBudget:
+    """Measure only the time entering checkouts, including failed attempts."""
+
+    def __init__(self, timeout: Optional[float]):
+        self._remaining = timeout
+
+    def __enter__(self) -> Optional[float]:
+        if self._remaining is not None:
+            self.deadline = time.monotonic() + self._remaining
+        return self._remaining
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        if self._remaining is None:
+            return
+
+        # A pool timer may fire just before the monotonic deadline.
+        if isinstance(exc_val, issues.SessionPoolEmpty):
+            self._remaining = 0
+            return
+
+        timeout = self._remaining
+        self._remaining = self.deadline - time.monotonic()
+        # A zero timeout still permits an immediate checkout. Reject a late
+        # session inside the checkout scope so it goes back to the pool.
+        if self._remaining > 0 or isinstance(exc_val, issues.SessionPoolClosed):
+            return
+        if (exc_type is None and timeout > 0) or isinstance(
+            exc_val, (issues.Error, futures.TimeoutError, asyncio.TimeoutError)
+        ):
+            raise issues.SessionPoolEmpty("Timeout on acquire session")
+
+    def retry_settings(self, settings: RetrySettings) -> RetrySettings:
+        if self._remaining is None:
+            return settings
+
+        def on_error(error: issues.Error) -> None:
+            settings.on_ydb_error_callback(error)
+            if self._remaining is not None and self._remaining <= 0:
+                raise error
+
+        # Stop before backoff without changing the caller's settings or other retry loops.
+        local = copy(settings)
+        local.on_ydb_error_callback = on_error
+        return local
+
+
 class QuerySessionPool:
     """QuerySessionPool is an object to simplify operations with sessions of Query Service."""
 
@@ -68,11 +117,15 @@ class QuerySessionPool:
         self._query_client_settings = query_client_settings
         self._metrics = create_query_session_pool_metrics(name, driver, self._size)
 
-    def _create_new_session(self, timeout: Optional[float]):
+    def _create_new_session(self, timeout: Optional[float], deadline: Optional[float] = None):
         session = QuerySession(self._driver, settings=self._query_client_settings)
         self._metrics.attach(session)
         with self._metrics.measure_create():
-            session.create(settings=BaseRequestSettings().with_timeout(timeout))
+            settings = BaseRequestSettings().with_timeout(timeout)
+            if deadline is None:
+                session.create(settings=settings)
+            else:
+                session._create(settings, deadline)
         logger.debug(f"New session was created for pool. Session id: {session.session_id}")
         return session
 
@@ -85,10 +138,16 @@ class QuerySessionPool:
         :return A QuerySession object.
         """
 
+        return self._acquire(timeout)
+
+    def _acquire(self, timeout: Optional[float], deadline: Optional[float] = None) -> QuerySession:
         start = time.monotonic()
 
         lock_acquire_timeout = timeout if timeout is not None else -1
         acquired = self._lock.acquire(timeout=lock_acquire_timeout)
+        if not acquired and deadline is not None:
+            self._metrics.on_timeout()
+            raise issues.SessionPoolEmpty("Timeout on acquire session")
         try:
             if self._should_stop.is_set():
                 logger.error("An attempt to take session from closed session pool.")
@@ -112,19 +171,30 @@ class QuerySessionPool:
                         self._metrics.on_timeout()
                         raise issues.SessionPoolEmpty("Timeout on acquire session")
 
-            if session is not None:
+            while session is not None:
                 if session.is_active:
                     self._metrics.on_acquired(session)
                     logger.debug(f"Acquired active session from queue: {session.session_id}")
                     return session
-                else:
-                    self._current_size -= 1
-                    logger.debug(f"Acquired dead session from queue: {session.session_id}")
+                self._current_size -= 1
+                logger.debug(f"Acquired dead session from queue: {session.session_id}")
+                if deadline is None or timeout != 0:
+                    break
+                try:
+                    session = self._queue.get_nowait()
+                except queue.Empty:
+                    break
 
             logger.debug(f"Session pool is not large enough: {self._current_size} < {self._size}, will create new one.")
             finish = time.monotonic()
-            time_left = max(0, timeout - (finish - start)) if timeout is not None else None
-            session = self._create_new_session(time_left)
+            if deadline is None:
+                time_left = max(0, timeout - (finish - start)) if timeout is not None else None
+            else:
+                time_left = deadline - finish
+                if time_left <= 0:
+                    self._metrics.on_timeout()
+                    raise issues.SessionPoolEmpty("Timeout on acquire session")
+            session = self._create_new_session(time_left, deadline)
 
             self._current_size += 1
             return session
@@ -159,12 +229,19 @@ class QuerySessionPool:
             raise issues.SessionPoolClosed()
 
         retry_settings = RetrySettings() if retry_settings is None else retry_settings
+        budget = _SessionAcquireBudget(retry_settings.max_session_acquire_timeout)
 
         def wrapped_callee():
-            with self.checkout(timeout=retry_settings.max_session_acquire_timeout) as session:
+            with ExitStack() as stack:
+                with budget as timeout:
+                    if timeout is None:
+                        session = stack.enter_context(self.checkout())
+                    else:
+                        session = self._acquire(timeout, budget.deadline)
+                        stack.callback(self.release, session)
                 return callee(session, *args, **kwargs)
 
-        return retry_operation_sync(wrapped_callee, retry_settings)
+        return retry_operation_sync(wrapped_callee, budget.retry_settings(retry_settings))
 
     def retry_tx_async(
         self,
@@ -220,22 +297,18 @@ class QuerySessionPool:
         :return: Result sets or exception in case of execution errors.
         """
 
-        if self._should_stop.is_set():
-            raise issues.SessionPoolClosed()
-
         tx_mode = tx_mode if tx_mode else _ydb_query_public.QuerySerializableReadWrite()
-        retry_settings = RetrySettings() if retry_settings is None else retry_settings
 
-        def wrapped_callee():
-            with self.checkout(timeout=retry_settings.max_session_acquire_timeout) as session:
-                with session.transaction(tx_mode=tx_mode) as tx:
-                    if tx_mode.name in ["serializable_read_write", "snapshot_read_only"]:
-                        tx.begin()
-                    result = callee(tx, *args, **kwargs)
-                    tx.commit()
-                return result
+        def wrapped_callee(session: QuerySession):
+            tx = session.transaction(tx_mode=tx_mode)
+            with tx:
+                if tx_mode.name in ["serializable_read_write", "snapshot_read_only"]:
+                    tx.begin()
+                result = callee(tx, *args, **kwargs)
+                tx.commit()
+            return result
 
-        return retry_operation_sync(wrapped_callee, retry_settings)
+        return self.retry_operation_sync(wrapped_callee, retry_settings)
 
     def execute_with_retries(
         self,
@@ -258,17 +331,11 @@ class QuerySessionPool:
         :return: Result sets or exception in case of execution errors.
         """
 
-        if self._should_stop.is_set():
-            raise issues.SessionPoolClosed()
+        def wrapped_callee(session: QuerySession):
+            it = session.execute(query, parameters, *args, pool_id=pool_id, **kwargs)
+            return convert.aggregate_result_sets_by_index(it)
 
-        retry_settings = RetrySettings() if retry_settings is None else retry_settings
-
-        def wrapped_callee():
-            with self.checkout(timeout=retry_settings.max_session_acquire_timeout) as session:
-                it = session.execute(query, parameters, *args, pool_id=pool_id, **kwargs)
-                return convert.aggregate_result_sets_by_index(it)
-
-        return retry_operation_sync(wrapped_callee, retry_settings)
+        return self.retry_operation_sync(wrapped_callee, retry_settings)
 
     def execute_with_retries_async(
         self,

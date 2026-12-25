@@ -6,7 +6,7 @@ import unittest
 import grpc
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from ydb import _apis, issues, resolver, QueryStrictSerializableReadWrite
+from ydb import _apis, issues, resolver, QueryStrictSerializableReadWrite, RetrySettings
 from ydb.aio import _utilities as aio_utilities
 from ydb.aio import connection as aio_connection
 from ydb.aio import pool as aio_pool
@@ -229,6 +229,58 @@ class TestAcquireCancellation(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
 
+    async def test_repeated_cancel_keeps_slot_until_status_reader_stops(self):
+        pool = _make_pool()
+        session = QuerySession(pool._driver)
+        session._session_id = "created"
+        session._delete_call = AsyncMock()
+        ready = asyncio.Event()
+        closing = asyncio.Event()
+        finish = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def read_status():
+            ready.set()
+            try:
+                await asyncio.Future()
+            finally:
+                closing.set()
+                await finish.wait()
+                stopped.set()
+
+        session._status_task = asyncio.create_task(read_status())
+
+        async def create():
+            await ready.wait()
+            # Cancel the caller just as creation succeeds.
+            caller.cancel()
+            return session
+
+        pool._create_new_session = create
+        settings = RetrySettings(max_session_acquire_timeout=5)
+        operation = AsyncMock()
+        caller = asyncio.create_task(pool.retry_operation_async(operation, settings))
+        await _wait_signalled(closing)
+        replacement = _make_active_session()
+        pool._create_new_session = AsyncMock(return_value=replacement)
+        waiter = await _queue_acquire(pool)
+        try:
+            self.assertTrue(caller.cancel())
+            await asyncio.sleep(0)
+            self.assertFalse(caller.done())
+            self.assertFalse(waiter.done())
+        finally:
+            finish.set()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await caller
+        operation.assert_not_called()
+        session._delete_call.assert_awaited_once()
+        self.assertTrue(session.is_closed)
+        self.assertTrue(session._status_task.done())
+        self.assertTrue(stopped.is_set())
+        self.assertIs(await asyncio.wait_for(waiter, 1), replacement)
+
     async def test_cancelled_create_does_not_leak_pool_capacity(self):
         pool = _make_pool(size=1)
 
@@ -339,6 +391,23 @@ class TestAcquireCancellation(unittest.IsolatedAsyncioTestCase):
         await pool.release(sessions[1])
         other = await pool.acquire(timeout=0)
         self.assertEqual({await asyncio.wait_for(waiter, timeout=1), other}, set(sessions))
+
+    async def test_zero_budget_leaves_ready_session_for_notified_waiter(self):
+        pool = _make_pool(size=2)
+        pool._current_size = 2
+        waiter = await _queue_acquire(pool)
+        closed = _make_active_session()
+        closed.is_active = False
+        active = _make_active_session()
+        await pool.release(closed)
+        await pool.release(active)
+        settings = RetrySettings(max_session_acquire_timeout=0)
+        callee = AsyncMock()
+        with self.assertRaises(issues.SessionPoolEmpty):
+            await pool.retry_operation_async(callee, settings)
+        callee.assert_not_called()
+        self.assertIs(await asyncio.wait_for(waiter, 1), active)
+        self.assertEqual(pool._current_size, 1)
 
     async def test_cancelled_waiter_passes_notification_to_next_waiter(self):
         pool = _make_pool()

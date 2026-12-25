@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
+from contextlib import AsyncExitStack
 from typing import (
     Callable,
     Optional,
@@ -21,6 +23,7 @@ from ...retries import (
 )
 from ...query.base import BaseQueryTxMode, QueryExplainResultFormat
 from ...query.base import QueryClientSettings
+from ...query.pool import _SessionAcquireBudget
 from ... import convert
 from ... import issues
 from ...observability.metrics import create_query_session_pool_metrics
@@ -68,6 +71,38 @@ class QuerySessionPool:
         logger.debug(f"New session was created for pool. Session id: {session.session_id}")
         return session
 
+    async def _create_session_with_timeout(self, timeout: float) -> QuerySession:
+        # wait_for can swallow external cancellation if creation finishes in
+        # the same loop iteration on Python 3.10 and 3.11.
+        creation = asyncio.create_task(self._create_new_session())
+        try:
+            done, _ = await asyncio.wait([creation], timeout=timeout)
+            if not done:
+                self._metrics.on_timeout()
+                raise issues.SessionPoolEmpty("Timeout on acquire session")
+        except BaseException:
+            creation.cancel()
+            # Keep the slot reserved until cleanup finishes. asyncio.wait
+            # lets repeated cancellations interrupt only the caller's wait.
+            cleanup = asyncio.create_task(self._discard_creation(creation))
+            cancelled = None
+            while not cleanup.done():
+                try:
+                    await asyncio.wait([cleanup])
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+            cleanup.result()
+            if cancelled is not None:
+                raise cancelled
+            raise
+        return creation.result()
+
+    @staticmethod
+    async def _discard_creation(creation: asyncio.Task[QuerySession]) -> None:
+        await asyncio.gather(creation, return_exceptions=True)
+        if not creation.cancelled() and creation.exception() is None:
+            await creation.result().delete()
+
     def _wake_next(self) -> None:
         if self._waiters:
             # Reserve one slot until the notified acquire resumes or gives it up.
@@ -109,6 +144,9 @@ class QuerySessionPool:
         :return A QuerySession object.
         """
 
+        return await self._acquire(timeout)
+
+    async def _acquire(self, timeout: Optional[float], deadline: Optional[float] = None) -> QuerySession:
         in_use = self._current_size - self._queue.qsize()
         if not self._stopped and in_use + self._notified_waiters >= self._size:
             await self._wait_for_capacity(timeout)
@@ -117,21 +155,31 @@ class QuerySessionPool:
             logger.error("An attempt to take session from closed session pool.")
             raise RuntimeError("An attempt to take session from closed session pool.")
 
-        if not self._queue.empty():
+        immediate = deadline is not None and timeout == 0
+        reserved = self._notified_waiters if immediate else 0
+        while self._queue.qsize() > reserved:
             session = self._queue.get_nowait()
             if session.is_active:
                 self._metrics.on_acquired(session)
                 logger.debug(f"Acquired active session from queue: {session.session_id}")
                 return session
-            else:
-                self._current_size -= 1
-                logger.debug(f"Acquired dead session from queue: {session.session_id}")
+            self._current_size -= 1
+            logger.debug(f"Acquired dead session from queue: {session.session_id}")
+            if not immediate:
+                break
 
         logger.debug(f"Session pool is not large enough: {self._current_size} < {self._size}, will create new one.")
 
         self._current_size += 1
         try:
-            session = await self._create_new_session()
+            if deadline is None:
+                session = await self._create_new_session()
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._metrics.on_timeout()
+                    raise issues.SessionPoolEmpty("Timeout on acquire session")
+                session = await self._create_session_with_timeout(remaining)
         except BaseException as exc:
             self._current_size -= 1
             self._wake_next()
@@ -168,12 +216,19 @@ class QuerySessionPool:
         """
 
         retry_settings = RetrySettings() if retry_settings is None else retry_settings
+        budget = _SessionAcquireBudget(retry_settings.max_session_acquire_timeout)
 
         async def wrapped_callee():
-            async with self.checkout(timeout=retry_settings.max_session_acquire_timeout) as session:
+            async with AsyncExitStack() as stack:
+                with budget as timeout:
+                    if timeout is None:
+                        session = await stack.enter_async_context(self.checkout())
+                    else:
+                        session = await self._acquire(timeout, budget.deadline)
+                        stack.push_async_callback(self.release, session)
                 return await callee(session, *args, **kwargs)
 
-        return await retry_operation_async(wrapped_callee, retry_settings)
+        return await retry_operation_async(wrapped_callee, budget.retry_settings(retry_settings))
 
     async def retry_tx_async(
         self,
@@ -198,18 +253,17 @@ class QuerySessionPool:
         """
 
         tx_mode = tx_mode if tx_mode else _ydb_query_public.QuerySerializableReadWrite()
-        retry_settings = RetrySettings() if retry_settings is None else retry_settings
 
-        async def wrapped_callee():
-            async with self.checkout(timeout=retry_settings.max_session_acquire_timeout) as session:
-                async with session.transaction(tx_mode=tx_mode) as tx:
-                    if tx_mode.name in ["serializable_read_write", "snapshot_read_only"]:
-                        await tx.begin()
-                    result = await callee(tx, *args, **kwargs)
-                    await tx.commit()
-                return result
+        async def wrapped_callee(session: QuerySession):
+            tx = session.transaction(tx_mode=tx_mode)
+            async with tx:
+                if tx_mode.name in ["serializable_read_write", "snapshot_read_only"]:
+                    await tx.begin()
+                result = await callee(tx, *args, **kwargs)
+                await tx.commit()
+            return result
 
-        return await retry_operation_async(wrapped_callee, retry_settings)
+        return await self.retry_operation_async(wrapped_callee, retry_settings)
 
     async def execute_with_retries(
         self,
@@ -232,14 +286,11 @@ class QuerySessionPool:
         :return: Result sets or exception in case of execution errors.
         """
 
-        retry_settings = RetrySettings() if retry_settings is None else retry_settings
+        async def wrapped_callee(session: QuerySession):
+            it = await session.execute(query, parameters, *args, pool_id=pool_id, **kwargs)
+            return await convert.aggregate_result_sets_by_index_async(it)
 
-        async def wrapped_callee():
-            async with self.checkout(timeout=retry_settings.max_session_acquire_timeout) as session:
-                it = await session.execute(query, parameters, *args, pool_id=pool_id, **kwargs)
-                return await convert.aggregate_result_sets_by_index_async(it)
-
-        return await retry_operation_async(wrapped_callee, retry_settings)
+        return await self.retry_operation_async(wrapped_callee, retry_settings)
 
     async def explain_with_retries(
         self,
