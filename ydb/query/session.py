@@ -566,12 +566,7 @@ class QuerySession(BaseQuerySession["SyncDriver"]):
             )
         return base.SyncResponseContextIterator(
             stream_it,
-            lambda resp: base.wrap_execute_query_response(
-                rpc_state=None,
-                response_pb=resp,
-                session=self,
-                settings=self._settings,
-            ),
+            base.make_execute_query_response_wrapper(self, schema_inclusion_mode),
             on_error=self._on_execute_stream_error,
             on_finish=span_finish_callback(span),
         )
