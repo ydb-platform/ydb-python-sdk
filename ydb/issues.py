@@ -77,6 +77,7 @@ class _IssueMessage:
 
 class Error(Exception):
     status: ClassVar[Optional[StatusCode]] = None
+    _may_have_committed: bool = False
 
     def __init__(self, message: str, issues: typing.Optional[typing.Iterable[_IssueMessage]] = None):
         super(Error, self).__init__(message)

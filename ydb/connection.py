@@ -93,28 +93,35 @@ def _rpc_error_handler(
     :param on_disconnected: a handler to call on disconnected connection
     """
     logger.debug("%s: received error, %s", rpc_state, rpc_error)
+    code = None
     if isinstance(rpc_error, (grpc.RpcError, grpc.aio.AioRpcError, grpc.Call, grpc.aio.Call)):
-        if rpc_error.code() == grpc.StatusCode.UNAUTHENTICATED:
+        code = rpc_error.code()
+        if code == grpc.StatusCode.UNAUTHENTICATED:
             return issues.Unauthenticated(rpc_error.details())
-        elif rpc_error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+        elif code == grpc.StatusCode.DEADLINE_EXCEEDED:
             return issues.DeadlineExceed("Deadline exceeded on request")
-        elif rpc_error.code() == grpc.StatusCode.UNIMPLEMENTED:
+        elif code == grpc.StatusCode.UNIMPLEMENTED:
             return issues.Unimplemented("Method or feature is not implemented on server!")
-        elif rpc_error.code() == grpc.StatusCode.CANCELLED:
+        elif code == grpc.StatusCode.CANCELLED:
             if isinstance(rpc_state, _RpcState) and rpc_state.channel_retired:
                 return issues.ConnectionLost("Endpoint removed by discovery")
             return issues.Cancelled(rpc_error.details())
-        elif rpc_error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
+        elif code == grpc.StatusCode.RESOURCE_EXHAUSTED:
             if "Sent message larger than max" in rpc_error.details():
                 return issues.BadRequest(rpc_error.details())
-        elif use_unavailable and rpc_error.code() == grpc.StatusCode.UNAVAILABLE:
-            return issues.Unavailable(rpc_error.details())
 
-    logger.debug("%s: unhandled rpc error, disconnecting channel", rpc_state)
-    if on_disconnected is not None:
-        on_disconnected()
+    error: issues.Error
+    if code == grpc.StatusCode.UNAVAILABLE and use_unavailable:
+        error = issues.Unavailable(rpc_error.details())
+    else:
+        logger.debug("%s: unhandled rpc error, disconnecting channel", rpc_state)
+        if on_disconnected is not None:
+            on_disconnected()
+        error = issues.ConnectionLost("Rpc error, reason %s" % str(rpc_error))
 
-    return issues.ConnectionLost("Rpc error, reason %s" % str(rpc_error))
+    if code == grpc.StatusCode.UNAVAILABLE and isinstance(rpc_state, _RpcState):
+        error._may_have_committed = rpc_state.may_commit
+    return error
 
 
 def _is_disconnect_needed(error):
@@ -261,6 +268,17 @@ def _construct_channel_options(driver_config, endpoint_options=None):
     return channel_options
 
 
+def _query_may_commit(request: Any) -> bool:
+    if isinstance(request, _apis.ydb_query.CommitTransactionRequest):
+        return True
+    if isinstance(request, _apis.ydb_query.ExecuteQueryRequest):
+        # A standalone query has no tx_control and can commit implicitly.
+        return request.exec_mode == _apis.ydb_query.EXEC_MODE_EXECUTE and (
+            not request.HasField("tx_control") or request.tx_control.commit_tx
+        )
+    return False
+
+
 class _RpcState:
     __slots__ = (
         "rpc",
@@ -273,6 +291,7 @@ class _RpcState:
         "endpoint_key",
         "channel_retired",
         "streaming",
+        "may_commit",
     )
 
     rpc: Any
@@ -284,7 +303,9 @@ class _RpcState:
     metadata_kv: Optional[Dict[str, set]]
     endpoint_key: "EndpointKey"
 
-    def __init__(self, stub_instance: Any, rpc_name: str, endpoint: str, endpoint_key: "EndpointKey") -> None:
+    def __init__(
+        self, stub_instance: Any, rpc_name: str, endpoint: str, endpoint_key: "EndpointKey", request: Any = None
+    ) -> None:
         """Stores all RPC related data"""
         self.rpc_name = rpc_name
         self.rpc = getattr(stub_instance, rpc_name)
@@ -295,6 +316,7 @@ class _RpcState:
         self.endpoint_key = endpoint_key
         self.channel_retired = False
         self.streaming = False
+        self.may_commit = _query_may_commit(request)
 
     def __str__(self) -> str:
         return "RpcState(%s, %s, %s)" % (self.rpc_name, self.request_id, self.endpoint)
@@ -494,7 +516,7 @@ class Connection(object):
             if self.closing:
                 raise issues.ConnectionLost("Couldn't start call")
             self._prepare_stub_instance(stub)
-            rpc_state = _RpcState(self._stub_instances[stub], rpc_name, self.endpoint, self.endpoint_key)
+            rpc_state = _RpcState(self._stub_instances[stub], rpc_name, self.endpoint, self.endpoint_key, request)
             logger.debug("%s: creating call state", rpc_state)
             self._active_calls.add(rpc_state)
         # Call successfully prepared and registered

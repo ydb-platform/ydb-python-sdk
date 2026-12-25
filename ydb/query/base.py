@@ -76,6 +76,17 @@ class QueryResultSetFormat(enum.IntEnum):
     ARROW = 2
 
 
+def _handle_drain_error(error: BaseException, body_error: Optional[BaseException]) -> None:
+    # Draining may be the first time we learn that a commit reply was lost.
+    if not isinstance(error, issues.Error) or not error._may_have_committed:
+        return
+    if body_error is None:
+        raise error
+    # Keep the original exception without letting it trigger an unsafe replay.
+    if isinstance(body_error, issues.Error):
+        body_error._may_have_committed = True
+
+
 class SyncResponseContextIterator(_utilities.SyncResponseIterator):
     """Streams ExecuteQuery results."""
 
@@ -128,15 +139,11 @@ class SyncResponseContextIterator(_utilities.SyncResponseIterator):
         self._call_on_finish()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        #  To close stream on YDB it is necessary to scroll through it to the end.
-        # Errors during the cleanup drain have already been reported to _on_error
-        # inside _next; swallow them here so __exit__ does not mask a primary
-        # exception and the caller's own cleanup (e.g. tx rollback) can still run.
         try:
             for _ in self:
                 pass
-        except BaseException:
-            pass
+        except BaseException as error:
+            _handle_drain_error(error, exc_val)
         self._call_on_finish()
 
 

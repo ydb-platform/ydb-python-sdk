@@ -190,7 +190,7 @@ class Connection:
             raise issues.ConnectionLost("Couldn't start call")
 
         self._prepare_stub_instance(stub)
-        rpc_state = _RpcState(self._stub_instances[stub], rpc_name, self.endpoint, self.endpoint_key)
+        rpc_state = _RpcState(self._stub_instances[stub], rpc_name, self.endpoint, self.endpoint_key, request)
         logger.debug("%s: creating call state", rpc_state)
         _log_request(rpc_state, request)
         return rpc_state, timeout, metadata
