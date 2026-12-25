@@ -206,12 +206,7 @@ class QuerySession(BaseQuerySession["AsyncDriver"]):
             )
         return AsyncResponseContextIterator(
             it=stream_it,
-            wrapper=lambda resp: base.wrap_execute_query_response(
-                rpc_state=None,
-                response_pb=resp,
-                session=self,
-                settings=self._settings,
-            ),
+            wrapper=base.make_execute_query_response_wrapper(self, schema_inclusion_mode),
             on_error=self._on_execute_stream_error,
             on_finish=span_finish_callback(span),
         )

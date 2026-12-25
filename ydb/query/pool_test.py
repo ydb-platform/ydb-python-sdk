@@ -27,9 +27,10 @@ from ydb import (
     VirtualTimestamp,
 )
 from ydb.aio import pool as aio_pool
+from ydb.aio.query.pool import QuerySessionPool as AsyncQuerySessionPool
 from ydb.aio.query.session import QuerySession as AsyncQuerySession
 from ydb.convert import _ResultSet, aggregate_result_sets_by_index, aggregate_result_sets_by_index_async
-from ydb.query.base import create_execute_query_request
+from ydb.query.base import QueryResultSetFormat, QuerySchemaInclusionMode, create_execute_query_request
 from ydb.query.pool import QuerySessionPool
 from ydb.query.session import QuerySession
 from ydb.query.transaction import QueryTxContext
@@ -467,15 +468,117 @@ def _session_with_query_response(is_async):
     part.result_set.SetInParent()
     part.exec_stats.total_duration_us = 42
     part.commit_timestamp.plan_step = 7
+    return _session_with_query_parts(is_async, [part])
 
+
+def _session_with_query_parts(is_async, parts):
     async def responses():
-        yield part
+        for part in parts:
+            yield part
 
-    rpc = AsyncMock(return_value=responses()) if is_async else MagicMock(return_value=iter([part]))
+    rpc = AsyncMock(return_value=responses()) if is_async else MagicMock(return_value=iter(parts))
     rpc._driver_config = driver.DriverConfig("localhost:2135", "/local")
     session = AsyncQuerySession(rpc) if is_async else QuerySession(rpc)
     session._session_id = "session"
     return session
+
+
+def _value_part(row_id, payload, *, index=0, id_column="id"):
+    part = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS, result_set_index=index)
+    result = part.result_set
+    result.format = QueryResultSetFormat.VALUE
+    if id_column is not None:
+        result.columns.add(name=id_column).type.type_id = PrimitiveType.Uint64._idn_
+        result.columns.add(name="payload").type.type_id = PrimitiveType.String._idn_
+    row = result.rows.add()
+    row.items.add().uint64_value = row_id
+    row.items.add().bytes_value = payload
+    return part
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("api", ["session", "transaction", "pool"])
+@pytest.mark.parametrize("mode", [QuerySchemaInclusionMode.ALWAYS, QuerySchemaInclusionMode.FIRST_ONLY])
+async def test_streamed_value_rows(is_async, api, mode):
+    payloads = [b"\x00first", b"second\xff"]
+    parts = [
+        _value_part(0, payloads[0]),
+        _value_part(1, payloads[1], id_column="id" if mode == QuerySchemaInclusionMode.ALWAYS else None),
+    ]
+    session = _session_with_query_parts(is_async, parts)
+    if api == "pool":
+        pool = (AsyncQuerySessionPool if is_async else QuerySessionPool)(session._driver, size=1)
+        pool._queue.put_nowait(session)
+        results = pool.execute_with_retries("SELECT 1", schema_inclusion_mode=mode)
+        if is_async:
+            results = await results
+        assert len(results) == 1
+    else:
+        target = session if api == "session" else session.transaction()
+        stream = target.execute("SELECT 1", schema_inclusion_mode=mode)
+        results = [part async for part in await stream] if is_async else list(stream)
+        assert len(results) == 2
+
+    rows = [row for result in results for row in result.rows]
+    assert [row["id"] for row in rows] == [0, 1]
+    assert [row["payload"] for row in rows] == payloads
+    assert all(not result.truncated for result in results)
+
+
+def test_first_only_keeps_independent_schemas_for_interleaved_results():
+    parts = [
+        _value_part(0, b"a"),
+        _value_part(10, b"b", index=1, id_column="key"),
+        _value_part(1, b"c", id_column=None),
+        _value_part(11, b"d", index=1, id_column=None),
+    ]
+    session = _session_with_query_parts(False, parts)
+    stream = session.execute(
+        "SELECT 1; SELECT 2", concurrent_result_sets=True, schema_inclusion_mode=QuerySchemaInclusionMode.FIRST_ONLY
+    )
+    first = next(stream)
+    first.columns[0].name = "changed"
+    other, left, right = stream
+    assert [other.index, left.index, right.index] == [1, 0, 1]
+    assert left.rows == [{"id": 1, "payload": b"c"}]
+    assert right.rows == [{"key": 11, "payload": b"d"}]
+
+
+def test_first_only_does_not_reuse_schema_after_stream_error():
+    error = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.BAD_REQUEST)
+    session = _session_with_query_parts(False, [_value_part(0, b"a"), error])
+    stream = session.execute("SELECT 1", schema_inclusion_mode=QuerySchemaInclusionMode.FIRST_ONLY)
+    assert next(stream).rows[0]["id"] == 0
+    with pytest.raises(issues.BadRequest):
+        next(stream)
+
+    empty = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+    empty.result_set.SetInParent()
+    session._driver.return_value = iter(
+        [empty, _value_part(1, b"b", id_column="key"), _value_part(2, b"c", id_column=None)]
+    )
+    start, _, end = session.execute("SELECT 2", schema_inclusion_mode=QuerySchemaInclusionMode.FIRST_ONLY)
+    assert not start.columns
+    assert end.rows == [{"key": 2, "payload": b"c"}]
+
+
+def test_first_only_leaves_arrow_parts_unchanged():
+    parts = []
+    for data in (b"first", b"second"):
+        part = _apis.ydb_query.ExecuteQueryResponsePart(status=_apis.StatusIds.SUCCESS)
+        part.result_set.format = QueryResultSetFormat.ARROW
+        part.result_set.data = data
+        parts.append(part)
+    parts[0].result_set.columns.add(name="id").type.type_id = PrimitiveType.Uint64._idn_
+    session = _session_with_query_parts(False, parts)
+    first, second = session.execute(
+        "SELECT 1",
+        result_set_format=QueryResultSetFormat.ARROW,
+        schema_inclusion_mode=QuerySchemaInclusionMode.FIRST_ONLY,
+    )
+    assert (first.data, second.data) == (b"first", b"second")
+    assert not second.columns
 
 
 @pytest.mark.asyncio

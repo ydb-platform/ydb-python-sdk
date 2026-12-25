@@ -246,6 +246,17 @@ def bad_session_handler(func: CallableT) -> CallableT:
     return cast(CallableT, decorator)
 
 
+def make_execute_query_response_wrapper(
+    session: "BaseQuerySession", schema_inclusion_mode: Optional[QuerySchemaInclusionMode]
+):
+    return functools.partial(
+        wrap_execute_query_response,
+        None,
+        session=session,
+        columns_by_index={} if schema_inclusion_mode == QuerySchemaInclusionMode.FIRST_ONLY else None,
+    )
+
+
 @bad_session_handler
 def wrap_execute_query_response(
     rpc_state: Optional[RpcState],
@@ -253,7 +264,7 @@ def wrap_execute_query_response(
     session: "BaseQuerySession",
     tx: Optional["BaseQueryTxContext"] = None,
     commit_tx: Optional[bool] = False,
-    settings: Optional[QueryClientSettings] = None,
+    columns_by_index: Optional[dict[int, Any]] = None,
 ) -> Optional[convert.ResultSet]:
     issues._process_response(response_pb)
     if tx and commit_tx:
@@ -268,10 +279,19 @@ def wrap_execute_query_response(
             session._last_query_stats = response_pb.exec_stats
 
     if response_pb.HasField("result_set"):
+        result_set = response_pb.result_set
+        index = response_pb.result_set_index
+        if columns_by_index is not None and result_set.format != result_set.FORMAT_ARROW:
+            if result_set.columns:
+                # Keep only the schema, detached from both the response arena and the caller's result.
+                columns_by_index[index] = convert._detach_columns(result_set.columns)
+            elif index in columns_by_index:
+                result_set.columns.extend(columns_by_index[index])
+
         return convert.ResultSet.from_message(
-            response_pb.result_set,
-            settings,
-            index=response_pb.result_set_index,
+            result_set,
+            session._settings,
+            index=index,
             type_mapping=getattr(session._driver_config, "type_mapping", None),
         )
 

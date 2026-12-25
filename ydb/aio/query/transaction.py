@@ -233,7 +233,7 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
                 settings=settings,
                 pool_id=pool_id,
             )
-        wrap_response, on_complete = self._query_stream_callbacks(commit_tx)
+        wrap_response, on_complete = self._query_stream_callbacks(commit_tx, schema_inclusion_mode)
         self._prev_stream = AsyncResponseContextIterator(
             it=stream_it,
             wrapper=wrap_response,

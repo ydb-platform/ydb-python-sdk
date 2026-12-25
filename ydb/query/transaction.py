@@ -474,22 +474,18 @@ class BaseQueryTxContext(base.CallbackHandler, Generic[DriverT]):
             preferred_endpoint=self.session._endpoint_key,
         )
 
-    def _query_stream_callbacks(self, commit_tx: Optional[bool]):
+    def _query_stream_callbacks(
+        self, commit_tx: Optional[bool], schema_inclusion_mode: Optional[base.QuerySchemaInclusionMode]
+    ):
         # The transaction owns the stream for draining. A strong reference back
         # would defer RPC cleanup to cyclic GC, possibly under a gRPC lock.
         tx_ref = weakref.ref(self)
         session = self.session
         timestamp_tracker = base.CommitTimestampTracker(session) if commit_tx else None
+        wrap_part = base.make_execute_query_response_wrapper(session, schema_inclusion_mode)
 
         def wrap_response(resp):
-            result = base.wrap_execute_query_response(
-                rpc_state=None,
-                response_pb=resp,
-                session=session,
-                tx=tx_ref(),
-                commit_tx=commit_tx,
-                settings=session._settings,
-            )
+            result = wrap_part(resp, tx=tx_ref(), commit_tx=commit_tx)
             if timestamp_tracker is not None:
                 timestamp_tracker.observe(resp)
             return result
@@ -723,7 +719,7 @@ class QueryTxContext(BaseQueryTxContext["SyncDriver"]):
                 settings=settings,
                 pool_id=pool_id,
             )
-        wrap_response, on_complete = self._query_stream_callbacks(commit_tx)
+        wrap_response, on_complete = self._query_stream_callbacks(commit_tx, schema_inclusion_mode)
         self._prev_stream = base.SyncResponseContextIterator(
             stream_it,
             wrap_response,

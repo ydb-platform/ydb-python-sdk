@@ -24,13 +24,15 @@ class TestQuerySessionPool:
         assert len(res) == 1
 
     @pytest.mark.asyncio
-    async def test_oneshot_query_merges_large_result_set_parts(self, pool: QuerySessionPool):
+    @pytest.mark.parametrize("mode", [None, ydb.QuerySchemaInclusionMode.FIRST_ONLY])
+    async def test_oneshot_query_merges_large_result_set_parts(self, pool: QuerySessionPool, mode):
         row_count = 100_000
         query = f"SELECT * FROM AS_TABLE(ListMap(ListFromRange(0ul, {row_count}ul), ($x) -> (<|id: $x|>)))"
-        res = await pool.execute_with_retries(query)
+        res = await pool.execute_with_retries(query, schema_inclusion_mode=mode)
         assert len(res) == 1
         assert res[0].index == 0
         assert len(res[0].rows) == row_count
+        assert sorted(row["id"] for row in res[0].rows) == list(range(row_count))
 
     @pytest.mark.asyncio
     async def test_oneshot_query_arrow_parts_are_intact(self, pool: QuerySessionPool):
