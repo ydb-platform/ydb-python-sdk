@@ -205,7 +205,7 @@ class AtomicCounter:
             return self._value
 
 
-def get_first_message_with_timeout(status_stream: SyncResponseIterator, timeout: int):
+def get_first_message_with_timeout(status_stream: SyncResponseIterator, timeout: float):
     waiter = future()
 
     def get_first_response(waiter):

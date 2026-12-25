@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from typing import (
     Awaitable,
     Generic,
@@ -401,7 +402,9 @@ class QuerySession(BaseQuerySession["SyncDriver"]):
     def __init__(self, driver: "SyncDriver", settings: Optional[base.QueryClientSettings] = None):
         super().__init__(driver, settings)
 
-    def _attach(self, first_resp_timeout: int = DEFAULT_INITIAL_RESPONSE_TIMEOUT) -> None:
+    def _attach(
+        self, first_resp_timeout: float = DEFAULT_INITIAL_RESPONSE_TIMEOUT, *, deadline: Optional[float] = None
+    ) -> None:
         try:
             self._stream = self._attach_call()
             status_stream = _utilities.SyncResponseIterator(
@@ -409,6 +412,9 @@ class QuerySession(BaseQuerySession["SyncDriver"]):
                 self._attach_stream_wrapper,
             )
 
+            # Limit only the handshake, not the lifetime of the attached stream.
+            if deadline is not None:
+                first_resp_timeout = min(first_resp_timeout, max(0, deadline - time.monotonic()))
             first_response = _utilities.get_first_message_with_timeout(
                 status_stream,
                 first_resp_timeout,
@@ -471,10 +477,16 @@ class QuerySession(BaseQuerySession["SyncDriver"]):
         if self._closed:
             raise RuntimeError("Session is already closed.")
 
+        return self._create(settings, None)
+
+    def _create(self, settings: Optional[BaseRequestSettings], deadline: Optional[float]) -> "QuerySession":
         with create_ydb_span(SpanName.CREATE_SESSION, self._driver_config).attach_context() as span:
             self._create_call(settings=settings)
             set_peer_attributes(span, self._peer)
-            self._attach()
+            if deadline is None:
+                self._attach()
+            else:
+                self._attach(deadline=deadline)
 
         return self
 

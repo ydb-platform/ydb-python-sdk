@@ -15,7 +15,9 @@ import grpc
 import pytest
 
 from ydb import (
+    BackoffSettings,
     PrimitiveType,
+    RetrySettings,
     _apis,
     _utilities,
     connection,
@@ -27,6 +29,7 @@ from ydb import (
     VirtualTimestamp,
 )
 from ydb.aio import pool as aio_pool
+from ydb.aio.query.pool import QuerySessionPool as AsyncQuerySessionPool
 from ydb.aio.query.session import QuerySession as AsyncQuerySession
 from ydb.convert import _ResultSet, aggregate_result_sets_by_index, aggregate_result_sets_by_index_async
 from ydb.query.base import create_execute_query_request
@@ -50,6 +53,24 @@ def _make_active_session():
 
 
 class TestAcquireTimeout(unittest.TestCase):
+    def test_direct_checkout_replaces_closed_session_without_retry_deadline(self):
+        def create(session, settings):
+            self.assertTrue(0 < settings.timeout <= 1)
+            session._session_id = "replacement"
+
+        with (
+            _make_pool() as pool,
+            patch.object(QuerySession, "_create_call", create),
+            patch.object(QuerySession, "_attach", autospec=True) as attach,
+        ):
+            pool._current_size = 1
+            pool._queue.put_nowait(MagicMock(is_active=False))
+            with pool.checkout(timeout=1) as session:
+                self.assertEqual(session.session_id, "replacement")
+                attach.assert_called_once_with(session)
+            with pool.checkout(timeout=0) as reused:
+                self.assertIs(reused, session)
+
     def test_acquire_returns_session_when_available(self):
         pool = _make_pool(size=2)
         session = _make_active_session()
@@ -233,6 +254,394 @@ class TestAggregateResultSetsByIndex(unittest.TestCase):
 
         self.assertEqual([rs.index for rs in merged], [0, 1])
         self.assertEqual([rs.rows for rs in merged], [[1, 2], [3, 4]])
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("helper", ["query", "operation", "transaction"])
+async def test_acquire_budget_exhaustion_stops_retries(asynchronous, helper):
+    pool = AsyncQuerySessionPool(MagicMock()) if asynchronous else _make_pool()
+    errors = []
+    backoff = MagicMock()
+    backoff.calc_timeout.return_value = 0
+    settings = RetrySettings(
+        max_session_acquire_timeout=1, on_ydb_error_callback=errors.append, slow_backoff_settings=backoff
+    )
+    operation = MagicMock()
+    now = 0
+
+    def acquire(timeout, deadline):
+        nonlocal now
+        now += timeout
+        raise issues.SessionPoolEmpty("pool busy")
+
+    pool._acquire = (AsyncMock if asynchronous else MagicMock)(side_effect=acquire)
+    with (
+        patch("ydb.query.pool.time", monotonic=lambda: now),
+        pytest.raises(issues.SessionPoolEmpty, match="pool busy") as error,
+    ):
+        if helper == "query":
+            result = pool.execute_with_retries("SELECT 1", retry_settings=settings)
+        elif helper == "transaction":
+            retry_tx = pool.retry_tx_async if asynchronous else pool.retry_tx_sync
+            result = retry_tx(operation, retry_settings=settings)
+        else:
+            retry_operation = pool.retry_operation_async if asynchronous else pool.retry_operation_sync
+            result = retry_operation(operation, retry_settings=settings)
+        if asynchronous:
+            await result
+
+    assert errors == [error.value]
+    pool._acquire.assert_called_once()
+    operation.assert_not_called()
+    backoff.calc_timeout.assert_not_called()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("tx_mode", [None, _ydb_query_public.QueryOnlineReadOnly()])
+async def test_transaction_retry_uses_remaining_acquire_timeout(asynchronous, tx_mode):
+    pool = AsyncQuerySessionPool(MagicMock()) if asynchronous else _make_pool()
+    mock = AsyncMock if asynchronous else MagicMock
+    session = _make_active_session()
+    first, second = [MagicMock(begin=mock(), commit=mock()) for _ in range(2)]
+    session.transaction.side_effect = [first, second]
+    timeouts = []
+    now = 0
+
+    def acquire(timeout, deadline):
+        nonlocal now
+        timeouts.append(timeout)
+        now += 0.1
+        return session
+
+    settings = RetrySettings(max_session_acquire_timeout=0.3, fast_backoff_settings=BackoffSettings(slot_duration=0))
+    operation = mock(side_effect=[issues.Unavailable("retry"), 42])
+    pool._acquire = mock(side_effect=acquire)
+    retry = pool.retry_tx_async if asynchronous else pool.retry_tx_sync
+    with patch("ydb.query.pool.time", monotonic=lambda: now):
+        result = retry(operation, tx_mode=tx_mode, retry_settings=settings)
+        assert (await result if asynchronous else result) == 42
+
+    assert timeouts == pytest.approx([0.3, 0.2])
+    assert [call.args[0] for call in operation.call_args_list] == [first, second]
+    for tx in (first, second):
+        if tx_mode is not None:
+            tx.begin.assert_not_called()
+        elif asynchronous:
+            tx.begin.assert_awaited_once_with()
+        else:
+            tx.begin.assert_called_once_with()
+    first.commit.assert_not_called()
+    if asynchronous:
+        second.commit.assert_awaited_once_with()
+    else:
+        second.commit.assert_called_once_with()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("first_error", [True, False])
+async def test_acquire_budget_counts_only_checkout_time(asynchronous, first_error):
+    pool = AsyncQuerySessionPool(MagicMock()) if asynchronous else _make_pool()
+    now = 0
+    timeouts = []
+    session = _make_active_session()
+
+    def acquire(timeout, deadline):
+        nonlocal now
+        timeouts.append(timeout)
+        now += 0.225
+        if len(timeouts) == 1 and first_error:
+            raise issues.Unavailable("retry")
+        return session
+
+    def operation(acquired):
+        nonlocal now
+        assert acquired is session
+        now += 10
+        if len(timeouts) == 1:
+            raise issues.Unavailable("retry")
+        return 42
+
+    def observe(error):
+        nonlocal now
+        now += 10
+
+    settings = RetrySettings(
+        max_session_acquire_timeout=0.3,
+        fast_backoff_settings=BackoffSettings(slot_duration=0),
+        on_ydb_error_callback=observe,
+    )
+    mock = AsyncMock if asynchronous else MagicMock
+    pool._acquire = mock(side_effect=acquire)
+    pool.release = mock()
+    callee = mock(side_effect=operation)
+    retry = pool.retry_operation_async if asynchronous else pool.retry_operation_sync
+    with patch("ydb.query.pool.time", monotonic=lambda: now):
+        with pytest.raises(issues.SessionPoolEmpty):
+            result = retry(callee, settings)
+            if asynchronous:
+                await result
+        assert timeouts == pytest.approx([0.3, 0.075])
+        assert callee.call_count == (0 if first_error else 1)
+        assert pool.release.call_count == (1 if first_error else 2)
+
+        result = retry(callee, settings)
+        assert (await result if asynchronous else result) == 42
+        assert timeouts[-1] == 0.3
+        assert settings.on_ydb_error_callback is observe
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_zero_acquire_budget_allows_immediate_checkout_only(asynchronous):
+    pool = AsyncQuerySessionPool(MagicMock(), size=1) if asynchronous else _make_pool()
+    pool._current_size = 1
+    errors = []
+    settings = RetrySettings(
+        max_retries=1,
+        max_session_acquire_timeout=0,
+        slow_backoff_settings=BackoffSettings(slot_duration=0),
+        on_ydb_error_callback=errors.append,
+    )
+    session = _make_active_session()
+    callee = (AsyncMock if asynchronous else MagicMock)(return_value=42)
+    retry = pool.retry_operation_async if asynchronous else pool.retry_operation_sync
+    with pytest.raises(issues.SessionPoolEmpty) as error:
+        result = retry(callee, settings)
+        if asynchronous:
+            await result
+    assert errors == [error.value]
+    callee.assert_not_called()
+
+    pool._queue.put_nowait(session)
+    result = retry(callee, settings)
+    assert (await result if asynchronous else result) == 42
+    callee.assert_called_once_with(session)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_zero_acquire_budget_does_not_create_session(asynchronous):
+    pool = AsyncQuerySessionPool(MagicMock(), size=1) if asynchronous else _make_pool()
+    mock = AsyncMock if asynchronous else MagicMock
+    pool._create_new_session = mock(return_value=_make_active_session())
+    callee = mock()
+    settings = RetrySettings(max_session_acquire_timeout=0)
+    with pytest.raises(issues.SessionPoolEmpty):
+        if asynchronous:
+            await pool.retry_operation_async(callee, settings)
+        else:
+            pool.retry_operation_sync(callee, settings)
+    pool._create_new_session.assert_not_called()
+    callee.assert_not_called()
+    assert pool._current_size == 0
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_acquire_budget_expires_during_failed_creation(asynchronous):
+    pool = AsyncQuerySessionPool(MagicMock(), size=1) if asynchronous else _make_pool()
+    errors = []
+    now = 0
+
+    def fail(*args, **kwargs):
+        nonlocal now
+        now += 0.035
+        raise issues.Unavailable("create failed")
+
+    settings = RetrySettings(
+        max_retries=2,
+        max_session_acquire_timeout=0.05,
+        fast_backoff_settings=BackoffSettings(slot_duration=0),
+        slow_backoff_settings=BackoffSettings(slot_duration=0),
+        on_ydb_error_callback=errors.append,
+    )
+    pool._create_new_session = (AsyncMock if asynchronous else MagicMock)(side_effect=fail)
+    with (
+        patch("ydb.query.pool.time", monotonic=lambda: now),
+        patch("ydb.aio.query.pool.time", monotonic=lambda: now),
+        patch("asyncio.wait", wraps=asyncio.wait) as wait,
+        pytest.raises(issues.SessionPoolEmpty) as error,
+    ):
+        if asynchronous:
+            await pool.execute_with_retries("SELECT 1", retry_settings=settings)
+        else:
+            pool.execute_with_retries("SELECT 1", retry_settings=settings)
+    assert [type(e) for e in errors] == [issues.Unavailable, issues.SessionPoolEmpty]
+    assert errors[-1] is error.value
+    assert pool._create_new_session.call_count == 2
+    if asynchronous:
+        assert [call.kwargs["timeout"] for call in wait.await_args_list] == pytest.approx([0.05, 0.015])
+    assert pool._current_size == 0
+
+
+def test_acquire_budget_limits_attach_after_create_and_retry():
+    pool = _make_pool()
+    now = 0
+    stream = MagicMock()
+    errors = []
+    settings = RetrySettings(
+        max_session_acquire_timeout=0.05,
+        fast_backoff_settings=BackoffSettings(slot_duration=0),
+        on_ydb_error_callback=errors.append,
+    )
+
+    def create(settings):
+        nonlocal now
+        if not now:
+            now += 0.035
+            raise issues.Unavailable("retry")
+        assert settings.timeout == pytest.approx(0.015)
+        now += 0.005
+
+    def first_message(iterator, timeout):
+        nonlocal now
+        assert timeout == pytest.approx(0.010)
+        now += timeout
+        raise concurrent.futures.TimeoutError()
+
+    with (
+        patch("ydb.query.pool.time", monotonic=lambda: now),
+        patch("ydb.query.session.time", monotonic=lambda: now),
+        patch.object(QuerySession, "_create_call", side_effect=create),
+        patch.object(QuerySession, "_attach_call", return_value=stream),
+        patch.object(_utilities, "get_first_message_with_timeout", side_effect=first_message),
+        pytest.raises(issues.SessionPoolEmpty),
+    ):
+        pool.execute_with_retries("SELECT 1", retry_settings=settings)
+    assert [type(e) for e in errors] == [issues.Unavailable, issues.SessionPoolEmpty]
+    stream.cancel.assert_called_once()
+    assert pool._current_size == 0
+    session = _make_active_session()
+    with patch.object(pool, "_create_new_session", return_value=session):
+        assert pool.retry_operation_sync(lambda s: s, settings) is session
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_acquire_budget_cancels_pending_creation_and_frees_slot(cancel):
+    pool = AsyncQuerySessionPool(MagicMock(), size=1)
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def stalled():
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    settings = RetrySettings(max_session_acquire_timeout=10 if cancel else 0.05)
+    with patch.object(pool, "_create_new_session", stalled):
+        task = asyncio.create_task(pool.execute_with_retries("SELECT 1", retry_settings=settings))
+        await asyncio.wait_for(entered.wait(), 1)
+        if cancel:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else issues.SessionPoolEmpty):
+            await asyncio.wait_for(task, 1)
+    assert cancelled.is_set()
+    session = _make_active_session()
+    with patch.object(pool, "_create_new_session", AsyncMock(return_value=session)):
+        assert await pool.retry_operation_async(AsyncMock(return_value=42), settings) == 42
+
+
+def test_zero_acquire_budget_does_not_bypass_a_busy_pool_lock():
+    with _make_pool() as pool:
+        session = _make_active_session()
+        pool._queue.put_nowait(session)
+        settings = RetrySettings(max_session_acquire_timeout=0)
+        with pool._lock:
+            future = pool.retry_operation_async(lambda s: s, settings)
+            with pytest.raises(issues.SessionPoolEmpty):
+                future.result(timeout=1)
+        assert pool.retry_operation_sync(lambda s: s, settings) is session
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("has_active", [False, True])
+async def test_zero_acquire_budget_skips_closed_sessions(asynchronous, has_active):
+    pool = AsyncQuerySessionPool(MagicMock(), size=3) if asynchronous else _make_pool(size=3)
+    mock = AsyncMock if asynchronous else MagicMock
+    pool._create_new_session = mock()
+    callee = mock(return_value=42)
+    retry = pool.retry_operation_async if asynchronous else pool.retry_operation_sync
+    settings = RetrySettings(max_session_acquire_timeout=0)
+    for _ in range(2):
+        pool._queue.put_nowait(MagicMock(is_active=False))
+    pool._current_size = 2
+    if has_active:
+        active = _make_active_session()
+        pool._queue.put_nowait(active)
+        pool._current_size += 1
+        result = retry(callee, settings)
+        assert (await result if asynchronous else result) == 42
+        callee.assert_called_once_with(active)
+    else:
+        with pytest.raises(issues.SessionPoolEmpty):
+            result = retry(callee, settings)
+            if asynchronous:
+                await result
+        callee.assert_not_called()
+    pool._create_new_session.assert_not_called()
+    assert pool._current_size == int(has_active)
+
+
+@pytest.mark.parametrize("repeat_cancel", [False, True])
+async def test_acquire_budget_cancellation_racing_with_creation_skips_query(repeat_cancel):
+    pool = AsyncQuerySessionPool(MagicMock(), size=1)
+    session = _make_active_session()
+    session.delete = AsyncMock()
+    session.execute = AsyncMock()
+    ready = asyncio.Event()
+    gate = asyncio.get_running_loop().create_future()
+
+    async def create():
+        ready.set()
+        await gate
+        return session
+
+    settings = RetrySettings(max_session_acquire_timeout=2, max_retries=0)
+    with patch.object(pool, "_create_new_session", create):
+        task = asyncio.create_task(pool.execute_with_retries("SELECT 1", retry_settings=settings))
+        await asyncio.wait_for(ready.wait(), 1)
+        # Complete the inner task in the same loop iteration as the outer cancellation.
+        gate.set_result(None)
+        assert task.cancel()
+        if repeat_cancel:
+            asyncio.get_running_loop().call_soon(task.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    session.execute.assert_not_called()
+    session.delete.assert_awaited_once()
+    with patch.object(pool, "_create_new_session", AsyncMock(return_value=_make_active_session())):
+        assert await pool.retry_operation_async(AsyncMock(return_value=42), settings) == 42
+
+
+async def test_acquire_budget_early_loop_timeout_is_final():
+    pool = AsyncQuerySessionPool(MagicMock(), size=1)
+    errors = []
+    settings = RetrySettings(
+        max_session_acquire_timeout=0.0154,
+        max_retries=1,
+        slow_backoff_settings=BackoffSettings(slot_duration=0),
+        on_ydb_error_callback=errors.append,
+    )
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def create():
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    # The event loop can fire its timer before the monotonic deadline.
+    with (
+        patch("ydb.query.pool.time", monotonic=MagicMock(side_effect=[0, 0.015])),
+        patch("ydb.aio.query.pool.time", monotonic=lambda: 0),
+        patch.object(pool, "_create_new_session", create),
+        pytest.raises(issues.SessionPoolEmpty) as error,
+    ):
+        await pool.execute_with_retries("SELECT 1", retry_settings=settings)
+    assert started.is_set() and cancelled.is_set()
+    assert errors == [error.value]
+    assert pool._current_size == 0
 
 
 class TestRetryOperationSync(unittest.TestCase):
