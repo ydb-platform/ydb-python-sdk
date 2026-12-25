@@ -50,6 +50,7 @@ class ConnectionsCache:
         self.logger = logging.getLogger(__name__)
         self.use_all_nodes = use_all_nodes
         self.conn_lst_order = (self.connections,) if self.use_all_nodes else (self.preferred, self.connections)
+        self._fast_fail_error: Optional[str] = None
         self.fast_fail_subscriptions: Set["futures.Future[None]"] = set()
         self._bridge_priorities: Optional[Dict[str, int]] = None
 
@@ -113,12 +114,10 @@ class ConnectionsCache:
             self.connections[connection.endpoint] = connection
             subscriptions = list(self.subscriptions)
             self.subscriptions.clear()
+            fast_fail_subscriptions = self._complete_discovery_locked(None)
 
-            if len(self.connections) > 0:
-                self.complete_discovery(None)
-
-        for subscription in subscriptions:
-            subscription.set_result(None)
+        self._notify_subscriptions(fast_fail_subscriptions, None)
+        self._notify_subscriptions(subscriptions, None)
         return True
 
     def _on_done_callback(self, subscription: "futures.Future[None]") -> Optional["futures.Future[None]"]:
@@ -187,15 +186,34 @@ class ConnectionsCache:
         for connection in actual_connections:
             connection.close()
 
+    def discovery_error(self) -> Optional[issues.ConnectionFailure]:
+        with self.lock:
+            if self.connections or self._fast_fail_error is None:
+                return None
+            return issues.ConnectionFailure(self._fast_fail_error)
+
+    def _complete_discovery_locked(self, error: Optional[Exception]) -> Set["futures.Future[None]"]:
+        # Keep only the message so repeated waits do not retain caller tracebacks.
+        self._fast_fail_error = str(error) if error is not None else None
+        subscriptions = self.fast_fail_subscriptions
+        self.fast_fail_subscriptions = set()
+        return subscriptions
+
     def complete_discovery(self, error: Optional[Exception]) -> None:
         with self.lock:
-            for subscription in self.fast_fail_subscriptions:
-                if error is None:
-                    subscription.set_result(None)
-                else:
-                    subscription.set_exception(error)
+            subscriptions = self._complete_discovery_locked(error)
+        self._notify_subscriptions(subscriptions, error)
 
-            self.fast_fail_subscriptions.clear()
+    @staticmethod
+    def _notify_subscriptions(subscriptions: Iterable["futures.Future[None]"], error: Optional[Exception]) -> None:
+        # Completing a future runs user callbacks synchronously, outside the cache lock.
+        for subscription in subscriptions:
+            if not subscription.set_running_or_notify_cancel():
+                continue
+            if error is None:
+                subscription.set_result(None)
+            else:
+                subscription.set_exception(error)
 
     def add_fast_fail(self) -> "futures.Future[None]":
         with self.lock:
@@ -204,7 +222,11 @@ class ConnectionsCache:
                 subscription.set_result(None)
                 return subscription
 
-            self.fast_fail_subscriptions.add(subscription)
+            error = self.discovery_error()
+            if error is not None:
+                subscription.set_exception(error)
+            else:
+                self.fast_fail_subscriptions.add(subscription)
             return subscription
 
     def subscribe(self) -> "futures.Future[None]":
@@ -398,14 +420,15 @@ class Discovery(threading.Thread):
                     successful = self.execute_discovery()
                 except resolver.DiscoveryUnchanged:
                     successful = self._cache.size > 0
-                except Exception:
+                except Exception as error:
+                    self._resolver.record_failure(error)
                     self.logger.exception("Endpoint discovery failed")
                     successful = False
                 if successful:
                     self._cache.complete_discovery(None)
                 else:
                     self._resolver.interrupt()
-                    self._cache.complete_discovery(issues.ConnectionFailure(str(self.discovery_debug_details())))
+                    self._cache.complete_discovery(self._resolver.discovery_error())
 
                 if self._should_stop.is_set():
                     break
@@ -569,10 +592,14 @@ class ConnectionPool(IConnectionPool):
         :return: None
         """
         with create_ydb_span(SpanName.DRIVER_INITIALIZE, self._driver_config, kind="internal").attach_context():
-            if fail_fast:
-                self._store.add_fast_fail().result(timeout)
-            else:
-                self._store.subscribe().result(timeout)
+            subscription = self.async_wait(fail_fast=fail_fast)
+            try:
+                subscription.result(timeout)
+            except futures.TimeoutError as timeout_error:
+                error = self._store.discovery_error()
+                if error is not None:
+                    raise timeout_error from error
+                raise
 
     def _on_disconnected(self, connection: Connection) -> None:
         """

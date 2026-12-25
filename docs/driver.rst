@@ -155,13 +155,21 @@ Call ``wait()`` before issuing any requests:
 
 .. code-block:: python
 
+    from concurrent.futures import TimeoutError
+
     try:
         driver.wait(timeout=5, fail_fast=True)
-    except TimeoutError:
-        raise RuntimeError("Could not connect to YDB")
+    except (TimeoutError, ydb.ConnectionFailure) as error:
+        raise RuntimeError("Could not connect to YDB") from error
 
-* ``timeout`` — how long to wait in seconds.
-* ``fail_fast=True`` — raise immediately if discovery fails instead of retrying until timeout.
+Both drivers retry discovery until the timeout by default. If a discovery
+attempt has failed, the timeout exception's ``__cause__`` is a
+``ydb.ConnectionFailure`` describing the latest failure, for example
+``NOT_FOUND (400140)`` for a missing database.
+
+With ``fail_fast=True``, ``wait()`` raises ``ydb.ConnectionFailure`` as soon as
+discovery fails, including when it has already failed and no connection is
+available. A successful connection clears the previous failure.
 
 
 Closing the Driver

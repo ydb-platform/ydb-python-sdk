@@ -1,3 +1,5 @@
+import asyncio
+import concurrent.futures
 import unittest.mock
 
 import grpc
@@ -44,3 +46,23 @@ def test_scheme_error(driver_sync, database):
     assert exc.value.status == server_code
     assert f"server_code: {server_code}" in str(exc.value)
     assert "does not exist" in str(exc.value)
+
+
+def test_driver_wait_missing_database(endpoint):
+    with ydb.Driver(endpoint=endpoint, database="/missing-database") as driver:
+        with pytest.raises(ydb.ConnectionFailure, match="NOT_FOUND"):
+            driver.wait(timeout=5, fail_fast=True)
+        with pytest.raises(concurrent.futures.TimeoutError) as timeout:
+            driver.wait(timeout=0)
+        assert isinstance(timeout.value.__cause__, ydb.ConnectionFailure)
+        assert "NOT_FOUND" in str(timeout.value.__cause__)
+
+
+async def test_aio_driver_wait_missing_database(endpoint):
+    async with ydb.aio.Driver(endpoint=endpoint, database="/missing-database") as driver:
+        with pytest.raises(ydb.ConnectionFailure, match="NOT_FOUND"):
+            await driver.wait(timeout=5, fail_fast=True)
+        with pytest.raises(asyncio.TimeoutError) as timeout:
+            await driver.wait(timeout=0)
+        assert isinstance(timeout.value.__cause__, ydb.ConnectionFailure)
+        assert "NOT_FOUND" in str(timeout.value.__cause__)

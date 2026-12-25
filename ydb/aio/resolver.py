@@ -32,6 +32,7 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
         self._lock = _FakeLock()
 
     async def resolve(self) -> Optional[DiscoveryResult]:  # type: ignore[override]  # async override of sync method
+        self._last_failure = None
         self.logger.debug("Preparing initial endpoint to resolve endpoints")
         endpoint = next(self._endpoints_iter)
         connection = conn_impl.Connection(endpoint, self._driver_config)
@@ -42,9 +43,7 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
             raise
         except Exception:
             await connection.close()
-            self._add_debug_details(
-                'Failed to establish connection to YDB discovery endpoint: "%s". Check endpoint correctness.' % endpoint
-            )
+            self._record_connection_failure(endpoint)
             return None
         self.logger.debug("Resolving endpoints for database %s", self._driver_config.database)
 
@@ -81,6 +80,7 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
             if sent and isinstance(e, issues.DeadlineExceed):
                 raise DiscoveryUnchanged from e
 
+            self.record_failure(e)
             self._add_debug_details(
                 'Failed to resolve endpoints for database %s. Endpoint: "%s". Error details:\n %s',
                 self._driver_config.database,
