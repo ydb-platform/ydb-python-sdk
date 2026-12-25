@@ -706,12 +706,8 @@ class TopicWriterMultiAsyncIO:
         try:
             writer = await self._get_or_create_writer(partition_id)
 
-            # The partition is still active, so this writer's init carries the server's real last
-            # persisted seqno -- an exact dedup cut, unlike the split case. Messages at or below it
-            # were written and their ack was lost with the stream; resending one is not idempotent
-            # here, because the writer rejects a seqno it has already seen ("Message seqno is
-            # duplicated") before the server ever gets a chance to deduplicate it, and that error
-            # would abort the resend of every message after it.
+            # On the same partition, the server's last seqno identifies persisted
+            # messages whose acknowledgements were lost with the stream.
             cut = max(self._server_init_seqno.get(partition_id, 0), self._max_acked.get(partition_id, 0))
             for seqno, entry in sorted(self._inflight.get(partition_id, {}).items()):
                 if seqno <= cut:

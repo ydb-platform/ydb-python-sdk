@@ -651,10 +651,9 @@ class WriterAsyncIOReconnector:
             else:
                 if internal_message.seq_no is None or internal_message.seq_no == 0:
                     raise TopicWriterError("Empty seqno and auto_seq setting is disabled")
-                elif internal_message.seq_no <= self._last_known_seq_no:
-                    raise TopicWriterError("Message seqno is duplicated: %s" % internal_message.seq_no)
-                else:
-                    self._last_known_seq_no = internal_message.seq_no
+                elif internal_message.seq_no < 0:
+                    raise TopicWriterError("Message seqno must be positive")
+                self._last_known_seq_no = max(self._last_known_seq_no, internal_message.seq_no)
 
             if self._settings.auto_created_at:
                 if internal_message.created_at is not None:
@@ -1008,12 +1007,14 @@ class WriterAsyncIOReconnector:
             logger.debug("writer reconnector %s send loop start", self._id)
             messages = list(self._messages)
 
-            last_seq_no = 0
+            # The snapshot already covers pending notifications. Drain them without
+            # yielding so later retries with the same seqno are sent normally.
+            while not self._new_messages.empty():
+                self._new_messages.get_nowait()
             if messages:
                 if self._metrics.is_instrumented:
                     self._capture_first_send(messages)
                 writer.write(messages)
-                last_seq_no = messages[-1].seq_no
                 logger.debug(
                     "writer reconnector %s sent %s buffered messages seqno=%s..%s",
                     self._id,
@@ -1024,19 +1025,13 @@ class WriterAsyncIOReconnector:
 
             while True:
                 new_msg: InternalMessage = await self._new_messages.get()
-                if new_msg.seq_no <= last_seq_no:
-                    continue
-
                 batch = [new_msg]
                 while not self._new_messages.empty():
-                    next_msg = self._new_messages.get_nowait()
-                    if next_msg.seq_no > last_seq_no:
-                        batch.append(next_msg)
+                    batch.append(self._new_messages.get_nowait())
 
                 if self._metrics.is_instrumented:
                     self._capture_first_send(batch)
                 writer.write(batch)
-                last_seq_no = batch[-1].seq_no
                 logger.debug(
                     "writer reconnector %s sent %s messages seqno=%s..%s",
                     self._id,

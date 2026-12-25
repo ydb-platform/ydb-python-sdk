@@ -1871,22 +1871,23 @@ class TestWriterAsyncIOReconnector:
         second_writer.from_server.put_nowait(self.make_default_ack_message(seq_no=3))
         await reconnector.close(flush=True)
 
-    async def test_deny_double_seqno(self, reconnector: WriterAsyncIOReconnector, get_stream_writer):
+    async def test_retry_explicit_seqnos(self, reconnector: WriterAsyncIOReconnector, get_stream_writer):
         writer = get_stream_writer()
+        try:
+            with pytest.raises(TopicWriterError, match="positive"):
+                await reconnector.write_with_ack_future([PublicMessage(seqno=-1, data="invalid")])
 
-        await reconnector.write_with_ack_future([PublicMessage(seqno=10, data="123")])
-        writer.from_server.put_nowait(self.make_default_ack_message(seq_no=10))
-
-        with pytest.raises(TopicWriterError):
-            await reconnector.write_with_ack_future([PublicMessage(seqno=9, data="123")])
-
-        with pytest.raises(TopicWriterError):
-            await reconnector.write_with_ack_future([PublicMessage(seqno=10, data="123")])
-
-        await reconnector.write_with_ack_future([PublicMessage(seqno=11, data="123")])
-        writer.from_server.put_nowait(self.make_default_ack_message(seq_no=11))
-
-        await reconnector.close(flush=True)
+            for seqnos in ([10, 11], [10, 11, 12], [12]):
+                messages = [PublicMessage(seqno=n, data=str(n)) for n in seqnos]
+                futures = await reconnector.write_with_ack_future(messages)
+                sent = await asyncio.wait_for(writer.from_client.get(), 1)
+                assert sent == [InternalMessage(m) for m in messages]
+                for n in seqnos:
+                    writer.from_server.put_nowait(self.make_default_ack_message(seq_no=n))
+                await asyncio.wait_for(asyncio.gather(*futures), 1)
+            assert writer.from_client.empty()
+        finally:
+            await reconnector.close(flush=False)
 
     @freezegun.freeze_time("2022-01-13 20:50:00", tz_offset=0)
     async def test_auto_created_at(self, default_driver, default_settings, get_stream_writer):
@@ -2654,13 +2655,7 @@ class _CloseRaisesSubWriter(_ControllableSubWriter):
 
 
 class _SeqnoGuardSubWriter(_ControllableSubWriter):
-    """Sub-writer that enforces the real writer's explicit-seqno guard.
-
-    With auto_seqno=False (what the multi-writer always uses) WriterAsyncIO seeds
-    _last_known_seq_no from the server's last_seqno at init and then rejects any message with
-    seq_no <= it -- see _prepare_internal_messages in topic_writer_asyncio.py. The plain fakes
-    accept every seqno, which hides resend bugs on that boundary.
-    """
+    """Fail the test if partition recovery resends an already persisted seqno."""
 
     def __init__(self, driver, settings):
         super().__init__(driver, settings)
@@ -3387,15 +3382,7 @@ class TestTopicWriterMultiAsyncIO:
     async def test_recovery_after_lost_ack_resends_the_remaining_messages(self, auto_seqno):
         """A transient overload plus one ack lost with the stream must not strand the partition.
 
-        The server persisted seqno 1 but its ack never reached us, so the message is still
-        in-flight. _recover_partition resends the whole in-flight set to a fresh sub-writer for
-        the same partition -- whose init reports last_seqno=1, so the real writer rejects seqno 1
-        with "Message seqno is duplicated" before the server ever sees it. The resend loop is a
-        plain `for`, so that exception also skips seqnos 2 and 3, which are never retried and
-        never resolve.
-
-        The comment on _recover_partition assumes the server dedups this retry; the client-side
-        guard fires first, so it never gets the chance.
+        Recovery must skip the persisted seqno 1 and resend seqnos 2 and 3.
         """
         _FAKE_LAST_SEQNO.clear()
         driver = _MultiFakeDescribeDriver([[_multi_partition(0), _multi_partition(1)]])
