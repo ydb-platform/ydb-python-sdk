@@ -27,6 +27,27 @@ async def test_repeated_stop_during_discovery(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("disable_discovery", [False, True])
+async def test_external_stop_timeout_does_not_cancel_other_stop(monkeypatch, disable_discovery):
+    connecting = asyncio.Event()
+    connection_ready = asyncio.get_running_loop().create_future()
+
+    async def wait_for_connection(self, ready_timeout=10):
+        connecting.set()
+        await connection_ready
+
+    monkeypatch.setattr("ydb.aio.connection.Connection.connection_ready", wait_for_connection)
+    driver = Driver(endpoint="localhost:2135", database="/local", disable_discovery=disable_discovery)
+    await asyncio.wait_for(connecting.wait(), timeout=5)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(driver.stop(), timeout=0.05)
+
+    await asyncio.wait_for(driver.stop(timeout=0), timeout=5)
+    assert driver._stopped
+
+
+@pytest.mark.asyncio
 async def test_async_call(endpoint, database):
     driver_config = ydb.DriverConfig(
         endpoint,
