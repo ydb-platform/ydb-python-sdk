@@ -131,11 +131,91 @@ Describe a Topic
     print(description.partitions)
     print(description.consumers)
 
-    # Include partition-level statistics
-    description = driver.topic_client.describe_topic(
-        "/local/my-topic",
-        include_stats=True,
+Check progress with a named consumer
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``describe_consumer`` with ``include_stats=True`` to get both the partition end
+and the consumer's offsets in one request. Choose the call that matches your driver.
+
+**Synchronous:**
+
+.. code-block:: python
+
+    description = driver.topic_client.describe_consumer(
+        "/local/my-topic", "my-consumer", include_stats=True
     )
+
+**Asynchronous:**
+
+.. code-block:: python
+
+    description = await driver.topic_client.describe_consumer(
+        "/local/my-topic", "my-consumer", include_stats=True
+    )
+
+For either driver, check each partition separately. The server can report a
+``last_read_offset`` ahead of what your application has processed because the
+reader buffers messages.
+
+.. code-block:: python
+
+    for partition in description.partitions:
+        stats = partition.partition_stats
+        consumer = partition.partition_consumer_stats
+        if stats is None or consumer is None:
+            print(partition.partition_id, "Statistics unavailable")
+            continue
+        print(
+            partition.partition_id,
+            "end", stats.partition_end,
+            "last read", consumer.last_read_offset,
+            "committed", consumer.committed_offset,
+        )
+
+``partition_end`` is one past the last message offset. The consumer has committed
+all offsets below ``committed_offset``. For example, if a partition contains offsets
+0 through 3 and the consumer has committed 0 and 1, ``partition_end`` is 4 and
+``committed_offset`` is 2. Offsets 2 and 3 are still uncommitted.
+
+Check progress without a named consumer
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``describe_topic`` with ``include_stats=True`` to get each partition's end.
+This call does not return the current position of a particular reader session.
+
+**Synchronous:**
+
+.. code-block:: python
+
+    description = driver.topic_client.describe_topic("/local/my-topic", include_stats=True)
+
+**Asynchronous:**
+
+.. code-block:: python
+
+    description = await driver.topic_client.describe_topic("/local/my-topic", include_stats=True)
+
+After processing messages successfully in order, save the **next** offset for
+each partition. Use saved offsets only for the same topic instance. If you
+recreate a topic at the same path, discard the old offsets.
+
+For example, if you processed through offset 79 in partition 0, save 80.
+An end of 100 means your application is still behind. An end of 80 means it
+has caught up. If the saved offset exceeds the reported end, the comparison
+is unreliable. Both drivers can also report a zero end when the server omits
+partition statistics, so this example treats zero as unknown.
+
+.. code-block:: python
+
+    next_offsets = {0: 80}  # Load the saved offsets for this topic.
+    for partition in description.partitions:
+        stats = partition.partition_stats
+        next_offset = next_offsets.get(partition.partition_id)
+        end = stats.partition_end if stats is not None else None
+        if end in (None, 0) or next_offset is None or next_offset > end:
+            print(partition.partition_id, "Progress unknown")
+            continue
+        print(partition.partition_id, "caught up", next_offset == end)
 
 
 Writing Messages
