@@ -2,6 +2,7 @@
 import abc
 from concurrent import futures
 from dataclasses import dataclass
+from datetime import timedelta
 import ydb
 from abc import abstractmethod
 import logging
@@ -196,6 +197,54 @@ class IndexStatus(enum.IntEnum):
     INDEX_STATUS_UNSPECIFIED = 0
     READY = 1
     BUILDING = 2
+
+
+@enum.unique
+class ChangefeedMode(enum.IntEnum):
+    UNSPECIFIED = 0
+    KEYS_ONLY = 1
+    UPDATES = 2
+    NEW_IMAGE = 3
+    OLD_IMAGE = 4
+    NEW_AND_OLD_IMAGES = 5
+
+
+@enum.unique
+class ChangefeedFormat(enum.IntEnum):
+    UNSPECIFIED = 0
+    JSON = 1
+    DYNAMODB_STREAMS_JSON = 2
+    DEBEZIUM_JSON = 3
+
+
+@enum.unique
+class ChangefeedState(enum.IntEnum):
+    UNSPECIFIED = 0
+    ENABLED = 1
+    DISABLED = 2
+    INITIAL_SCAN = 3
+
+
+@dataclass
+class ChangefeedInitialScanProgress:
+    parts_total: int
+    parts_completed: int
+
+
+@dataclass
+class ChangefeedDescription:
+    """Metadata for a changefeed returned by describe_table()."""
+
+    name: str
+    mode: ChangefeedMode | int
+    format: ChangefeedFormat | int
+    state: ChangefeedState | int
+    virtual_timestamps: bool
+    attributes: dict[str, str]
+    aws_region: str
+    resolved_timestamps_interval: Optional[timedelta]
+    initial_scan_progress: Optional[ChangefeedInitialScanProgress]
+    schema_changes: bool
 
 
 class CachingPolicy(object):
@@ -1626,7 +1675,42 @@ def _make_index_description(index):
     return result
 
 
+def _enum_or_int(enum_type, value):
+    try:
+        return enum_type(value)
+    except ValueError:
+        return value
+
+
+def _make_changefeed_description(feed: _apis.ydb_table.ChangefeedDescription) -> ChangefeedDescription:
+    interval = None
+    if feed.HasField("resolved_timestamps_interval"):
+        interval = feed.resolved_timestamps_interval.ToTimedelta()
+
+    progress = None
+    if feed.HasField("initial_scan_progress"):
+        progress = ChangefeedInitialScanProgress(
+            parts_total=feed.initial_scan_progress.parts_total,
+            parts_completed=feed.initial_scan_progress.parts_completed,
+        )
+
+    return ChangefeedDescription(
+        name=feed.name,
+        mode=_enum_or_int(ChangefeedMode, feed.mode),
+        format=_enum_or_int(ChangefeedFormat, feed.format),
+        state=_enum_or_int(ChangefeedState, feed.state),
+        virtual_timestamps=feed.virtual_timestamps,
+        attributes=dict(feed.attributes),
+        aws_region=feed.aws_region,
+        resolved_timestamps_interval=interval,
+        initial_scan_progress=progress,
+        schema_changes=feed.schema_changes,
+    )
+
+
 class TableSchemeEntry(scheme.SchemeEntry):
+    changefeeds: list[ChangefeedDescription]
+
     def __init__(
         self,
         name,
@@ -1649,6 +1733,7 @@ class TableSchemeEntry(scheme.SchemeEntry):
         storage_settings,
         *args,
         store_type=_apis.ydb_table.STORE_TYPE_UNSPECIFIED,
+        changefeeds=(),
         **kwargs,
     ):
 
@@ -1659,6 +1744,7 @@ class TableSchemeEntry(scheme.SchemeEntry):
         self.primary_key = [pk for pk in primary_key]
         self.columns = [Column(column.name, convert.type_to_native(column.type), column.family) for column in columns]
         self.indexes = [_make_index_description(index) for index in indexes]
+        self.changefeeds = [_make_changefeed_description(feed) for feed in changefeeds]
         self.shard_key_ranges = []
         self.column_families = []
         self.key_bloom_filter = FeatureFlag(key_bloom_filter)

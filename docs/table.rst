@@ -69,7 +69,7 @@ Describing a Table
 ^^^^^^^^^^^^^^^^^^
 
 ``describe_table`` returns a :class:`~ydb.TableSchemeEntry` with column definitions, indexes,
-TTL settings, and partition information:
+changefeeds, TTL settings, and partition information:
 
 .. code-block:: python
 
@@ -80,6 +80,31 @@ TTL settings, and partition information:
 
     for index in entry.indexes:
         print(index.name, index.index_columns)
+
+    for feed in entry.changefeeds:
+        if feed.state == ydb.ChangefeedState.ENABLED:
+            print(feed.name, feed.mode, feed.format)
+
+Both synchronous and asynchronous clients and sessions return a list of
+:class:`~ydb.ChangefeedDescription` objects in server order. The list is empty
+when the server returns no changefeeds. No additional settings are required.
+
+.. code-block:: python
+
+    entry = await aio_driver.table_client.describe_table("/local/users")
+    for feed in entry.changefeeds:
+        progress = feed.initial_scan_progress
+        if progress is not None:
+            print(feed.name, progress.parts_completed, progress.parts_total)
+
+The SDK maps known mode, format, and state codes to :class:`~ydb.ChangefeedMode`,
+:class:`~ydb.ChangefeedFormat`, and :class:`~ydb.ChangefeedState`. Zero maps to
+``UNSPECIFIED`` and unknown codes remain integers. Each feed has its own
+``attributes`` dictionary.
+
+``resolved_timestamps_interval`` is a :class:`datetime.timedelta` with microsecond
+precision. This interval and ``initial_scan_progress`` are ``None`` when omitted
+by the server. An explicit zero interval or zero part counts are preserved.
 
 Pass :class:`~ydb.DescribeTableSettings` to request additional detail:
 

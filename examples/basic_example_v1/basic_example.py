@@ -303,6 +303,8 @@ def describe_table(pool, path, name):
         print("\n> describe table: series")
         for column in result.columns:
             print("column, name:", column.name, ",", str(column.type.item).strip())
+        for feed in result.changefeeds:
+            print(f"changefeed: {feed.name}, mode: {feed.mode!r}, format: {feed.format!r}")
 
     return pool.retry_operation_sync(callee)
 
