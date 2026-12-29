@@ -1,11 +1,11 @@
+import typing
 from dataclasses import dataclass
 from enum import IntEnum
-import typing
 
 if typing.TYPE_CHECKING:
-    from ..v4.protos import ydb_coordination_pb2
+    from ydb._grpc.v4.protos import ydb_coordination_pb2
 else:
-    from ..common.protos import ydb_coordination_pb2
+    from ydb._grpc.common.protos import ydb_coordination_pb2
 
 
 class ConsistencyMode(IntEnum):

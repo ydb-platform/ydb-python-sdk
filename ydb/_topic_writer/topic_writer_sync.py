@@ -6,31 +6,30 @@ import logging
 import threading
 import typing
 from concurrent.futures import Future
-from typing import Union, List, Optional
+from typing import List, Optional, Union
 
-from .._grpc.grpcwrapper.common_utils import SupportedDriverType
+from ydb._grpc.grpcwrapper.common_utils import SupportedDriverType
+from ydb._topic_common.common import (
+    CallFromSyncToAsync,
+    TimeoutType,
+    _get_shared_event_loop,
+)
+from ydb.query.base import TxEvent
+
 from .topic_writer import (
-    PublicWriterSettings,
-    PublicWriterInitInfo,
-    PublicWriteResult,
     Message,
+    PublicWriteResult,
+    PublicWriterInitInfo,
+    PublicWriterSettings,
     TopicWriterClosedError,
 )
-
-from ..query.base import TxEvent
-
 from .topic_writer_asyncio import (
     TxWriterAsyncIO,
     WriterAsyncIO,
 )
-from .._topic_common.common import (
-    _get_shared_event_loop,
-    TimeoutType,
-    CallFromSyncToAsync,
-)
 
 if typing.TYPE_CHECKING:
-    from ..query.transaction import BaseQueryTxContext
+    from ydb.query.transaction import BaseQueryTxContext
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +56,7 @@ class WriterSync:
         self._close_flush = False
         self._close_lock = threading.Lock()
 
-        if eventloop:
-            loop = eventloop
-        else:
-            loop = _get_shared_event_loop()
+        loop = eventloop or _get_shared_event_loop()
 
         self._caller = CallFromSyncToAsync(loop)
 
@@ -107,11 +103,11 @@ class WriterSync:
         try:
             return close_future.result(timeout)
         except concurrent.futures.TimeoutError:
-            raise TimeoutError()
+            raise TimeoutError
 
     def _check_closed(self):
         if self._closed:
-            raise TopicWriterClosedError()
+            raise TopicWriterClosedError
 
     def async_flush(self) -> Future:
         self._check_closed()
@@ -192,10 +188,7 @@ class TxWriterSync(WriterSync):
         self._close_flush = False
         self._close_lock = threading.Lock()
 
-        if eventloop:
-            loop = eventloop
-        else:
-            loop = _get_shared_event_loop()
+        loop = eventloop or _get_shared_event_loop()
 
         self._caller = CallFromSyncToAsync(loop)
 
@@ -208,8 +201,8 @@ class TxWriterSync(WriterSync):
         tx._add_callback(TxEvent.BEFORE_COMMIT, self._on_before_commit, None)
         tx._add_callback(TxEvent.BEFORE_ROLLBACK, self._on_before_rollback, None)
 
-    def _on_before_commit(self, tx: "BaseQueryTxContext"):
+    def _on_before_commit(self, tx: BaseQueryTxContext):
         self.close()
 
-    def _on_before_rollback(self, tx: "BaseQueryTxContext"):
+    def _on_before_rollback(self, tx: BaseQueryTxContext):
         self.close(flush=False)

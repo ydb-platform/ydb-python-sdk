@@ -1,20 +1,18 @@
-# -*- coding: utf-8 -*-
 from __future__ import annotations
 
 import abc
-import threading
-import logging
-from concurrent import futures
 import collections
+import logging
 import random
+import threading
 import time
-from typing import Any, Callable, ContextManager, Dict, Iterable, List, Optional, Set, Tuple, TYPE_CHECKING
-
-from . import connection as connection_impl, issues, resolver, _utilities, tracing
-from .observability.tracing import SpanName, create_ydb_span
 from abc import abstractmethod
+from concurrent import futures
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, Iterable, List, Optional, Set, Tuple
 
+from . import _utilities, connection as connection_impl, issues, resolver, tracing
 from .connection import Connection, EndpointKey
+from .observability.tracing import SpanName, create_ydb_span
 
 if TYPE_CHECKING:
     from .driver import DriverConfig
@@ -25,9 +23,9 @@ logger = logging.getLogger(__name__)
 
 def _discovered_endpoint_maps(
     endpoints: Iterable[resolver.EndpointInfo],
-) -> Tuple[Dict[str, str], Dict[str, Set[int]]]:
-    locations: Dict[str, str] = {}
-    node_ids: Dict[str, Set[int]] = collections.defaultdict(set)
+) -> tuple[dict[str, str], dict[str, set[int]]]:
+    locations: dict[str, str] = {}
+    node_ids: dict[str, set[int]] = collections.defaultdict(set)
     for info in endpoints:
         for address, _ in info.endpoints_with_options():
             locations[address] = info.location
@@ -38,21 +36,21 @@ def _discovered_endpoint_maps(
 class ConnectionsCache:
     lock: ContextManager[Any]
 
-    def __init__(self, use_all_nodes: bool = False, tracer: tracing.Tracer = tracing.Tracer(None)) -> None:
+    def __init__(self, use_all_nodes: bool = False, tracer: tracing.Tracer = tracing.Tracer(None)) -> None:  # noqa: B008 - Keep the shared default tracer.
         self.tracer = tracer
         self.lock = threading.RLock()
         self.connections: collections.OrderedDict[str, Connection] = collections.OrderedDict()
-        self.connections_by_node_id: collections.OrderedDict[Optional[int], Connection] = collections.OrderedDict()
+        self.connections_by_node_id: collections.OrderedDict[int | None, Connection] = collections.OrderedDict()
         self.outdated: collections.OrderedDict[str, Connection] = collections.OrderedDict()
-        self._retiring: Set[Connection] = set()
-        self.subscriptions: Set["futures.Future[None]"] = set()
+        self._retiring: set[Connection] = set()
+        self.subscriptions: set[futures.Future[None]] = set()
         self.preferred: collections.OrderedDict[str, Connection] = collections.OrderedDict()
         self.logger = logging.getLogger(__name__)
         self.use_all_nodes = use_all_nodes
         self.conn_lst_order = (self.connections,) if self.use_all_nodes else (self.preferred, self.connections)
         self._fast_fail_error: Optional[str] = None
-        self.fast_fail_subscriptions: Set["futures.Future[None]"] = set()
-        self._bridge_priorities: Optional[Dict[str, int]] = None
+        self.fast_fail_subscriptions: set[futures.Future[None]] = set()
+        self._bridge_priorities: dict[str, int] | None = None
 
     def set_bridge_priorities(
         self, priorities: Optional[Dict[str, int]], endpoint_locations: Dict[str, str], local_dc: str
@@ -96,9 +94,10 @@ class ConnectionsCache:
             try:
                 endpoint, conn = conn_lst.popitem(last=False)
                 conn_lst[endpoint] = conn
-                return conn
             except KeyError:
                 continue
+            else:
+                return conn
         raise issues.ConnectionLost("Couldn't find valid connection")
 
     def add(self, connection: Optional[Connection], preferred: bool = False) -> bool:
@@ -120,7 +119,7 @@ class ConnectionsCache:
         self._notify_subscriptions(subscriptions, None)
         return True
 
-    def _on_done_callback(self, subscription: "futures.Future[None]") -> Optional["futures.Future[None]"]:
+    def _on_done_callback(self, subscription: futures.Future[None]) -> futures.Future[None] | None:
         """
         A done callback for the subscription future
         :param subscription: A subscription
@@ -217,7 +216,7 @@ class ConnectionsCache:
 
     def add_fast_fail(self) -> "futures.Future[None]":
         with self.lock:
-            subscription: "futures.Future[None]" = futures.Future()
+            subscription: futures.Future[None] = futures.Future()
             if len(self.connections) > 0:
                 subscription.set_result(None)
                 return subscription
@@ -231,7 +230,7 @@ class ConnectionsCache:
 
     def subscribe(self) -> "futures.Future[None]":
         with self.lock:
-            subscription: "futures.Future[None]" = futures.Future()
+            subscription: futures.Future[None] = futures.Future()
             if len(self.connections) > 0:
                 subscription.set_result(None)
                 return subscription
@@ -272,7 +271,7 @@ class Discovery(threading.Thread):
         :param store: A store with endpoints
         :param driver_config: An instance of DriverConfig
         """
-        super(Discovery, self).__init__()
+        super().__init__()
         self.logger = logger.getChild(self.__class__.__name__)
         self._wake_up_event = threading.Event()
         self.daemon = True
@@ -292,7 +291,7 @@ class Discovery(threading.Thread):
         return self._resolver.debug_details()
 
     def _emergency_retry_interval(self) -> float:
-        return (1 + random.random()) * self._base_emergency_retry_interval
+        return (1 + random.random()) * self._base_emergency_retry_interval  # noqa: S311 - Interval jitter.
 
     def notify_disconnected(self) -> None:
         self._resolver.interrupt()
@@ -311,7 +310,7 @@ class Discovery(threading.Thread):
             )
         )
 
-    def execute_discovery(self) -> bool:
+    def execute_discovery(self) -> bool:  # noqa: C901, PLR0912
         if self._driver_config.database is None:
             return self._handle_empty_database()
 
@@ -450,7 +449,6 @@ class IConnectionPool(abc.ABC):
         on discovered endpoints.
         :param driver_config: An instance of DriverConfig
         """
-        pass
 
     @abstractmethod
     def stop(self, timeout: int = 10) -> None:
@@ -459,7 +457,6 @@ class IConnectionPool(abc.ABC):
         :param timeout: A timeout to wait for stop completion
         :return: None
         """
-        pass
 
     @abstractmethod
     def wait(self, timeout: Optional[float] = None, fail_fast: bool = False) -> None:
@@ -476,7 +473,6 @@ class IConnectionPool(abc.ABC):
         Returns debug string about last errors
         :return:
         """
-        pass
 
     @abstractmethod
     def __call__(
@@ -500,7 +496,6 @@ class IConnectionPool(abc.ABC):
         :param wrap_args: And arguments to be passed into wrap_result callable
         :return: A result of computation
         """
-        pass
 
 
 class ConnectionPool(IConnectionPool):
@@ -518,7 +513,7 @@ class ConnectionPool(IConnectionPool):
         self._stopped = False
         self._stop_guard = threading.Lock()
         self._stop_event = threading.Event()
-        self._init_thread: Optional[threading.Thread] = None
+        self._init_thread: threading.Thread | None = None
 
         if driver_config.disable_discovery:
             # If discovery is disabled, establish the initial connection in a

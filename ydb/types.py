@@ -1,19 +1,18 @@
-# -*- coding: utf-8 -*-
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass
 import enum
 import json
-from . import _utilities, _apis
-from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+import struct
 import typing
 import uuid
-import struct
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
 from google.protobuf import struct_pb2
 
-from . import table
+from . import _apis, _utilities, table
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
@@ -23,17 +22,17 @@ else:
 
 
 _SECONDS_IN_DAY = 60 * 60 * 24
-_EPOCH = datetime(1970, 1, 1)
 _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_EPOCH = _EPOCH_UTC.replace(tzinfo=None)
 
 
-def _from_date(x: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings) -> typing.Union[date, int]:
+def _from_date(x: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings) -> date | int:
     if table_client_settings is not None and table_client_settings._native_date_in_result_sets:
         return _EPOCH.date() + timedelta(days=x.uint32_value)
     return x.uint32_value
 
 
-def _to_date(pb: ydb_value_pb2.Value, value: typing.Union[date, datetime, int]) -> None:
+def _to_date(pb: ydb_value_pb2.Value, value: date | datetime | int) -> None:
     if isinstance(value, datetime):
         pb.uint32_value = (value.date() - _EPOCH.date()).days
     elif isinstance(value, date):
@@ -42,27 +41,27 @@ def _to_date(pb: ydb_value_pb2.Value, value: typing.Union[date, datetime, int]) 
         pb.uint32_value = value
 
 
-def _from_date32(x: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings) -> typing.Union[date, int]:
+def _from_date32(x: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings) -> date | int:
     if table_client_settings is not None and table_client_settings._native_date_in_result_sets:
         return _EPOCH.date() + timedelta(days=x.int32_value)
     return x.int32_value
 
 
-def _to_date32(pb: ydb_value_pb2.Value, value: typing.Union[date, int]) -> None:
+def _to_date32(pb: ydb_value_pb2.Value, value: date | int) -> None:
     if isinstance(value, date):
         pb.int32_value = (value - _EPOCH.date()).days
     else:
         pb.int32_value = value
 
 
-def _from_datetime_number(x: int, table_client_settings: table.TableClientSettings) -> typing.Union[int, datetime]:
+def _from_datetime_number(x: int, table_client_settings: table.TableClientSettings) -> int | datetime:
     if table_client_settings is not None and table_client_settings._native_datetime_in_result_sets:
         # x is the raw Unix timestamp (seconds) from uint32_value/int64_value
         return _EPOCH + timedelta(seconds=x)
     return x
 
 
-def _to_datetime(pb: ydb_value_pb2.Value, value: typing.Union[datetime, int]) -> None:
+def _to_datetime(pb: ydb_value_pb2.Value, value: datetime | int) -> None:
     if isinstance(value, datetime):
         epoch = _EPOCH_UTC if value.tzinfo else _EPOCH
         pb.uint32_value = (value - epoch) // timedelta(seconds=1)
@@ -70,7 +69,7 @@ def _to_datetime(pb: ydb_value_pb2.Value, value: typing.Union[datetime, int]) ->
         pb.uint32_value = value
 
 
-def _to_datetime64(pb: ydb_value_pb2.Value, value: typing.Union[datetime, int]) -> None:
+def _to_datetime64(pb: ydb_value_pb2.Value, value: datetime | int) -> None:
     if isinstance(value, datetime):
         epoch = _EPOCH_UTC if value.tzinfo else _EPOCH
         pb.int64_value = (value - epoch) // timedelta(seconds=1)
@@ -81,7 +80,8 @@ def _to_datetime64(pb: ydb_value_pb2.Value, value: typing.Union[datetime, int]) 
 def _tz_name(value: datetime) -> str:
     tz = value.tzinfo
     if not isinstance(tz, ZoneInfo):
-        raise ValueError(f"Tz types require a datetime whose tzinfo is a zoneinfo.ZoneInfo, got {tz!r}")
+        error_message = f"Tz types require a datetime whose tzinfo is a zoneinfo.ZoneInfo, got {tz!r}"
+        raise ValueError(error_message)
     return tz.key
 
 
@@ -95,43 +95,43 @@ def _parse_tz(value: str) -> datetime:
         naive = datetime.fromisoformat(wall_clock)
     else:
         parsed_date = date.fromisoformat(wall_clock)
-        naive = datetime(parsed_date.year, parsed_date.month, parsed_date.day)
+        naive = datetime.combine(parsed_date, datetime.min.time())
     return naive.replace(tzinfo=tz)
 
 
-def _from_tz_date(x: str, table_client_settings: table.TableClientSettings) -> typing.Union[datetime, str]:
+def _from_tz_date(x: str, table_client_settings: table.TableClientSettings) -> datetime | str:
     if table_client_settings is not None and table_client_settings._native_date_in_result_sets:
         return _parse_tz(x)
     return x
 
 
-def _to_tz_date(pb: ydb_value_pb2.Value, value: typing.Union[datetime, str]) -> None:
+def _to_tz_date(pb: ydb_value_pb2.Value, value: datetime | str) -> None:
     if isinstance(value, datetime):
         pb.text_value = value.strftime("%Y-%m-%d") + "," + _tz_name(value)
     else:
         pb.text_value = value
 
 
-def _from_tz_datetime(x: str, table_client_settings: table.TableClientSettings) -> typing.Union[datetime, str]:
+def _from_tz_datetime(x: str, table_client_settings: table.TableClientSettings) -> datetime | str:
     if table_client_settings is not None and table_client_settings._native_datetime_in_result_sets:
         return _parse_tz(x)
     return x
 
 
-def _to_tz_datetime(pb: ydb_value_pb2.Value, value: typing.Union[datetime, str]) -> None:
+def _to_tz_datetime(pb: ydb_value_pb2.Value, value: datetime | str) -> None:
     if isinstance(value, datetime):
         pb.text_value = value.strftime("%Y-%m-%dT%H:%M:%S") + "," + _tz_name(value)
     else:
         pb.text_value = value
 
 
-def _from_tz_timestamp(x: str, table_client_settings: table.TableClientSettings) -> typing.Union[datetime, str]:
+def _from_tz_timestamp(x: str, table_client_settings: table.TableClientSettings) -> datetime | str:
     if table_client_settings is not None and table_client_settings._native_timestamp_in_result_sets:
         return _parse_tz(x)
     return x
 
 
-def _to_tz_timestamp(pb: ydb_value_pb2.Value, value: typing.Union[datetime, str]) -> None:
+def _to_tz_timestamp(pb: ydb_value_pb2.Value, value: datetime | str) -> None:
     if isinstance(value, datetime):
         # isoformat() matches YDB's canonical form: 6-digit microseconds when
         # non-zero, omitted when zero (YDB strips a trailing ".000000").
@@ -140,7 +140,7 @@ def _to_tz_timestamp(pb: ydb_value_pb2.Value, value: typing.Union[datetime, str]
         pb.text_value = value
 
 
-def _from_json(x: typing.Union[str, bytearray, bytes], table_client_settings: table.TableClientSettings) -> typing.Any:
+def _from_json(x: str | bytearray | bytes, table_client_settings: table.TableClientSettings) -> typing.Any:
     if table_client_settings is not None and table_client_settings._native_json_in_result_sets:
         return json.loads(x)
     return x
@@ -159,35 +159,28 @@ def _timedelta_to_microseconds(value: timedelta) -> int:
     return (value.days * _SECONDS_IN_DAY + value.seconds) * 1000000 + value.microseconds
 
 
-def _from_interval(
-    value_pb: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings
-) -> typing.Union[timedelta, int]:
+def _from_interval(value_pb: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings) -> timedelta | int:
     if table_client_settings is not None and table_client_settings._native_interval_in_result_sets:
         return timedelta(microseconds=value_pb.int64_value)
     return value_pb.int64_value
 
 
-def _to_interval(pb: ydb_value_pb2.Value, value: typing.Union[timedelta, int]) -> None:
+def _to_interval(pb: ydb_value_pb2.Value, value: timedelta | int) -> None:
     if isinstance(value, timedelta):
         pb.int64_value = _timedelta_to_microseconds(value)
     else:
         pb.int64_value = value
 
 
-def _from_timestamp(
-    value_pb: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings
-) -> typing.Union[datetime, int]:
+def _from_timestamp(value_pb: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings) -> datetime | int:
     if table_client_settings is not None and table_client_settings._native_timestamp_in_result_sets:
         return _EPOCH + timedelta(microseconds=value_pb.uint64_value)
     return value_pb.uint64_value
 
 
-def _to_timestamp(pb: ydb_value_pb2.Value, value: typing.Union[datetime, int]) -> None:
+def _to_timestamp(pb: ydb_value_pb2.Value, value: datetime | int) -> None:
     if isinstance(value, datetime):
-        if value.tzinfo:
-            epoch = _EPOCH_UTC
-        else:
-            epoch = _EPOCH
+        epoch = _EPOCH_UTC if value.tzinfo else _EPOCH
         pb.uint64_value = _timedelta_to_microseconds(value - epoch)
     else:
         pb.uint64_value = value
@@ -195,18 +188,15 @@ def _to_timestamp(pb: ydb_value_pb2.Value, value: typing.Union[datetime, int]) -
 
 def _from_timestamp64(
     value_pb: ydb_value_pb2.Value, table_client_settings: table.TableClientSettings
-) -> typing.Union[datetime, int]:
+) -> datetime | int:
     if table_client_settings is not None and table_client_settings._native_timestamp_in_result_sets:
         return _EPOCH + timedelta(microseconds=value_pb.int64_value)
     return value_pb.int64_value
 
 
-def _to_timestamp64(pb: ydb_value_pb2.Value, value: typing.Union[datetime, int]) -> None:
+def _to_timestamp64(pb: ydb_value_pb2.Value, value: datetime | int) -> None:
     if isinstance(value, datetime):
-        if value.tzinfo:
-            epoch = _EPOCH_UTC
-        else:
-            epoch = _EPOCH
+        epoch = _EPOCH_UTC if value.tzinfo else _EPOCH
         pb.int64_value = _timedelta_to_microseconds(value - epoch)
     else:
         pb.int64_value = value
@@ -359,7 +349,7 @@ class PrimitiveType(enum.Enum):
         return _apis.ydb_value.Type(type_id=self._idn_)
 
 
-class DataQuery(object):
+class DataQuery:
     __slots__ = ("yql_text", "parameters_types", "name")
 
     def __init__(
@@ -384,7 +374,6 @@ class AbstractTypeBuilder(abc.ABC):
         Returns protocol buffer representation of a type
         :return: A protocol buffer representation
         """
-        pass
 
 
 class DecimalType(AbstractTypeBuilder):
@@ -427,7 +416,7 @@ class DecimalType(AbstractTypeBuilder):
         Returns string representation of a type
         :return: A string representation
         """
-        return "Decimal(%d,%d)" % (self._precision, self._scale)
+        return f"Decimal({int(self._precision)},{int(self._scale)})"
 
 
 class NullType(AbstractTypeBuilder):
@@ -452,7 +441,7 @@ class OptionalType(AbstractTypeBuilder):
         Represents optional type that wraps inner type
         :param optional_type: An instance of an inner type
         """
-        self._repr = "%s?" % str(optional_type)
+        self._repr = f"{optional_type!s}?"
         self._proto = _apis.ydb_value.Type()
         self._item = optional_type
         self._proto.optional_type.MergeFrom(_apis.ydb_value.OptionalType(item=optional_type.proto))
@@ -485,7 +474,7 @@ class ListType(AbstractTypeBuilder):
         """
         :param list_type: List item type builder
         """
-        self._repr = "List<%s>" % str(list_type)
+        self._repr = f"List<{list_type!s}>"
         self._item = list_type
         self._proto = _apis.ydb_value.Type(list_type=_apis.ydb_value.ListType(item=list_type.proto))
 
@@ -517,7 +506,7 @@ class DictType(AbstractTypeBuilder):
         :param key_type: Key type builder
         :param payload_type: Payload type builder
         """
-        self._repr = "Dict<%s,%s>" % (str(key_type), str(payload_type))
+        self._repr = f"Dict<{key_type!s},{payload_type!s}>"
         self.__key = key_type
         self.__payload = payload_type
         self._proto = _apis.ydb_value.Type(
@@ -553,7 +542,7 @@ class SetType(AbstractTypeBuilder):
         """
         :param key_type: Key type builder
         """
-        self._repr = "Set<%s>" % (str(key_type))
+        self._repr = f"Set<{key_type!s}>"
         self._proto = _apis.ydb_value.Type(
             dict_type=_apis.ydb_value.DictType(
                 key=key_type.proto,
@@ -591,7 +580,7 @@ class TupleType(AbstractTypeBuilder):
         return self.__proto
 
     def __str__(self) -> str:
-        return "Tuple<%s>" % ",".join(self.__elements_repr)
+        return f"Tuple<{','.join(self.__elements_repr)!s}>"
 
 
 class StructType(AbstractTypeBuilder):
@@ -607,7 +596,7 @@ class StructType(AbstractTypeBuilder):
         :param member_type:
         :return:
         """
-        self.__members_repr.append("%s:%s" % (name, str(member_type)))
+        self.__members_repr.append(f"{name!s}:{member_type!s}")
         member = self.__proto.struct_type.members.add()
         member.name = name
         member.type.MergeFrom(member_type.proto)
@@ -618,7 +607,7 @@ class StructType(AbstractTypeBuilder):
         return self.__proto
 
     def __str__(self) -> str:
-        return "Struct<%s>" % ",".join(self.__members_repr)
+        return f"Struct<{','.join(self.__members_repr)!s}>"
 
 
 class BulkUpsertColumns(AbstractTypeBuilder):
@@ -635,7 +624,7 @@ class BulkUpsertColumns(AbstractTypeBuilder):
         :param name: A column name
         :param column_type: A column type
         """
-        self.__columns_repr.append("%s:%s" % (name, column_type))
+        self.__columns_repr.append(f"{name!s}:{column_type!s}")
         column = self.__proto.struct_type.members.add()
         column.name = name
         column.type.MergeFrom(column_type.proto)
@@ -646,7 +635,7 @@ class BulkUpsertColumns(AbstractTypeBuilder):
         return self.__proto
 
     def __str__(self) -> str:
-        return "BulkUpsertColumns<%s>" % ",".join(self.__columns_repr)
+        return f"BulkUpsertColumns<{','.join(self.__columns_repr)!s}>"
 
 
 @dataclass

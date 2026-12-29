@@ -1,19 +1,20 @@
 import asyncio
+
 import ydb
 
 
-async def main():
+async def main():  # noqa: C901, PLR0915
     driver_config = ydb.DriverConfig(
         endpoint="grpc://localhost:2136",
         database="/local",
-        # credentials=ydb.credentials_from_env_variables(),
-        # root_certificates=ydb.load_ydb_root_certificate(),
+        # For authenticated connections, pass credentials from ydb.credentials_from_env_variables().
+        # For TLS, pass root certificates from ydb.load_ydb_root_certificate().
     )
     try:
         driver = ydb.aio.Driver(driver_config)
         await driver.wait(timeout=5)
-    except TimeoutError:
-        raise RuntimeError("Connect failed to YDB")
+    except TimeoutError as exc:
+        raise RuntimeError("Connect failed to YDB") from exc
 
     pool = ydb.aio.QuerySessionPool(driver)
 
@@ -35,7 +36,7 @@ async def main():
         print("BEFORE ACTION")
         async with await session.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
             async for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
         print("=" * 50)
         print("INSERT WITH COMMIT TX")
@@ -48,7 +49,7 @@ async def main():
 
             async with await tx.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
                 async for result_set in results:
-                    print(f"rows: {str(result_set.rows)}")
+                    print(f"rows: {result_set.rows!s}")
 
             await tx.commit()
 
@@ -62,7 +63,7 @@ async def main():
 
         async with await session.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
             async for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
         print("=" * 50)
         print("INSERT WITH ROLLBACK TX")
@@ -75,7 +76,7 @@ async def main():
 
             async with await tx.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
                 async for result_set in results:
-                    print(f"rows: {str(result_set.rows)}")
+                    print(f"rows: {result_set.rows!s}")
 
             await tx.rollback()
 
@@ -84,7 +85,7 @@ async def main():
 
         async with await session.execute("SELECT COUNT(*) AS rows_count FROM example") as results:
             async for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
     await pool.retry_operation_async(callee)
 
@@ -111,7 +112,7 @@ async def main():
                 commit_tx=True,
             ) as results:
                 async for result_set in results:
-                    print(f"rows: {str(result_set.rows)}")
+                    print(f"rows: {result_set.rows!s}")
 
         print("=" * 50)
         print("Check typed parameters as tuple pair")
@@ -125,7 +126,7 @@ async def main():
             commit_tx=True,
         ) as results:
             async for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
         print("=" * 50)
         print("Check typed parameters as ydb.TypedValue")
@@ -139,7 +140,7 @@ async def main():
             commit_tx=True,
         ) as results:
             async for result_set in results:
-                print(f"rows: {str(result_set.rows)}")
+                print(f"rows: {result_set.rows!s}")
 
     await pool.retry_operation_async(callee)
 

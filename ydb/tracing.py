@@ -1,7 +1,7 @@
-from enum import IntEnum
 import functools
-from typing import Any, Callable, Dict, Optional, Type
+from enum import IntEnum
 from types import TracebackType
+from typing import Any, Callable, Dict, Optional, Type as Type
 
 
 class TraceLevel(IntEnum):
@@ -37,7 +37,7 @@ class _TracingCtx:
         """
         return self._enabled
 
-    def trace(self, tags: Dict[str, Any], trace_level: TraceLevel = TraceLevel.INFO) -> None:
+    def trace(self, tags: dict[str, Any], trace_level: TraceLevel = TraceLevel.INFO) -> None:
         """
         Add tags to current span
 
@@ -53,9 +53,9 @@ class _TracingCtx:
 
     def __exit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc_val: Optional[BaseException],
-        exc_tb: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
     ) -> None:
         if not self.enabled:
             return
@@ -104,10 +104,10 @@ class Tracer:
         :param opentracing.Tracer tracer: opentracing.Tracer implementation. If None - tracing not enabled
         """
         self._open_tracer: Any = tracer
-        self._pre_tags: Dict[str, Any] = {}
-        self._post_tags_ok: Dict[str, Any] = {}
-        self._post_tags_err: Dict[str, Any] = {}
-        self._on_err: Callable[..., None] = lambda *args, **kwargs: None
+        self._pre_tags: dict[str, Any] = {}
+        self._post_tags_ok: dict[str, Any] = {}
+        self._post_tags_err: dict[str, Any] = {}
+        self._on_err: Callable[..., None] = lambda *_args, **_kwargs: None
         self._verbose_level: TraceLevel = TraceLevel.NONE
 
     @property
@@ -184,9 +184,9 @@ class Tracer:
 
 def _default_on_error_callback(
     ctx: _TracingCtx,
-    exc_type: Optional[Type[BaseException]],
-    exc_val: Optional[BaseException],
-    exc_tb: Optional[TracebackType],
+    exc_type: type[BaseException] | None,
+    exc_val: BaseException | None,
+    exc_tb: TracebackType | None,
 ) -> None:
     ctx.trace(
         {

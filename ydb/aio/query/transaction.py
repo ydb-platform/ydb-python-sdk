@@ -1,22 +1,24 @@
 import logging
 from typing import (
-    Optional,
     TYPE_CHECKING,
+    Optional,
 )
 
-from .base import AsyncResponseContextIterator
-from ... import issues
-from ...settings import BaseRequestSettings
-from ...query import base
-from ...query.transaction import (
+from ydb import issues
+from ydb.observability.tracing import SpanName, create_ydb_span, span_finish_callback
+from ydb.query import base
+from ydb.query.transaction import (
     BaseQueryTxContext,
     QueryTxStateEnum,
 )
-from ...observability.tracing import SpanName, create_ydb_span, span_finish_callback
+from ydb.settings import BaseRequestSettings
+
+from .base import AsyncResponseContextIterator
 
 if TYPE_CHECKING:
+    from ydb.aio.driver import Driver as AsyncDriver
+
     from .session import QuerySession
-    from ...aio.driver import Driver as AsyncDriver
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +130,7 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
                 await self._execute_callbacks_async(base.TxEvent.AFTER_COMMIT, exc=None)
             except BaseException as e:
                 await self._execute_callbacks_async(base.TxEvent.AFTER_COMMIT, exc=e)
-                raise e
+                raise
 
     async def rollback(self, settings: Optional[BaseRequestSettings] = None) -> None:
         """Calls rollback on a transaction if it is open otherwise is no-op. If transaction execution
@@ -161,7 +163,7 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
                 await self._execute_callbacks_async(base.TxEvent.AFTER_ROLLBACK, exc=None)
             except BaseException as e:
                 await self._execute_callbacks_async(base.TxEvent.AFTER_ROLLBACK, exc=e)
-                raise e
+                raise
 
     async def execute(
         self,

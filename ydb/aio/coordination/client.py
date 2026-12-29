@@ -1,17 +1,18 @@
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
-from ..._grpc.grpcwrapper.ydb_coordination import (
+from ydb._grpc.grpcwrapper.ydb_coordination import (
+    AlterNodeRequest,
     CreateNodeRequest,
     DescribeNodeRequest,
-    AlterNodeRequest,
     DropNodeRequest,
 )
-from ..._grpc.grpcwrapper.ydb_coordination_public_types import NodeConfig
-from ...coordination.base import BaseCoordinationClient
+from ydb._grpc.grpcwrapper.ydb_coordination_public_types import NodeConfig
+from ydb.coordination.base import BaseCoordinationClient
+
 from .session import CoordinationSession
 
 if TYPE_CHECKING:
-    from ..driver import Driver as AsyncDriver  # noqa: F401
+    from ydb.aio.driver import Driver as AsyncDriver  # noqa: F401
 
 
 class CoordinationClient(BaseCoordinationClient["AsyncDriver"]):

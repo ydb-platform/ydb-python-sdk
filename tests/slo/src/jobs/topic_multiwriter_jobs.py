@@ -72,7 +72,7 @@ class TopicMultiWriterJobManager(TopicJobManager):
 
         # Sequence numbers live across writer recreations so the reader never sees a stream
         # restart, exactly as in the single-partition workload.
-        seqno = {key: 1 for key in keys}
+        seqno = dict.fromkeys(keys, 1)
         next_key = 0
 
         while time.time() - start_time < self.args.time:

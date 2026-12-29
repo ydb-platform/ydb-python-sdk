@@ -1,4 +1,4 @@
-from .driver import Driver  # noqa
-from .table import SessionPool, retry_operation  # noqa
-from .query import QuerySessionPool, QuerySession, QueryTxContext  # noqa
-from .coordination import CoordinationClient  # noqa
+from .driver import Driver as Driver
+from .table import SessionPool as SessionPool, retry_operation as retry_operation
+from .query import QuerySessionPool as QuerySessionPool, QuerySession as QuerySession, QueryTxContext as QueryTxContext
+from .coordination import CoordinationClient as CoordinationClient

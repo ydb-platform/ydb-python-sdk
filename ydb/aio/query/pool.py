@@ -4,28 +4,26 @@ import asyncio
 import logging
 from collections import deque
 from typing import (
-    Callable,
-    Optional,
-    List,
-    Dict,
     Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
     Union,
+)
+
+from ydb import convert, issues
+from ydb._grpc.grpcwrapper import common_utils, ydb_query_public_types as _ydb_query_public
+from ydb.observability.metrics import create_query_session_pool_metrics
+from ydb.query.base import BaseQueryTxMode, QueryClientSettings, QueryExplainResultFormat
+from ydb.retries import (
+    RetrySettings,
+    retry_operation_async,
 )
 
 from .session import (
     QuerySession,
 )
-from ...retries import (
-    RetrySettings,
-    retry_operation_async,
-)
-from ...query.base import BaseQueryTxMode, QueryExplainResultFormat
-from ...query.base import QueryClientSettings
-from ... import convert
-from ... import issues
-from ...observability.metrics import create_query_session_pool_metrics
-from ..._grpc.grpcwrapper import common_utils
-from ..._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +63,7 @@ class QuerySessionPool:
         self._metrics.attach(session)
         with self._metrics.measure_create():
             await session.create()
-        logger.debug(f"New session was created for pool. Session id: {session.session_id}")
+        logger.debug("New session was created for pool. Session id: %s", session.session_id)
         return session
 
     def _wake_next(self) -> None:
@@ -74,7 +72,7 @@ class QuerySessionPool:
             self._notified_waiters += 1
             self._waiters.popleft().set_result(None)
 
-    async def _wait_for_capacity(self, timeout: Optional[float]) -> None:
+    async def _wait_for_capacity(self, timeout: float | None) -> None:
         loop = asyncio.get_running_loop()
         deadline = None if timeout is None else loop.time() + timeout
         waiter = loop.create_future()
@@ -121,13 +119,12 @@ class QuerySessionPool:
             session = self._queue.get_nowait()
             if session.is_active:
                 self._metrics.on_acquired(session)
-                logger.debug(f"Acquired active session from queue: {session.session_id}")
+                logger.debug("Acquired active session from queue: %s", session.session_id)
                 return session
-            else:
-                self._current_size -= 1
-                logger.debug(f"Acquired dead session from queue: {session.session_id}")
+            self._current_size -= 1
+            logger.debug("Acquired dead session from queue: %s", session.session_id)
 
-        logger.debug(f"Session pool is not large enough: {self._current_size} < {self._size}, will create new one.")
+        logger.debug("Session pool is not large enough: %s < %s, will create new one.", self._current_size, self._size)
 
         self._current_size += 1
         try:
@@ -197,7 +194,7 @@ class QuerySessionPool:
         :return: Result sets or exception in case of execution errors.
         """
 
-        tx_mode = tx_mode if tx_mode else _ydb_query_public.QuerySerializableReadWrite()
+        tx_mode = tx_mode or _ydb_query_public.QuerySerializableReadWrite()
         retry_settings = RetrySettings() if retry_settings is None else retry_settings
 
         async def wrapped_callee():

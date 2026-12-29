@@ -1,11 +1,10 @@
-# -*- coding: utf-8 -*-
 import os
 
 import ydb
 
 
-class School(object):
-    __slots__ = ("city", "number", "address")
+class School:
+    __slots__ = ("address", "city", "number")
 
     def __init__(self, city, number, address):
         self.city = city
@@ -43,7 +42,7 @@ def create_table(session, path):
 
 
 def fill_table(session, path):
-    query = """
+    query = f"""
     PRAGMA TablePathPrefix("{path}");
 
     DECLARE $schoolsData AS List<Struct<
@@ -57,7 +56,7 @@ def fill_table(session, path):
         number,
         address
     FROM AS_TABLE($schoolsData);
-    """.format(path=path)
+    """
     prepared_query = session.prepare(query)
     session.transaction(ydb.SerializableReadWrite()).execute(
         prepared_query,
@@ -74,7 +73,7 @@ def is_directory_exists(driver, path):
 
 
 def ensure_path_exists(driver, database, path):
-    paths_to_create = list()
+    paths_to_create = []
     path = path.rstrip("/")
     while path != "":
         full_path = os.path.join(database, path)
