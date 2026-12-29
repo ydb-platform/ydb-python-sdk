@@ -95,6 +95,21 @@ class TestPartitionSession:
     async def test_ack_notify_counts_offset_advance_without_waiters(self, session):
         assert session.ack_notify(session.committed_offset + 2) == 2
 
+    async def test_ack_notify_skips_cancelled_waiter(self, session):
+        offset = session.committed_offset + 1
+        cancelled = session.add_waiter(offset)
+        cancelled.future.cancel()
+        retry = session.add_waiter(offset)
+        later = session.add_waiter(offset + 1)
+
+        assert session.ack_notify(offset) == 1
+        assert cancelled.future.cancelled()
+        assert retry.future.result() is None
+        assert not later.future.done()
+
+        assert session.ack_notify(offset + 1) == 1
+        assert later.future.result() is None
+
     # noinspection PyTypeChecker
     @pytest.mark.parametrize(
         "original,add,is_done,result",
