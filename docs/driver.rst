@@ -274,6 +274,9 @@ Picks up credentials from the instance metadata service when running inside Yand
 
     credentials = ydb.iam.MetadataUrlCredentials()
 
+The `Cloud Functions URL shortener <https://github.com/ydb-platform/ydb-python-sdk/tree/main/examples/cloud-function-trivial-example>`__
+uses metadata credentials and shares a driver with discovery disabled across invocations.
+
 OAuth 2.0 Token Exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
