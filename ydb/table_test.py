@@ -995,6 +995,33 @@ def test_decimal_read_representation(amount, expected):
     assert str(convert.to_native_value(value)) == expected
 
 
+def test_decode_empty_list_without_item_type():
+    value = _apis.ydb_value.TypedValue()
+    value.type.empty_list_type = 0
+    assert convert.to_native_value(value) == []
+
+
+def test_decode_nested_lists_with_optional_items():
+    schema = types.ListType(types.ListType(types.OptionalType(types.PrimitiveType.Int64)))
+    values = [[0, None, -1], [], [None, 42]]
+    encoded = convert.to_typed_value_from_native(schema.proto, values)
+    assert convert.to_native_value(encoded) == values
+
+
+@pytest.mark.parametrize("factory", [convert.ResultSet.from_message, convert.ResultSet.lazy_from_message])
+def test_list_items_use_result_set_json_settings(factory):
+    message = _apis.ydb_value.ResultSet()
+    column = message.columns.add(name="docs")
+    column.type.CopyFrom(types.ListType(types.PrimitiveType.Json).proto)
+    docs = message.rows.add().items.add()
+    docs.items.add(text_value='{"id": 1}')
+    docs.items.add(text_value="false")
+
+    settings = TableClientSettings().with_native_json_in_result_sets(True)
+    assert next(iter(factory(message, settings).rows)).docs == [{"id": 1}, False]
+    assert next(iter(factory(message).rows)).docs == ['{"id": 1}', "false"]
+
+
 def test_dict_serialization_preserves_falsy_payloads_and_set_values():
     optional_int = types.OptionalType(types.PrimitiveType.Int64)
     dict_type = types.DictType(types.PrimitiveType.Utf8, optional_int)
