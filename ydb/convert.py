@@ -89,10 +89,13 @@ def _pb_to_optional(type_pb, value_pb, table_client_settings):
 
 
 def _pb_to_list(type_pb, value_pb, table_client_settings):
-    return [
-        _to_native_value(type_pb.list_type.item, value_proto_item, table_client_settings)
-        for value_proto_item in value_pb.items
-    ]
+    items = value_pb.items
+    if not items:
+        return []
+
+    item_type = type_pb.list_type.item
+    item_parser = _to_native_map.get(item_type.WhichOneof("type"))
+    return [item_parser(item_type, item, table_client_settings) for item in items]
 
 
 def _pb_to_tuple(type_pb, value_pb, table_client_settings):
