@@ -1,10 +1,11 @@
-import pytest
-import ydb
-
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import pytest
+
+import ydb
 
 
 @pytest.mark.parametrize(
@@ -221,8 +222,9 @@ def test_tz_conversion_fallbacks():
     # Edge branches a real-server round-trip never reaches: an unresolvable zone
     # name is passed through as raw text on read, and a non-ZoneInfo tzinfo is
     # rejected on write.
-    from ydb.types import _parse_tz
     from ydb._grpc.common.protos import ydb_value_pb2
+
+    from ydb.types import _parse_tz
 
     # an unresolvable zone raises rather than silently returning the raw text
     with pytest.raises(ZoneInfoNotFoundError):

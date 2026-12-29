@@ -8,38 +8,38 @@ import datetime
 import functools
 import logging
 import typing
+from dataclasses import dataclass
 from typing import (
-    Optional,
     Any,
-    Iterator,
     AsyncIterator,
     Callable,
-    Iterable,
-    Union,
     Generic,
+    Iterable,
+    Iterator,
+    Optional,
     TypeVar,
+    Union,
     cast,
 )
-from dataclasses import dataclass
 
 import grpc
-from google.protobuf.message import Message
 from google.protobuf.duration_pb2 import Duration as ProtoDuration
+from google.protobuf.message import Message
 from google.protobuf.timestamp_pb2 import Timestamp as ProtoTimeStamp
 
-from ..._typing import SupportedDriverType
+from ydb._typing import SupportedDriverType
 
 # Workaround for good IDE and universal for runtime
 if typing.TYPE_CHECKING:
-    from ..v4.protos import ydb_topic_pb2, ydb_issue_message_pb2
-    from ...driver import Driver as SyncDriver
-    from ...aio.driver import Driver as AsyncDriver
+    from ydb._grpc.v4.protos import ydb_issue_message_pb2, ydb_topic_pb2
+    from ydb.aio.driver import Driver as AsyncDriver
+    from ydb.driver import Driver as SyncDriver
 else:
-    from ..common.protos import ydb_topic_pb2, ydb_issue_message_pb2
+    from ydb._grpc.common.protos import ydb_issue_message_pb2, ydb_topic_pb2
 
-from ... import issues, connection
-from ...settings import BaseRequestSettings
-from ..._constants import DEFAULT_LONG_STREAM_TIMEOUT
+from ydb import connection, issues
+from ydb._constants import DEFAULT_LONG_STREAM_TIMEOUT
+from ydb.settings import BaseRequestSettings
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class QueueToIteratorAsyncIO:
     async def __anext__(self):
         item = await self._queue.get()
         if item is _stop_grpc_connection_marker:
-            raise StopAsyncIteration()
+            raise StopAsyncIteration
         return item
 
 
@@ -121,7 +121,7 @@ class AsyncQueueToSyncIteratorAsyncIO:
     def __next__(self):
         item = asyncio.run_coroutine_threadsafe(self._queue.get(), self._loop).result()
         if item is _stop_grpc_connection_marker:
-            raise StopIteration()
+            raise StopIteration
         return item
 
 
@@ -135,10 +135,9 @@ class SyncToAsyncIterator:
 
     async def __anext__(self):
         try:
-            res = await to_thread(self._sync_iterator.__next__, executor=self._executor)
-            return res
+            return await to_thread(self._sync_iterator.__next__, executor=self._executor)
         except StopIteration:
-            raise StopAsyncIteration()
+            raise StopAsyncIteration
 
 
 class IGrpcWrapperAsyncIO(abc.ABC):
@@ -203,7 +202,7 @@ class GrpcWrapperAsyncIO(IGrpcWrapperAsyncIO):
         if self._wait_executor:
             self._wait_executor.shutdown(wait)
 
-    async def _start_asyncio_driver(self, driver: "AsyncDriver", stub: Any, method: str) -> None:
+    async def _start_asyncio_driver(self, driver: AsyncDriver, stub: Any, method: str) -> None:
         requests_iterator = QueueToIteratorAsyncIO(self.from_client_grpc)
         stream_call = await driver(
             requests_iterator,
@@ -214,7 +213,7 @@ class GrpcWrapperAsyncIO(IGrpcWrapperAsyncIO):
         self._stream_call = stream_call
         self.from_server_grpc = stream_call.__aiter__()
 
-    async def _start_sync_driver(self, driver: "SyncDriver", stub: Any, method: str) -> None:
+    async def _start_sync_driver(self, driver: SyncDriver, stub: Any, method: str) -> None:
         requests_iterator = AsyncQueueToSyncIteratorAsyncIO(self.from_client_grpc)
         self._wait_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
@@ -230,7 +229,7 @@ class GrpcWrapperAsyncIO(IGrpcWrapperAsyncIO):
         self.from_server_grpc = SyncToAsyncIterator(stream_call.__iter__(), self._wait_executor)
 
     async def receive(self, timeout: Optional[int] = None, is_coordination_calls: bool = False) -> Any:
-        # todo handle grpc exceptions and convert it to internal exceptions
+        # TODO: handle grpc exceptions and convert it to internal exceptions
         try:
             if timeout is None:
                 grpc_message = await self.from_server_grpc.__anext__()
@@ -250,12 +249,10 @@ class GrpcWrapperAsyncIO(IGrpcWrapperAsyncIO):
         if self._connection_state != "has_received_messages":
             self._connection_state = "has_received_messages"
 
-        # print("rekby, grpc, received", grpc_message)
         return self.convert_server_grpc_to_wrapper(grpc_message)
 
     def write(self, wrap_message: Union[IToProto, Message]) -> None:
         grpc_message = wrap_message if isinstance(wrap_message, Message) else wrap_message.to_proto()
-        # print("rekby, grpc, send", grpc_message)
         self.from_client_grpc.put_nowait(grpc_message)
 
 
@@ -284,32 +281,28 @@ class ServerStatus(
 
     @staticmethod
     def from_proto(
-        msg: Union[
-            ydb_topic_pb2.StreamReadMessage.FromServer,
-            ydb_topic_pb2.StreamWriteMessage.FromServer,
-        ],
-    ) -> "ServerStatus":
+        msg: ydb_topic_pb2.StreamReadMessage.FromServer | ydb_topic_pb2.StreamWriteMessage.FromServer,
+    ) -> ServerStatus:
         return ServerStatus(msg.status, msg.issues)
 
     def is_success(self) -> bool:
         return self.status == issues.StatusCode.SUCCESS
 
     @classmethod
-    def issue_to_str(cls, issue: ydb_issue_message_pb2.IssueMessage):
-        res = """code: %s message: "%s" """ % (issue.issue_code, issue.message)
+    def issue_to_str(cls, issue: ydb_issue_message_pb2.IssueMessage) -> str:
+        res = f'code: {issue.issue_code!s} message: "{issue.message!s}" '
         if len(issue.issues) > 0:
             d = ", "
             res += d + d.join(str(sub_issue) for sub_issue in issue.issues)
         return res
 
 
-def callback_from_asyncio(callback: Callable[[], Any]) -> Union[asyncio.Future[Any], asyncio.Task[Any]]:
+def callback_from_asyncio(callback: Callable[[], Any]) -> asyncio.Future[Any] | asyncio.Task[Any]:
     loop = asyncio.get_running_loop()
 
     if asyncio.iscoroutinefunction(callback):
         return loop.create_task(callback())
-    else:
-        return loop.run_in_executor(None, callback)
+    return loop.run_in_executor(None, callback)
 
 
 async def to_thread(func, *args, executor: Optional[concurrent.futures.Executor], **kwargs):
@@ -331,7 +324,7 @@ async def to_thread(func, *args, executor: Optional[concurrent.futures.Executor]
     return await loop.run_in_executor(executor, func_call)
 
 
-def proto_duration_from_timedelta(t: Optional[datetime.timedelta]) -> Optional[ProtoDuration]:
+def proto_duration_from_timedelta(t: datetime.timedelta | None) -> ProtoDuration | None:
     if t is None:
         return None
 
@@ -340,7 +333,7 @@ def proto_duration_from_timedelta(t: Optional[datetime.timedelta]) -> Optional[P
     return res
 
 
-def proto_timestamp_from_datetime(t: Optional[datetime.datetime]) -> Optional[ProtoTimeStamp]:
+def proto_timestamp_from_datetime(t: datetime.datetime | None) -> ProtoTimeStamp | None:
     if t is None:
         return None
 
@@ -350,16 +343,16 @@ def proto_timestamp_from_datetime(t: Optional[datetime.datetime]) -> Optional[Pr
 
 
 def datetime_from_proto_timestamp(
-    ts: Optional[ProtoTimeStamp],
-) -> Optional[datetime.datetime]:
+    ts: ProtoTimeStamp | None,
+) -> datetime.datetime | None:
     if ts is None:
         return None
     return ts.ToDatetime()
 
 
 def timedelta_from_proto_duration(
-    d: Optional[ProtoDuration],
-) -> Optional[datetime.timedelta]:
+    d: ProtoDuration | None,
+) -> datetime.timedelta | None:
     if d is None:
         return None
     return d.ToTimedelta()

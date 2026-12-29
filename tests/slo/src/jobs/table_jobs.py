@@ -110,7 +110,8 @@ class TableJobManager(BaseJobManager):
                 *self._run_metric_job(),
             ]
         else:
-            raise ValueError(f"Unsupported workload type: {self.workload_type}")
+            error_message = f"Unsupported workload type: {self.workload_type}"
+            raise ValueError(error_message)
 
         for future in futures:
             future.join()

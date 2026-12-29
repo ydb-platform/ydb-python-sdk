@@ -232,10 +232,9 @@ class TestAsyncQuerySessionPreferredEndpoint:
 
         session._driver = mock_driver_call
 
-        async with session.transaction() as tx:
-            async with await tx.execute("select 1;") as results:
-                async for _ in results:
-                    pass
+        async with session.transaction() as tx, await tx.execute("select 1;") as results:
+            async for _ in results:
+                pass
 
         execute_calls = [c for c in calls if "preferred_endpoint" in c]
         assert len(execute_calls) > 0

@@ -3,16 +3,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple, cast
+
 import grpc
-from typing import Any, Callable, Optional, Tuple, TYPE_CHECKING, cast
 
 from ydb import issues
 from ydb.observability.tracing import SpanName, create_ydb_span
 from ydb.pool import ConnectionsCache as _ConnectionsCache, IConnectionPool, _discovered_endpoint_maps
 
+from . import _utilities, resolver
 from .connection import Connection, EndpointKey
-
-from . import resolver, _utilities
 
 if TYPE_CHECKING:
     from ydb.driver import DriverConfig
@@ -76,10 +76,10 @@ class ConnectionsCache(_ConnectionsCache):
         self._fast_fail_event.set()
 
     def remove(self, connection: Connection) -> None:  # type: ignore[override]  # async Connection type
-        if cast(Any, self.connections_by_node_id.get(connection.node_id)) is connection:
+        if cast("Any", self.connections_by_node_id.get(connection.node_id)) is connection:
             self.connections_by_node_id.pop(connection.node_id, None)
         for connections in (self.preferred, self.connections, self.outdated):
-            if cast(Any, connections.get(connection.endpoint)) is connection:
+            if cast("Any", connections.get(connection.endpoint)) is connection:
                 connections.pop(connection.endpoint, None)
         if len(self.connections) == 0:
             self._event.clear()
@@ -142,9 +142,9 @@ class Discovery:
         self._wake_up_event.set()
 
     def _emergency_retry_interval(self) -> float:
-        return (1 + random.random()) * self._base_emergency_retry_interval
+        return (1 + random.random()) * self._base_emergency_retry_interval  # noqa: S311 - Interval jitter.
 
-    async def execute_discovery(self) -> bool:
+    async def execute_discovery(self) -> bool:  # noqa: C901, PLR0912
         resolve_details = await self._resolver.resolve()
 
         if resolve_details is None:
@@ -153,7 +153,9 @@ class Discovery:
         endpoint_locations, node_ids = _discovered_endpoint_maps(resolve_details.endpoints)
         for cached_endpoint in self._cache.values():
             if cached_endpoint.node_id not in node_ids.get(cached_endpoint.endpoint, ()):
-                self._cache.retire(cast(Connection, cached_endpoint), self._driver_config.grpc_channel_shutdown_timeout)
+                self._cache.retire(
+                    cast("Connection", cached_endpoint), self._driver_config.grpc_channel_shutdown_timeout
+                )
 
         local_dc = resolve_details.self_location
         priorities = resolve_details.bridge_priorities(True) if self._driver_config.prefer_primary_pile else None
@@ -276,8 +278,8 @@ class ConnectionPool(IConnectionPool):
         self._grpc_init = Connection(self._driver_config.endpoint, self._driver_config)
         self._stopped = False
         self._stopping = False
-        self._discovery: Optional[Discovery] = None
-        self._discovery_task: "asyncio.Task[None]"
+        self._discovery: Discovery | None = None
+        self._discovery_task: asyncio.Task[None]
 
         if driver_config.disable_discovery:
             # If discovery is disabled, just add the initial endpoint to the store
@@ -331,20 +333,20 @@ class ConnectionPool(IConnectionPool):
         self._stopped = True
 
     def _on_disconnected(self, connection: Connection) -> Callable[[], Any]:
-        async def __wrapper__() -> None:
+        async def _wrapper() -> None:
             # Without discovery, keep the only channel so gRPC can reconnect.
             if self._discovery:
                 await connection.close()
                 self._discovery.notify_disconnected()
 
-        return __wrapper__
+        return _wrapper
 
     def _pessimize_node(self, node_id: int) -> None:
         """Deprioritize the connection attached to the given YDB node."""
         if node_id <= 0:
             return
 
-        connection = cast(Optional[Connection], self._store.get_connection_by_node_id(node_id))
+        connection = cast("Connection | None", self._store.get_connection_by_node_id(node_id))
         if connection is not None:
             asyncio.get_running_loop().create_task(self._on_disconnected(connection)())
 
@@ -390,7 +392,7 @@ class ConnectionPool(IConnectionPool):
                 self._discovery.notify_disconnected()
             raise
 
-        res = await connection(
+        return await connection(
             request,
             stub,
             rpc_name,
@@ -399,5 +401,3 @@ class ConnectionPool(IConnectionPool):
             wrap_args,
             self._on_disconnected(connection),
         )
-
-        return res

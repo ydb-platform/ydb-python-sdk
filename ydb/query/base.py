@@ -1,38 +1,33 @@
 import asyncio
 import enum
 import functools
-from collections import defaultdict
-
 import typing
+from collections import defaultdict
 from typing import (
-    Optional,
     Any,
     Callable,
-    List,
     DefaultDict,
+    List,
+    Optional,
     TypeVar,
-    Union,
+    Union as Union,
     cast,
 )
 
-from .._grpc.grpcwrapper import ydb_query
-from .._grpc.grpcwrapper.ydb_query_public_types import (
-    BaseQueryTxMode,
+from ydb import _apis, _utilities, convert, issues
+from ydb._grpc.grpcwrapper import ydb_query
+from ydb._grpc.grpcwrapper.common_utils import to_thread
+from ydb._grpc.grpcwrapper.ydb_query_public_types import (
     ArrowFormatSettings,
+    BaseQueryTxMode,
     VirtualTimestamp,
 )
-from ..connection import _RpcState as RpcState
-from .. import convert
-from .. import issues
-from .. import _utilities
-from .. import _apis
-
 from ydb._topic_common.common import CallFromSyncToAsync, _get_shared_event_loop
-from ydb._grpc.grpcwrapper.common_utils import to_thread
+from ydb.connection import _RpcState as RpcState
 
 if typing.TYPE_CHECKING:
-    from .transaction import BaseQueryTxContext
     from .session import BaseQuerySession
+    from .transaction import BaseQueryTxContext
 
 CallableT = TypeVar("CallableT", bound=Callable[..., Any])
 
@@ -135,7 +130,7 @@ class SyncResponseContextIterator(_utilities.SyncResponseIterator):
         try:
             for _ in self:
                 pass
-        except BaseException:
+        except BaseException:  # noqa: S110 - Best-effort cleanup.
             pass
         self._call_on_finish()
 
@@ -187,8 +182,8 @@ def create_execute_query_request(
     type_mapping: Optional[typing.Mapping] = None,
 ) -> ydb_query.ExecuteQueryRequest:
     try:
-        syntax = QuerySyntax.YQL_V1 if not syntax else syntax
-        exec_mode = QueryExecMode.EXECUTE if not exec_mode else exec_mode
+        syntax = syntax or QuerySyntax.YQL_V1
+        exec_mode = exec_mode or QueryExecMode.EXECUTE
         stats_mode = QueryStatsMode.NONE if stats_mode is None else stats_mode
         schema_inclusion_mode = (
             QuerySchemaInclusionMode.ALWAYS if schema_inclusion_mode is None else schema_inclusion_mode
@@ -243,7 +238,7 @@ def bad_session_handler(func: CallableT) -> CallableT:
             session._close_session(invalidate=True, reason="bad_session")
             raise
 
-    return cast(CallableT, decorator)
+    return cast("CallableT", decorator)
 
 
 @bad_session_handler
@@ -283,7 +278,7 @@ class CommitTimestampTracker:
 
     def __init__(self, session: "BaseQuerySession"):
         self._session = session
-        self._last_timestamp: Optional[VirtualTimestamp] = None
+        self._last_timestamp: VirtualTimestamp | None = None
 
     def observe(self, response_pb: _apis.ydb_query.ExecuteQueryResponsePart) -> None:
         self._last_timestamp = None
@@ -313,7 +308,7 @@ class CallbackHandlerMode(enum.Enum):
     ASYNC = "ASYNC"
 
 
-def _get_sync_callback(method: typing.Callable, loop: Optional[asyncio.AbstractEventLoop]):
+def _get_sync_callback(method: typing.Callable, loop: asyncio.AbstractEventLoop | None):
     if asyncio.iscoroutinefunction(method):
         if loop is None:
             loop = _get_shared_event_loop()
@@ -344,12 +339,12 @@ class CallbackHandler:
         self._callbacks = defaultdict(list)
         self._callback_mode = mode
 
-    def _execute_callbacks_sync(self, event_name: Union[str, TxEvent], *args: Any, **kwargs: Any) -> None:
+    def _execute_callbacks_sync(self, event_name: str | TxEvent, *args: Any, **kwargs: Any) -> None:
         key = event_name.value if isinstance(event_name, TxEvent) else event_name
         for callback in self._callbacks[key]:
             callback(self, *args, **kwargs)
 
-    async def _execute_callbacks_async(self, event_name: Union[str, TxEvent], *args: Any, **kwargs: Any) -> None:
+    async def _execute_callbacks_async(self, event_name: str | TxEvent, *args: Any, **kwargs: Any) -> None:
         key = event_name.value if isinstance(event_name, TxEvent) else event_name
         tasks = [asyncio.create_task(callback(self, *args, **kwargs)) for callback in self._callbacks[key]]
         if not tasks:
@@ -357,7 +352,7 @@ class CallbackHandler:
         await asyncio.gather(*tasks)
 
     def _prepare_callback(
-        self, callback: typing.Callable[..., Any], loop: Optional[asyncio.AbstractEventLoop]
+        self, callback: typing.Callable[..., Any], loop: asyncio.AbstractEventLoop | None
     ) -> typing.Callable[..., Any]:
         if self._callback_mode == CallbackHandlerMode.SYNC:
             return _get_sync_callback(callback, loop)
@@ -365,9 +360,9 @@ class CallbackHandler:
 
     def _add_callback(
         self,
-        event_name: Union[str, TxEvent],
+        event_name: str | TxEvent,
         callback: typing.Callable[..., Any],
-        loop: Optional[asyncio.AbstractEventLoop],
+        loop: asyncio.AbstractEventLoop | None,
     ) -> None:
         key = event_name.value if isinstance(event_name, TxEvent) else event_name
         self._callbacks[key].append(self._prepare_callback(callback, loop))

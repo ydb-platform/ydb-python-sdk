@@ -11,63 +11,59 @@ import threading
 import typing
 import weakref
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from queue import Queue, Empty
-from typing import List, Callable, Optional
+from queue import Empty, Queue
+from typing import Callable, Optional
 from unittest import mock
 
 import freezegun
 import grpc
 import pytest
 
-from .. import aio
-from .. import StatusCode, issues, retries
-from .._grpc.grpcwrapper.ydb_topic import (
+from ydb import StatusCode, aio, issues, retries
+from ydb._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
+from ydb._grpc.grpcwrapper.common_utils import AsyncQueueToSyncIteratorAsyncIO, GrpcWrapperAsyncIO, ServerStatus
+from ydb._grpc.grpcwrapper.ydb_topic import (
     Codec,
     StreamWriteMessage,
     TransactionIdentity,
     UpdateTokenRequest,
     UpdateTokenResponse,
 )
-from .._grpc.grpcwrapper.common_utils import AsyncQueueToSyncIteratorAsyncIO, GrpcWrapperAsyncIO, ServerStatus
+from ydb._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec, PublicDescribeTopicResult
+from ydb._topic_common.test_helpers import StreamMock, wait_condition, wait_for_fast
+from ydb.credentials import AnonymousCredentials
+
+from . import topic_writer_multi_asyncio
 from .topic_writer import (
     InternalMessage,
     PublicMessage,
-    WriterSettings,
-    PublicWriterSettings,
-    PublicWriterInitInfo,
     PublicWriteResult,
-    TopicWriterError,
+    PublicWriterInitInfo,
+    PublicWriterSettings,
     TopicWriterBufferFullError,
     TopicWriterClosedError,
+    TopicWriterError,
     TopicWriterPartitionSplitError,
     TopicWriterStopped,
+    WriterSettings,
     internal_message_size_bytes,
 )
-from .._grpc.grpcwrapper.ydb_topic_public_types import PublicCodec
-from .._topic_common.test_helpers import StreamMock, wait_condition, wait_for_fast
-
 from .topic_writer_asyncio import (
+    WriterAsyncIO,
+    WriterAsyncIOReconnector,
+    WriterAsyncIOStream,
+    WriterBuffer,
+    _TimedEncoderError,
     _TopicWriterInitTimeout,
     _TopicWriterStreamClosedError,
-    _TimedEncoderError,
-    WriterBuffer,
-    WriterAsyncIOStream,
-    WriterAsyncIOReconnector,
-    WriterAsyncIO,
 )
-from . import topic_writer_multi_asyncio
-from .topic_writer_multi_asyncio import TopicWriterMultiAsyncIO, MultiWriterSettings
+from .topic_writer_multi_asyncio import MultiWriterSettings, TopicWriterMultiAsyncIO
 from .topic_writer_partition_chooser import (
-    PublicPartitionByKeyKafka,
-    PublicPartitionByKeyBound,
-    PublicPartitionChooser,
     PARTITION_KEY_METADATA_KEY,
+    PublicPartitionByKeyBound,
+    PublicPartitionByKeyKafka,
+    PublicPartitionChooser,
 )
-from .._grpc.grpcwrapper.ydb_topic_public_types import PublicDescribeTopicResult
-
-from ..credentials import AnonymousCredentials
-
-from .._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
 
 FAKE_TRANSACTION_IDENTITY = TransactionIdentity(
     tx_id="transaction_id",
@@ -136,6 +132,28 @@ class TestWriterAsyncIOStream:
 
         await writer.close()
 
+    async def test_unexpected_writer_response(self, writer_and_stream):
+        writer_and_stream.stream.from_server.put_nowait("unexpected")
+        with pytest.raises(Exception, match="Unknown message while read writer answers: unexpected"):
+            await writer_and_stream.writer.receive()
+
+    @pytest.mark.parametrize(
+        "status, reason",
+        [
+            (StatusCode.SUCCESS, "Unexpected answer for init request"),
+            (StatusCode.BAD_REQUEST, "status error from server in writer"),
+        ],
+    )
+    async def test_invalid_writer_handshake(self, stream, status, reason):
+        stream.from_server.put_nowait(UpdateTokenResponse(status=ServerStatus(status, [])))
+        writer = WriterAsyncIOStream()
+        settings = WriterSettings(PublicWriterSettings(topic="events"))
+        try:
+            with pytest.raises(TopicWriterError, match=reason):
+                await writer._start(stream, settings.create_init_request())
+        finally:
+            await writer.close()
+
     async def test_init_writer(self, stream):
         init_seqno = 4
         init_message = StreamWriteMessage.InitRequest(
@@ -167,7 +185,7 @@ class TestWriterAsyncIOStream:
         await writer.close()
 
     async def test_write_a_message(self, writer_and_stream: WriterWithMockedStream):
-        data = "123".encode()
+        data = b"123"
         now = datetime.datetime.now(datetime.timezone.utc)
         writer_and_stream.writer.write(
             [
@@ -204,7 +222,7 @@ class TestWriterAsyncIOStream:
     async def test_write_a_message_with_tx(self, writer_and_stream: WriterWithMockedStream):
         writer_and_stream.writer._tx_identity = FAKE_TRANSACTION_IDENTITY
 
-        data = "123".encode()
+        data = b"123"
         now = datetime.datetime.now(datetime.timezone.utc)
         writer_and_stream.writer.write(
             [
@@ -348,7 +366,7 @@ class TestWriterAsyncIOReconnector:
 
     class StreamWriterMock:
         last_seqno: int
-        supported_codecs: List[PublicCodec]
+        supported_codecs: list[PublicCodec]
 
         from_client: asyncio.Queue
         from_server: asyncio.Queue
@@ -358,7 +376,7 @@ class TestWriterAsyncIOReconnector:
         def __init__(
             self,
             update_token_interval: Optional[int, float] = None,
-            get_token_function: Optional[Callable[[], str]] = None,
+            get_token_function: Callable[[], str] | None = None,
         ):
             self._id = 0
             self.last_seqno = 0
@@ -367,7 +385,7 @@ class TestWriterAsyncIOReconnector:
             self._closed = False
             self.supported_codecs = []
 
-        def write(self, messages: typing.List[InternalMessage]):
+        def write(self, messages: list[InternalMessage]):
             if self._closed:
                 raise Exception("write to closed StreamWriterMock")
 
@@ -428,7 +446,7 @@ class TestWriterAsyncIOReconnector:
     @pytest.fixture
     def get_stream_writer(
         self, stream_writer_double_queue
-    ) -> typing.Callable[[], "TestWriterAsyncIOReconnector.StreamWriterMock"]:
+    ) -> typing.Callable[[], TestWriterAsyncIOReconnector.StreamWriterMock]:
         return stream_writer_double_queue.get_second
 
     @pytest.fixture
@@ -479,7 +497,7 @@ class TestWriterAsyncIOReconnector:
         default_write_statistic,
     ):
         now = datetime.datetime.now(datetime.timezone.utc)
-        data = "123".encode()
+        data = b"123"
 
         message1 = PublicMessage(
             data=data,
@@ -579,6 +597,11 @@ class TestWriterAsyncIOReconnector:
         await writer.close()
         return error.value
 
+    async def test_missing_encoder_rejects_codec_before_connect(self, default_driver, default_settings):
+        default_settings.codec = PublicCodec.ZSTD
+        with pytest.raises(ValueError, match=r"Unknown codec for writer: .*supported codecs:"):
+            WriterAsyncIOReconnector(default_driver, default_settings)
+
     async def test_first_init_timeout_stops_writer(self, default_driver, default_settings, init_timeout, monkeypatch):
         create = mock.AsyncMock(side_effect=[init_timeout])
         monkeypatch.setattr(WriterAsyncIOStream, "create", create)
@@ -641,7 +664,7 @@ class TestWriterAsyncIOReconnector:
             async def receive(self):
                 if self._first_receive:
                     self._first_receive = False
-                    raise asyncio.CancelledError()
+                    raise asyncio.CancelledError
                 await asyncio.Future()  # stream 2 stays alive
 
         async def create_mock(*args, **kwargs):
@@ -687,7 +710,8 @@ class TestWriterAsyncIOReconnector:
             await asyncio.wait_for(first.from_client.get(), timeout=1)
             close_task = asyncio.create_task(reconnector.close(flush=True))
             await asyncio.sleep(0)
-            assert reconnector._closed and not close_task.done()
+            assert reconnector._closed
+            assert not close_task.done()
 
             first.from_server.put_nowait(asyncio.CancelledError())
             second = get_stream_writer()
@@ -731,7 +755,8 @@ class TestWriterAsyncIOReconnector:
 
             close_task = asyncio.create_task(reconnector.close(flush=True))
             await asyncio.sleep(0)
-            assert reconnector._closed and not close_task.done()
+            assert reconnector._closed
+            assert not close_task.done()
 
             with pytest.raises(TopicWriterClosedError):
                 await reconnector.wait_init()
@@ -1215,7 +1240,8 @@ class TestWriterAsyncIOReconnector:
 
             await asyncio.wait_for(wait_stop(), 2)
 
-        assert seen and isinstance(seen[0], issues.Overloaded)
+        assert seen
+        assert isinstance(seen[0], issues.Overloaded)
 
         with pytest.raises(TopicWriterPartitionSplitError):
             await reconnector.close(flush=False)
@@ -1271,7 +1297,7 @@ class TestWriterAsyncIOReconnector:
         await reconnector.close(flush=False)
 
     async def test_failing_metrics_provider_preserves_ack(self, default_driver, default_settings, get_stream_writer):
-        from ..observability import disable_metrics, enable_metrics
+        from ydb.observability import disable_metrics, enable_metrics
 
         provider = mock.Mock()
         provider.add.side_effect = RuntimeError("counter unavailable")
@@ -1482,12 +1508,12 @@ class TestWriterAsyncIOReconnector:
         default_settings,
         get_stream_writer,
     ):
-        from ..observability import disable_metrics, enable_metrics
-        from ..observability.metrics import (
+        from ydb.observability import disable_metrics, enable_metrics
+        from ydb.observability.metrics import (
+            _NOOP_TOPIC_WRITER_METRICS,
             TOPIC_WRITER_SENDING_BYTES,
             TOPIC_WRITER_SENDING_MESSAGES,
             TOPIC_WRITER_WRITTEN_MESSAGES,
-            _NOOP_TOPIC_WRITER_METRICS,
         )
 
         class RecordingProvider:
@@ -1564,7 +1590,7 @@ class TestWriterAsyncIOReconnector:
         default_driver,
         default_settings,
     ):
-        from ..observability import disable_metrics
+        from ydb.observability import disable_metrics
 
         disable_metrics()
         settings = copy.copy(default_settings)
@@ -1951,10 +1977,10 @@ class TestWriterAsyncIOReconnector:
         default_driver: aio.Driver,
         default_settings: WriterSettings,
         monkeypatch,
-        write_datas: List[typing.Optional[bytes]],
-        codec: typing.Optional[PublicCodec],
-        expected_codecs: List[PublicCodec],
-        expected_datas: List[bytes],
+        write_datas: list[bytes | None],
+        codec: PublicCodec | None,
+        expected_codecs: list[PublicCodec],
+        expected_datas: list[bytes],
         expected_compression_calls: int,
     ):
         assert len(write_datas) == len(expected_datas)
@@ -1970,7 +1996,7 @@ class TestWriterAsyncIOReconnector:
 
         added_messages = asyncio.Queue()  # type: asyncio.Queue[List[InternalMessage]]
 
-        def add_messages(_self, messages: typing.List[InternalMessage]):
+        def add_messages(_self, messages: list[InternalMessage]):
             added_messages.put_nowait(messages)
 
         monkeypatch.setattr(WriterAsyncIOReconnector, "_add_messages_to_send_queue", add_messages)
@@ -2018,7 +2044,7 @@ class TestWriterAsyncIOReconnector:
         self,
         reconnector: WriterAsyncIOReconnector,
         codec: PublicCodec,
-        data: List[bytes],
+        data: list[bytes],
     ):
         f = reconnector._codec_functions[codec]
         expected_datas = [f(item) for item in data]
@@ -2166,8 +2192,8 @@ class TestWriterAsyncIOReconnector:
         default_driver,
         get_stream_writer,
     ):
-        from ..observability import disable_metrics
-        from ..observability.metrics import _NOOP_TOPIC_WRITER_METRICS
+        from ydb.observability import disable_metrics
+        from ydb.observability.metrics import _NOOP_TOPIC_WRITER_METRICS
 
         disable_metrics()
         with ProcessPoolExecutor(max_workers=1) as executor:
@@ -2283,8 +2309,8 @@ class TestWriterAsyncIOReconnector:
 class TestWriterAsyncIO:
     class ReconnectorMock:
         lock: asyncio.Lock
-        messages: typing.List[InternalMessage]
-        futures: typing.List[asyncio.Future]
+        messages: list[InternalMessage]
+        futures: list[asyncio.Future]
         messages_writted: asyncio.Event
 
         def __init__(self):
@@ -2294,7 +2320,7 @@ class TestWriterAsyncIO:
             self.messages_writted = asyncio.Event()
             self.close_calls = []
 
-        async def write_with_ack_future(self, messages: typing.List[InternalMessage]):
+        async def write_with_ack_future(self, messages: list[InternalMessage]):
             async with self.lock:
                 futures = [asyncio.Future() for _ in messages]
                 self.messages.extend(messages)
@@ -2320,8 +2346,7 @@ class TestWriterAsyncIO:
 
     @pytest.fixture
     def reconnector(self, monkeypatch) -> TestWriterAsyncIO.ReconnectorMock:
-        reconnector = TestWriterAsyncIO.ReconnectorMock()
-        return reconnector
+        return TestWriterAsyncIO.ReconnectorMock()
 
     @pytest.fixture
     async def writer(self, default_driver, default_settings):
@@ -2348,6 +2373,19 @@ class TestWriterAsyncIO:
         await writer.close(flush=False)
 
         assert reconnector.close_calls == [True, False]
+
+    async def test_cancelled_close_preserves_cancellation_when_cleanup_fails(self, writer, reconnector):
+        cancelled = asyncio.CancelledError()
+        reconnector.close = mock.AsyncMock(side_effect=[cancelled, RuntimeError("cleanup failed")])
+        reconnector._stop = mock.Mock()
+
+        with pytest.raises(asyncio.CancelledError) as raised:
+            await writer.close()
+
+        assert raised.value is cancelled
+        assert reconnector.close.await_args_list == [mock.call(True), mock.call(flush=False)]
+        reconnector._stop.assert_called_once()
+        assert isinstance(reconnector._stop.call_args.args[0], TopicWriterStopped)
 
     async def test_operations_after_close_raise_closed_error(self, writer: WriterAsyncIO, reconnector):
         await writer.close(flush=False)
@@ -2376,10 +2414,11 @@ class TestWriterAsyncIO:
             async with reconnector.lock:
                 reconnector.futures[0].set_result(PublicWriteResult.Written(offset=1))
 
-        asyncio.create_task(ack_first_message())
+        first_ack = asyncio.create_task(ack_first_message())
 
         m = PublicMessage(seqno=1, data="123")
         res = await writer.write_with_ack(m)
+        await first_ack
 
         assert res == PublicWriteResult.Written(offset=1)
 
@@ -2394,9 +2433,10 @@ class TestWriterAsyncIO:
                 reconnector.futures[0].set_result(PublicWriteResult.Written(offset=2))
                 reconnector.futures[1].set_result(PublicWriteResult.Skipped())
 
-        asyncio.create_task(ack_next_messages())
+        next_acks = asyncio.create_task(ack_next_messages())
 
         res = await writer.write_with_ack([PublicMessage(seqno=2, data="123"), PublicMessage(seqno=3, data="123")])
+        await next_acks
         assert res == [PublicWriteResult.Written(offset=2), PublicWriteResult.Skipped()]
 
 
@@ -2413,7 +2453,7 @@ def _count_stranded_consumer_threads() -> int:
     """Number of threads parked in AsyncQueueToSyncIteratorAsyncIO.__next__ (the leak)."""
     count = 0
     for frame in sys._current_frames().values():
-        f: typing.Optional[typing.Any] = frame
+        f: typing.Any | None = frame
         while f is not None:
             if f.f_code is _CONSUMER_NEXT_CODE:
                 count += 1
@@ -2429,7 +2469,7 @@ class _AbortingStreamServer:
         def handler(request_iterator, context):
             try:
                 next(request_iterator)  # consume the client's init request
-            except Exception:
+            except Exception:  # noqa: S110 - Abort the stream even if the request was cancelled.
                 pass
             context.abort(grpc.StatusCode.UNAVAILABLE, "simulated node down")
 
@@ -2477,7 +2517,7 @@ async def test_writer_create_failure_does_not_leak_grpc_thread():
     mocked-create tests cannot catch this leak.
     """
     server = _AbortingStreamServer()
-    channel = grpc.insecure_channel("127.0.0.1:%d" % server.port)
+    channel = grpc.insecure_channel(f"127.0.0.1:{server.port}")
     driver = _FakeSyncDriver(channel)
     init = WriterSettings(PublicWriterSettings("/local/topic", "producer-id")).create_init_request()
 
@@ -2498,10 +2538,7 @@ async def test_writer_create_failure_does_not_leak_grpc_thread():
             if leaked <= 0:
                 break
 
-        assert leaked <= 0, "%d gRPC consumer threads leaked after %d failed create() calls" % (
-            leaked,
-            attempts,
-        )
+        assert leaked <= 0, f"{leaked} gRPC consumer threads leaked after {attempts} failed create() calls"
     finally:
         channel.close()
         server.stop()
@@ -2557,7 +2594,7 @@ class _FakeSubWriter:
         self.partition_id = settings.partition_id
         self.producer_id = settings.producer_id
         self.split_hook = settings._on_check_retriable_error
-        self.messages: List = []
+        self.messages: list = []
         self.closed = False
         # The server keys persisted state by producer id, not by the partition a session happens
         # to be pinned to: that is why an unpinned probe session can still report the last_seqno
@@ -2587,7 +2624,7 @@ class _ControllableSubWriter(_FakeSubWriter):
 
     def __init__(self, driver, settings):
         super().__init__(driver, settings)
-        self.pending: List = []
+        self.pending: list = []
 
     async def _write_routed_message(self, message):
         self.messages.append(message)
@@ -2624,7 +2661,7 @@ class _FlushControlledSubWriter(_FakeSubWriter):
 
     def __init__(self, driver, settings):
         super().__init__(driver, settings)
-        self.pending: List = []
+        self.pending: list = []
 
     async def _write_routed_message(self, message):
         self.messages.append(message)
@@ -2650,7 +2687,7 @@ class _CloseRaisesSubWriter(_ControllableSubWriter):
 
     async def close(self, flush=True):
         self.closed = True
-        raise TopicWriterPartitionSplitError()
+        raise TopicWriterPartitionSplitError
 
 
 class _SeqnoGuardSubWriter(_ControllableSubWriter):
@@ -2664,7 +2701,7 @@ class _SeqnoGuardSubWriter(_ControllableSubWriter):
 
     def __init__(self, driver, settings):
         super().__init__(driver, settings)
-        self._last_known_seqno: Optional[int] = None
+        self._last_known_seqno: int | None = None
 
     async def wait_init(self):
         info = await super().wait_init()
@@ -2676,7 +2713,8 @@ class _SeqnoGuardSubWriter(_ControllableSubWriter):
         if self._last_known_seqno is None:
             self._last_known_seqno = _FAKE_LAST_SEQNO.get(self.partition_id, 0)
         if message.seqno <= self._last_known_seqno:
-            raise TopicWriterError("Message seqno is duplicated: %s" % message.seqno)
+            error_message = f"Message seqno is duplicated: {message.seqno!s}"
+            raise TopicWriterError(error_message)
         self._last_known_seqno = message.seqno
         return await super()._write_routed_message(message)
 
@@ -2754,7 +2792,7 @@ class TestTopicWriterMultiAsyncIO:
 
             for key, partition_id in partitions_by_key.items():
                 sub = writer._writers[partition_id]
-                assert sub.producer_id == "pfx-%d" % partition_id
+                assert sub.producer_id == f"pfx-{partition_id}"
                 assert any(m.key == key for m in sub.messages)
 
             assert sum(len(w.messages) for w in writer._writers.values()) == len(partitions_by_key)
@@ -2818,7 +2856,8 @@ class TestTopicWriterMultiAsyncIO:
             # and an acked message is already out of the in-flight set (never resent).
             writer._writers[0].pending[0].set_result(PublicWriteResult.Written(offset=0))
             await asyncio.sleep(0)
-            assert f_a.done() and writer._max_acked.get(0) == 1
+            assert f_a.done()
+            assert writer._max_acked.get(0) == 1
             assert set(writer._inflight[0]) == {2, 3}
 
             # Split: the un-acked b, c (seqno > cut) are re-routed to the children.
@@ -2828,12 +2867,14 @@ class TestTopicWriterMultiAsyncIO:
             assert 0 not in writer._inflight
             assert [m.key for m in writer._writers[3].messages] == ["b"]
             assert [m.key for m in writer._writers[2].messages] == ["c"]
-            assert not f_b.done() and not f_c.done()
+            assert not f_b.done()
+            assert not f_c.done()
 
             writer._writers[2].resolve_all()
             writer._writers[3].resolve_all()
             await asyncio.sleep(0)
-            assert f_b.done() and f_c.done()
+            assert f_b.done()
+            assert f_c.done()
 
             await writer.close(flush=False)
 
@@ -2873,7 +2914,8 @@ class TestTopicWriterMultiAsyncIO:
             # ack partition 0 (it goes idle); leave partition 1 un-acked
             sub0.resolve_all()
             await asyncio.sleep(0)
-            assert not writer._inflight.get(0) and writer._inflight.get(1)
+            assert not writer._inflight.get(0)
+            assert writer._inflight.get(1)
 
             # make both look old: only the idle partition 0 is evictable
             old = writer._loop.time() - 5000
@@ -2881,20 +2923,24 @@ class TestTopicWriterMultiAsyncIO:
             writer._last_write_at[1] = old
             await writer._evict_idle_writers()
 
-            assert 0 not in writer._writers and sub0.closed  # idle -> evicted
+            assert 0 not in writer._writers
+            assert sub0.closed  # idle -> evicted
             assert 1 in writer._writers  # pending in-flight -> kept
             assert writer._seqno == 2  # writer-wide cursor survives eviction (a -> 1, b -> 2)
 
             # writing to partition 0 again recreates a fresh sub-writer; numbering continues from
             # the shared cursor rather than restarting for the re-opened partition
             f_a2 = await writer.write_with_ack_future(PublicMessage(b"a2", key="a"))
-            assert 0 in writer._writers and writer._writers[0] is not sub0
+            assert 0 in writer._writers
+            assert writer._writers[0] is not sub0
             assert next(iter(writer._inflight[0])) == 3
 
             writer._writers[0].resolve_all()
             writer._writers[1].resolve_all()
             await asyncio.sleep(0)
-            assert f_a.done() and f_b.done() and f_a2.done()
+            assert f_a.done()
+            assert f_b.done()
+            assert f_a2.done()
             await writer.close(flush=False)
 
     async def test_split_hook_detects_overloaded_only(self):
@@ -2909,7 +2955,7 @@ class TestTopicWriterMultiAsyncIO:
             writer = TopicWriterMultiAsyncIO(driver, settings)
             await writer.wait_init()
 
-            observed: List[int] = []
+            observed: list[int] = []
 
             async def fake_split(partition_id):
                 observed.append(partition_id)
@@ -2984,7 +3030,8 @@ class TestTopicWriterMultiAsyncIO:
             f_y = await writer.write_with_ack_future(PublicMessage(b"y", key="y"))  # partition 1
             # One sequence for the whole writer, so the two partitions do not reuse a number and
             # the merge can carry both into the shared child unchanged.
-            assert set(writer._inflight[0]) == {1} and set(writer._inflight[1]) == {2}
+            assert set(writer._inflight[0]) == {1}
+            assert set(writer._inflight[1]) == {2}
 
             # After the merge both keys route to the shared child 2.
             mapping.update({"x": 2, "y": 2})
@@ -2993,13 +3040,16 @@ class TestTopicWriterMultiAsyncIO:
 
             assert set(writer._partitions) == {2}
             assert writer._chooser.partitions == {2}
-            assert 0 not in writer._writers and 1 not in writer._writers
+            assert 0 not in writer._writers
+            assert 1 not in writer._writers
             assert sorted(m.key for m in writer._writers[2].messages) == ["x", "y"]
-            assert 0 not in writer._inflight and 1 not in writer._inflight
+            assert 0 not in writer._inflight
+            assert 1 not in writer._inflight
 
             writer._writers[2].resolve_all()
             await asyncio.sleep(0)
-            assert f_x.done() and f_y.done()
+            assert f_x.done()
+            assert f_y.done()
 
             await writer.close(flush=False)
 
@@ -3011,7 +3061,7 @@ class TestTopicWriterMultiAsyncIO:
         with mock.patch("ydb._topic_writer.topic_writer_multi_asyncio.WriterAsyncIO", _FlushControlledSubWriter):
             writer = TopicWriterMultiAsyncIO(driver, settings)
             futures = [
-                await writer.write_with_ack_future(PublicMessage(("m%d" % i).encode(), key="k%d" % i)) for i in range(5)
+                await writer.write_with_ack_future(PublicMessage((f"m{i}").encode(), key=f"k{i}")) for i in range(5)
             ]
             assert not any(f.done() for f in futures)  # nothing acked yet
 
@@ -3161,7 +3211,7 @@ class TestTopicWriterMultiAsyncIO:
             writer = TopicWriterMultiAsyncIO(driver, settings)
             await writer.wait_init()
 
-            started: List[int] = []
+            started: list[int] = []
 
             async def slow_repartition(partition_id):
                 started.append(partition_id)
@@ -3260,7 +3310,8 @@ class TestTopicWriterMultiAsyncIO:
 
             resent = [m.seqno for m in writer._writers[2].messages] if 2 in writer._writers else []
             assert resent == [], "a message the server had already persisted was resent to the child"
-            assert future.done() and future.exception() is None, "the persisted message must resolve as written"
+            assert future.done(), "the persisted message must resolve as written"
+            assert future.exception() is None, "the persisted message must resolve as written"
             assert not writer._inflight.get(0)
 
             await writer.close(flush=False)
@@ -3353,7 +3404,8 @@ class TestTopicWriterMultiAsyncIO:
 
             writer._writers[4].resolve_all()
             await asyncio.sleep(0)
-            assert future.done() and future.exception() is None
+            assert future.done()
+            assert future.exception() is None
             await writer.close(flush=False)
 
     @pytest.mark.parametrize(
@@ -3375,7 +3427,8 @@ class TestTopicWriterMultiAsyncIO:
                 ]
                 with pytest.raises(TopicWriterError, match=error):
                     await writer.write_with_ack_future(messages)
-                assert not writer._writers and not writer._inflight
+                assert not writer._writers
+                assert not writer._inflight
                 assert writer._seqno == 0
                 assert messages[0].seqno == (None if auto_seqno else 10)
                 await writer.write_with_ack(messages[0])
@@ -3412,7 +3465,7 @@ class TestTopicWriterMultiAsyncIO:
             await writer.wait_init()
             futures = [
                 await writer.write_with_ack_future(
-                    PublicMessage(("m%d" % i).encode(), key="a", seqno=None if auto_seqno else i + 1)
+                    PublicMessage((f"m{i}").encode(), key="a", seqno=None if auto_seqno else i + 1)
                 )
                 for i in range(3)
             ]
@@ -3426,7 +3479,8 @@ class TestTopicWriterMultiAsyncIO:
 
                 new_sub = writer._writers[0]
                 assert [m.seqno for m in new_sub.messages] == [2, 3], "messages after the persisted one were dropped"
-                assert futures[0].done() and futures[0].exception() is None, "persisted message must resolve as written"
+                assert futures[0].done(), "persisted message must resolve as written"
+                assert futures[0].exception() is None, "persisted message must resolve as written"
 
                 new_sub.resolve_all()
                 await asyncio.sleep(0)
@@ -3500,7 +3554,7 @@ class TestTopicWriterMultiAsyncIO:
             _split_parent(0, children=[1, 2]),
             _multi_partition(1, parents=[0], from_bound=b"", to_bound=b"\x80"),
         ]
-        complete = partial + [_multi_partition(2, parents=[0], from_bound=b"\x80", to_bound=b"")]
+        complete = [*partial, _multi_partition(2, parents=[0], from_bound=b"\x80", to_bound=b"")]
         driver = _MultiFakeDescribeDriver([before, partial, complete])
         settings = MultiWriterSettings(topic="/local/topic", producer_id_prefix="pfx")
 
@@ -3552,7 +3606,8 @@ class TestTopicWriterMultiAsyncIO:
 
                 resent = [m.key for m in writer._writers[2].messages] if 2 in writer._writers else []
                 assert resent == [], "a message the parent persisted was resent to the child"
-                assert future.done() and future.exception() is None
+                assert future.done()
+                assert future.exception() is None
             finally:
                 await writer.close(flush=False)
                 _retrieve_exceptions([future])
@@ -3589,7 +3644,8 @@ class TestTopicWriterMultiAsyncIO:
 
                 assert [m.seqno for m in writer._writers[2].messages] == [1]
                 assert [m.seqno for m in writer._writers[3].messages] == [2]
-                assert set(writer._inflight[2]) == {1} and set(writer._inflight[3]) == {2}
+                assert set(writer._inflight[2]) == {1}
+                assert set(writer._inflight[3]) == {2}
             finally:
                 await writer.close(flush=False)
                 _retrieve_exceptions([f_a, f_b])
@@ -3625,7 +3681,7 @@ class TestTopicWriterMultiAsyncIOLifecycle:
             # error as an unrelated teardown problem.
             with pytest.raises(TestException):
                 async with TopicWriterMultiAsyncIO(self._driver(), self._settings()) as writer:
-                    raise TestException()
+                    raise TestException
             assert writer._closed
 
     async def test_unclosed_writer_schedules_a_close_on_delete(self):
@@ -3687,7 +3743,8 @@ class TestTopicWriterMultiAsyncIOLifecycle:
             assert isinstance(single, PublicWriteResult.Written)
 
             many = await writer.write_with_ack([PublicMessage(b"a", key="a"), PublicMessage(b"b", key="b")])
-            assert isinstance(many, list) and len(many) == 2
+            assert isinstance(many, list)
+            assert len(many) == 2
 
             await writer.close(flush=False)
 
@@ -3882,7 +3939,7 @@ class TestTopicWriterMultiAsyncIOLifecycle:
             await writer.wait_init()
 
             async def cancelled(partition_id):
-                raise asyncio.CancelledError()
+                raise asyncio.CancelledError
 
             # Cancellation means "we are shutting down", not "this partition failed": turning it
             # into a recovery attempt would restart work close() is trying to stop.
@@ -3924,6 +3981,10 @@ class TestTopicWriterMultiAsyncIOLifecycle:
 
             # Resending it anyway would be rejected by the child's writer as a duplicate seqno,
             # taking down the migration of everything behind it.
+            conflict = writer._migration_conflict(2, 101, {101: mock.Mock()})
+            assert isinstance(conflict, TopicWriterError)
+            assert "seqno 101 is already in flight on partition 2" in str(conflict)
+
             conflict = writer._migration_conflict(2, 50, {})
             assert isinstance(conflict, TopicWriterError)
             assert "already persisted" in str(conflict)
@@ -4032,7 +4093,8 @@ async def test_message_acked_while_opening_the_child_is_not_resent():
         mapping["a"] = 2
         await writer._on_partition_overloaded(0)
 
-        assert future.done() and future.exception() is None
+        assert future.done()
+        assert future.exception() is None
         resent = [m.seqno for m in writer._writers[2].messages] if 2 in writer._writers else []
         assert resent == [], "a message acked mid-migration was resent anyway"
 
@@ -4490,7 +4552,7 @@ class TestTopicWriterMultiAsyncIORegressions:
         class MergingWriter(_FakeSubWriter):
             async def wait_init(self):
                 if self.partition_id == 1:
-                    raise asyncio.TimeoutError()
+                    raise asyncio.TimeoutError
                 if self.partition_id is None:
                     probe_started.set()
                     await release_probe.wait()
@@ -4546,7 +4608,8 @@ class TestTopicWriterMultiAsyncIORegressions:
             following = PublicMessage(b"next", key="z", seqno=next_seqno)
             futures.append(await writer.write_with_ack_future(following))
             assert [message.seqno for message in writer._writers[1].messages] == [next_seqno]
-            assert first.seqno == 10 and following.seqno == next_seqno
+            assert first.seqno == 10
+            assert following.seqno == next_seqno
             writer._writers[1].resolve_all()
             await asyncio.gather(*futures)
             await writer.flush()
@@ -4673,7 +4736,8 @@ class TestTopicWriterMultiAsyncIORegressions:
             await writer._on_partition_overloaded(0)
             child = writer._writers[2]
             assert [message.seqno for message in child.messages] == list(range(1, fail_at))
-            assert not writer._inflight.get(0) and not writer._inflight.get(1)
+            assert not writer._inflight.get(0)
+            assert not writer._inflight.get(1)
             child.resolve_all()
             results = await asyncio.wait_for(asyncio.gather(*futures, return_exceptions=True), 1)
             assert all(isinstance(result, PublicWriteResult.Written) for result in results[: fail_at - 1])
@@ -4711,7 +4775,7 @@ class TestTopicWriterMultiAsyncIORegressions:
         class SplittingChild(_SeqnoGuardSubWriter):
             async def wait_init(self):
                 if self.partition_id == 2:
-                    raise TopicWriterPartitionSplitError()
+                    raise TopicWriterPartitionSplitError
                 return await super().wait_init()
 
         monkeypatch.setattr(topic_writer_multi_asyncio, "WriterAsyncIO", SplittingChild)
@@ -4889,8 +4953,10 @@ class TestTopicWriterMultiAsyncIORegressions:
             await asyncio.wait_for(writer.flush(), 1)
         with pytest.raises(TopicWriterError, match="write rejected"):
             await asyncio.wait_for(writer.close(), 1)
-        assert writer._closed and subwriter.closed
-        assert not writer._writers and not writer._inflight
+        assert writer._closed
+        assert subwriter.closed
+        assert not writer._writers
+        assert not writer._inflight
 
     async def test_context_manager_reports_write_errors_without_masking_body_errors(self, monkeypatch):
         class FailingWriter(_ControllableSubWriter):
@@ -4956,7 +5022,8 @@ class TestTopicWriterMultiAsyncIORegressions:
         future = await writer.write_with_ack_future(message)
         accepted = copy.deepcopy(writer._writers[0].messages[0])
         assert accepted.created_at is not None
-        assert message.seqno is None and message.created_at is None
+        assert message.seqno is None
+        assert message.created_at is None
         assert PARTITION_KEY_METADATA_KEY not in metadata
         message.data = b"changed"
         message.key = "z"
@@ -5089,7 +5156,7 @@ class TestTopicWriterMultiAsyncIORegressions:
         monkeypatch.setattr(topic_writer_multi_asyncio, "WriterAsyncIO", _FakeSubWriter)
         _, left, right = self.partitions()
         partial = [_split_parent(0, [1, 2]), left]
-        complete = partial + [right]
+        complete = [*partial, right]
         driver = _MultiFakeDescribeDriver([[_multi_partition(0)], partial, complete])
         writer = TopicWriterMultiAsyncIO(driver, self.settings())
         await writer.wait_init()
@@ -5144,7 +5211,7 @@ def test_writer_settings_reject_non_string_writer_name():
     [("TopicClient", "TopicWriter"), ("TopicClientAsyncIO", "TopicWriterAsyncIO")],
 )
 def test_topic_clients_forward_writer_name(client_class, writer_class_name):
-    from .. import topic as topic_module
+    from ydb import topic as topic_module
 
     client = object.__new__(getattr(topic_module, client_class))
     client._closed = False
@@ -5164,7 +5231,7 @@ def test_topic_clients_forward_writer_name(client_class, writer_class_name):
     [("TopicClient", "TopicTxWriter"), ("TopicClientAsyncIO", "TopicTxWriterAsyncIO")],
 )
 def test_topic_tx_clients_forward_writer_name(client_class, writer_class_name):
-    from .. import topic as topic_module
+    from ydb import topic as topic_module
 
     client = object.__new__(getattr(topic_module, client_class))
     client._closed = False
@@ -5183,9 +5250,9 @@ def test_topic_tx_clients_forward_writer_name(client_class, writer_class_name):
 
 
 def test_topic_writer_metrics_unit_lifecycle(monkeypatch):
-    from ..observability import disable_metrics, enable_metrics
-    from ..observability import metrics as metrics_module
-    from ..observability.metrics import (
+    from ydb.observability import disable_metrics, enable_metrics, metrics as metrics_module
+    from ydb.observability.metrics import (
+        _NOOP_TOPIC_WRITER_METRICS,
         TOPIC_WRITER_BUFFER_LIMIT_BYTES,
         TOPIC_WRITER_BUFFER_USED_BYTES,
         TOPIC_WRITER_BUFFER_WAIT_DURATION,
@@ -5197,7 +5264,6 @@ def test_topic_writer_metrics_unit_lifecycle(monkeypatch):
         TOPIC_WRITER_SENDING_OLDEST_AGE,
         TOPIC_WRITER_SESSION_ERRORS,
         TOPIC_WRITER_WRITTEN_MESSAGES,
-        _NOOP_TOPIC_WRITER_METRICS,
         create_topic_writer_metrics,
     )
 
@@ -5335,8 +5401,8 @@ def test_topic_writer_metrics_unit_lifecycle(monkeypatch):
 
 
 def test_topic_writer_metrics_noop_unit_paths():
-    from ..observability import disable_metrics
-    from ..observability.metrics import _NOOP_TOPIC_WRITER_METRICS, create_topic_writer_metrics
+    from ydb.observability import disable_metrics
+    from ydb.observability.metrics import _NOOP_TOPIC_WRITER_METRICS, create_topic_writer_metrics
 
     disable_metrics()
     metrics = create_topic_writer_metrics(object(), "/Root/events", None, 100)
@@ -5361,8 +5427,8 @@ def test_topic_writer_metrics_noop_unit_paths():
     metrics.close()
 
 
-def test_topic_writer_opentelemetry_instruments_unit_paths():
-    from ..observability.metrics import (
+def test_topic_writer_opentelemetry_instruments_unit_paths():  # noqa: C901
+    from ydb.observability.metrics import (
         TOPIC_WRITER_BUFFER_LIMIT_BYTES,
         TOPIC_WRITER_BUFFER_USED_BYTES,
         TOPIC_WRITER_BUFFER_WAIT_DURATION,
@@ -5375,7 +5441,7 @@ def test_topic_writer_opentelemetry_instruments_unit_paths():
         TOPIC_WRITER_SESSION_ERRORS,
         TOPIC_WRITER_WRITTEN_MESSAGES,
     )
-    from ..opentelemetry.metrics_plugin import OtelMetricsProvider
+    from ydb.opentelemetry.metrics_plugin import OtelMetricsProvider
 
     class FakeInstrument:
         def __init__(self):

@@ -1,59 +1,56 @@
 __all__ = [
+    "ArrowCompressionCodec",
+    "ArrowCompressionCodecType",
+    "ArrowFormatMeta",
+    "ArrowFormatSettings",
     "BaseQueryTxMode",
+    "QueryClientSettings",
     "QueryExplainResultFormat",
     "QueryOnlineReadOnly",
+    "QueryResultSetFormat",
+    "QuerySchemaInclusionMode",
     "QuerySerializableReadWrite",
-    "QueryStrictSerializableReadWrite",
-    "VirtualTimestamp",
+    "QuerySession",
+    "QuerySessionPool",
     "QuerySnapshotReadOnly",
     "QuerySnapshotReadWrite",
     "QueryStaleReadOnly",
-    "QuerySessionPool",
-    "QueryClientSettings",
-    "QuerySession",
     "QueryStatsMode",
+    "QueryStrictSerializableReadWrite",
     "QueryTxContext",
-    "QuerySchemaInclusionMode",
-    "QueryResultSetFormat",
-    "ArrowCompressionCodecType",
-    "ArrowCompressionCodec",
-    "ArrowFormatSettings",
-    "ArrowFormatMeta",
+    "VirtualTimestamp",
 ]
 
 import logging
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
-from .base import (
-    QueryClientSettings,
-    QueryExplainResultFormat,
-    QueryStatsMode,
-    QuerySchemaInclusionMode,
-    QueryResultSetFormat,
-)
-
-from .session import QuerySession
-from .transaction import QueryTxContext
-
-from .._grpc.grpcwrapper.ydb_query_public_types import (
+from ydb._grpc.grpcwrapper.ydb_query_public_types import (
+    ArrowCompressionCodec,
+    ArrowCompressionCodecType,
+    ArrowFormatMeta,
+    ArrowFormatSettings,
     BaseQueryTxMode,
     QueryOnlineReadOnly,
     QuerySerializableReadWrite,
-    QueryStrictSerializableReadWrite,
-    VirtualTimestamp,
     QuerySnapshotReadOnly,
     QuerySnapshotReadWrite,
     QueryStaleReadOnly,
-    ArrowCompressionCodecType,
-    ArrowCompressionCodec,
-    ArrowFormatSettings,
-    ArrowFormatMeta,
+    QueryStrictSerializableReadWrite,
+    VirtualTimestamp,
 )
-
+from .base import (
+    QueryClientSettings,
+    QueryExplainResultFormat,
+    QueryResultSetFormat,
+    QuerySchemaInclusionMode,
+    QueryStatsMode,
+)
 from .pool import QuerySessionPool
+from .session import QuerySession
+from .transaction import QueryTxContext
 
 if TYPE_CHECKING:
-    from ..driver import Driver as SyncDriver
+    from ydb.driver import Driver as SyncDriver
 
 logger = logging.getLogger(__name__)
 

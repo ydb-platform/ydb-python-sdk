@@ -16,6 +16,8 @@ import pytest
 
 from ydb import (
     PrimitiveType,
+    QueryStrictSerializableReadWrite,
+    VirtualTimestamp,
     _apis,
     _utilities,
     connection,
@@ -23,24 +25,20 @@ from ydb import (
     issues,
     pool,
     resolver,
-    QueryStrictSerializableReadWrite,
-    VirtualTimestamp,
 )
+from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
 from ydb.aio import pool as aio_pool
 from ydb.aio.query.session import QuerySession as AsyncQuerySession
 from ydb.convert import _ResultSet, aggregate_result_sets_by_index, aggregate_result_sets_by_index_async
 from ydb.query.base import create_execute_query_request
 from ydb.query.pool import QuerySessionPool
 from ydb.query.session import QuerySession
-from ydb.query.transaction import QueryTxContext
-from ydb.query.transaction import QueryTxStateEnum, wrap_tx_commit_response
-from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
+from ydb.query.transaction import QueryTxContext, QueryTxStateEnum, wrap_tx_commit_response
 
 
 def _make_pool(size=1):
     driver = MagicMock()
-    pool = QuerySessionPool(driver, size=size)
-    return pool
+    return QuerySessionPool(driver, size=size)
 
 
 def _make_active_session():
@@ -102,9 +100,9 @@ class TestSessionAttachInterrupted(unittest.TestCase):
             patch.object(type(session), "_attach_call", return_value=stream),
             patch.object(_utilities, "SyncResponseIterator", MagicMock()),
             patch.object(_utilities, "get_first_message_with_timeout", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
         ):
-            with self.assertRaises(KeyboardInterrupt):
-                session._attach()
+            session._attach()
 
         self.assertFalse(session.is_active)
         self.assertTrue(session._invalidated)
@@ -113,9 +111,11 @@ class TestSessionAttachInterrupted(unittest.TestCase):
     def test_attach_invalidates_session_when_interrupted_before_stream_is_open(self):
         session = self._make_session()
 
-        with patch.object(type(session), "_attach_call", side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                session._attach()
+        with (
+            patch.object(type(session), "_attach_call", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            session._attach()
 
         self.assertFalse(session.is_active)
         self.assertTrue(session._invalidated)
@@ -125,9 +125,8 @@ class TestSessionAttachInterrupted(unittest.TestCase):
         stream = MagicMock()
         stream.__next__.side_effect = issues.Unavailable("Socket closed")
 
-        with patch.object(type(session), "_attach_call", return_value=stream):
-            with self.assertRaises(issues.Unavailable):
-                session._attach(first_resp_timeout=5)
+        with patch.object(type(session), "_attach_call", return_value=stream), self.assertRaises(issues.Unavailable):
+            session._attach(first_resp_timeout=5)
 
         self.assertFalse(session.is_active)
         self.assertTrue(session._invalidated)
@@ -430,8 +429,7 @@ class TestQueryTxContextExecutePoolId(unittest.TestCase):
         session.node_id = None
         session._endpoint_key = None
         tx_mode = _ydb_query_public.QuerySerializableReadWrite()
-        tx = QueryTxContext(driver, session, tx_mode)
-        return tx
+        return QueryTxContext(driver, session, tx_mode)
 
     def test_execute_passes_pool_id_to_execute_call(self):
         tx = self._make_tx()
@@ -504,10 +502,7 @@ async def test_unread_query_stream_released_without_cyclic_gc(is_async, commit_t
 async def test_query_stream_outlives_transaction(is_async):
     session = _session_with_query_response(is_async)
     stream = session.transaction().execute("SELECT 1", commit_tx=True)
-    if is_async:
-        results = [result async for result in await stream]
-    else:
-        results = list(stream)
+    results = [result async for result in await stream] if is_async else list(stream)
     assert [result.index for result in results] == [1]
     assert session.last_query_stats.total_duration_us == 42
 
@@ -589,7 +584,7 @@ class StreamStub:
     [(0, "Stream", "deadline"), (0.5, "BidiStream", "deadline"), (60, "Stream", "drain"), (60, "Stream", "shutdown")],
     ids=["immediate", "force-bidi", "drain", "shutdown"],
 )
-async def test_discovery_drains_live_channel(grpc_stream_server, is_async, timeout, method, finish):
+async def test_discovery_drains_live_channel(grpc_stream_server, is_async, timeout, method, finish):  # noqa: C901
     port, release, finished, _ = grpc_stream_server
     config = driver.DriverConfig(f"grpc://127.0.0.1:{port}", "/local", grpc_channel_shutdown_timeout=timeout)
     module = aio_pool if is_async else pool
@@ -620,7 +615,7 @@ async def test_discovery_drains_live_channel(grpc_stream_server, is_async, timeo
         return await anext(stream) if is_async else next(stream)
 
     async def wait_for_close(connection):
-        while connection._channel is not None:
+        while connection._channel is not None:  # noqa: ASYNC110 - Poll state without a notification API.
             await asyncio.sleep(0.01)
 
     try:
@@ -637,7 +632,8 @@ async def test_discovery_drains_live_channel(grpc_stream_server, is_async, timeo
         publish(2)
         assert await call(discovery.execute_discovery)
         replacement = await call(cache.get, connection.EndpointKey(old.endpoint, 1))
-        assert replacement is not old and replacement.node_id == 2
+        assert replacement is not old
+        assert replacement.node_id == 2
         with pytest.raises(issues.ConnectionLost):
             await call(old, b"", StreamStub, "Peer")
 
@@ -748,9 +744,11 @@ def test_rpc_start_after_retirement_reports_connection_loss(use_future):
             return call
 
         call = conn.future if use_future else conn
-        with patch.object(connection.Connection, "_prepare_call", side_effect=prepare_and_retire):
-            with pytest.raises(issues.ConnectionLost, match="Endpoint removed by discovery") as error:
-                call(b"", StreamStub, "Unary")
+        with (
+            patch.object(connection.Connection, "_prepare_call", side_effect=prepare_and_retire),
+            pytest.raises(issues.ConnectionLost, match="Endpoint removed by discovery") as error,
+        ):
+            call(b"", StreamStub, "Unary")
         assert isinstance(error.value.__cause__, ValueError)
         assert not conn._active_calls
 
@@ -1075,6 +1073,22 @@ def test_discovery_unreachable_endpoint_keeps_address_in_debug_details_only():
     with patch.object(connection.Connection, "ready_factory", return_value=None):
         assert client.resolve() is None
 
+    assert config.endpoint in client.debug_details()
+    assert str(client.discovery_error()) == "Failed to connect to the YDB discovery endpoint"
+
+
+@pytest.mark.asyncio
+async def test_async_discovery_unreachable_endpoint_keeps_address_in_debug_details_only():
+    from ydb.aio import resolver as aio_resolver
+
+    config = driver.DriverConfig("unreachable.example:2135", "/local")
+    client = aio_resolver.DiscoveryEndpointsResolver(config)
+    conn = AsyncMock()
+    conn.connection_ready.side_effect = TimeoutError("private connection details")
+    with patch.object(aio_resolver.conn_impl, "Connection", return_value=conn):
+        assert await client.resolve() is None
+
+    conn.close.assert_awaited_once_with()
     assert config.endpoint in client.debug_details()
     assert str(client.discovery_error()) == "Failed to connect to the YDB discovery endpoint"
 
@@ -1442,9 +1456,8 @@ class TestStrictSerializableReadWrite(unittest.TestCase):
             yield part
             raise RuntimeError("stream interrupted")
 
-        with patch.object(type(tx), "_execute_call", return_value=responses()):
-            with self.assertRaises(RuntimeError):
-                list(tx.execute("UPSERT INTO t (id) VALUES (1)", commit_tx=True))
+        with patch.object(type(tx), "_execute_call", return_value=responses()), self.assertRaises(RuntimeError):
+            list(tx.execute("UPSERT INTO t (id) VALUES (1)", commit_tx=True))
         self.assertIsNone(tx.commit_timestamp)
 
     def test_execute_without_commit_does_not_publish_timestamp(self):
@@ -1473,3 +1486,100 @@ class TestStrictSerializableReadWrite(unittest.TestCase):
         for coordinates in ((-1, 0), (2**64, 0), (0, -1), (0, 2**64)):
             with self.assertRaises(ValueError):
                 ts(*coordinates)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "retry_operation_sync",
+        "retry_operation_async",
+        "retry_tx_sync",
+        "retry_tx_async",
+        "execute_with_retries",
+        "execute_with_retries_async",
+    ],
+)
+def test_stopped_pool_rejects_work_before_scheduling(method):
+    session_pool = _make_pool()
+    session_pool.stop()
+    operation = MagicMock()
+    argument = "SELECT 1" if method.startswith("execute") else operation
+    with pytest.raises(issues.SessionPoolClosed):
+        getattr(session_pool, method)(argument)
+    operation.assert_not_called()
+
+
+def test_unimplemented_rpc_does_not_disconnect():
+    error = MagicMock(spec=grpc.Call)
+    error.code.return_value = grpc.StatusCode.UNIMPLEMENTED
+    disconnect = MagicMock()
+    result = connection._rpc_error_handler("request", error, disconnect)
+    assert isinstance(result, issues.Unimplemented)
+    disconnect.assert_not_called()
+
+
+def test_custom_channel_options_override_defaults_without_mutating_config():
+    options = [("grpc.max_send_message_length", 123)]
+    config = driver.DriverConfig(endpoint="localhost:2135", database="/local", channel_options=options)
+    merged = connection._construct_channel_options(config)
+    assert [value for key, value in merged if key == "grpc.max_send_message_length"] == [123]
+    assert "grpc.max_receive_message_length" in dict(merged)
+    assert options == [("grpc.max_send_message_length", 123)]
+
+
+@pytest.mark.parametrize("already_done", [True, False])
+def test_stream_callback_keeps_first_completion(already_done):
+    from types import SimpleNamespace
+
+    from ydb.interceptor import on_event_callback
+
+    future = concurrent.futures.Future()
+    if already_done:
+        future.set_result("first")
+    error = grpc.RpcError()
+    state = SimpleNamespace(condition=threading.Condition(), response=None, due=set(), code=grpc.StatusCode.UNAVAILABLE)
+    on_event_callback(future, error, MagicMock())(state)
+    if already_done:
+        assert future.result() == "first"
+    else:
+        assert future.exception() is error
+
+
+def test_query_session_delete_remains_idempotent_after_cleanup_errors():
+    session = QuerySession(MagicMock())
+    session._session_id = "session-id"
+    session._stream = MagicMock()
+    session._stream.cancel.side_effect = issues.ConnectionLost("cancel failed")
+    session._delete_call = MagicMock(side_effect=issues.ConnectionLost("delete failed"))
+
+    session.delete()
+    session.delete()
+
+    assert session.is_closed
+    session._stream.cancel.assert_called_once_with()
+    session._delete_call.assert_called_once_with(settings=None)
+
+
+def test_query_drain_reports_error_without_masking_body_exception():
+    from ydb.query.base import SyncResponseContextIterator
+
+    error = issues.ConnectionLost("drain failed")
+    on_error = MagicMock()
+    on_finish = MagicMock()
+    response = SyncResponseContextIterator(iter([1]), MagicMock(side_effect=error), on_error, on_finish)
+
+    with pytest.raises(ValueError, match="body failed"), response:
+        raise ValueError("body failed")
+
+    on_error.assert_called_once_with(error)
+    on_finish.assert_called_once_with(error)
+
+
+def test_committed_transaction_cannot_be_reopened():
+    from .transaction import QueryTxState, QueryTxStateEnum
+
+    state = QueryTxState(QueryStrictSerializableReadWrite())
+    state._change_state(QueryTxStateEnum.COMMITTED)
+    with pytest.raises(RuntimeError, match="Transaction could not be moved from COMMITTED to BEGINED"):
+        state._change_state(QueryTxStateEnum.BEGINED)
+    assert state._state is QueryTxStateEnum.COMMITTED

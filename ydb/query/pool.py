@@ -1,37 +1,36 @@
 from __future__ import annotations
 
 import logging
+import queue
+import threading
+import time
 from concurrent import futures
 from typing import (
-    Callable,
-    Optional,
-    List,
-    Dict,
-    Any,
-    Union,
     TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Union,
 )
-import time
-import threading
-import queue
 
-from .base import BaseQueryTxMode, QueryExplainResultFormat
-from .base import QueryClientSettings
-from .session import (
-    QuerySession,
-)
-from ..retries import (
+from ydb import convert, issues
+from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
+from ydb.observability.metrics import create_query_session_pool_metrics
+from ydb.retries import (
     RetrySettings,
     retry_operation_sync,
 )
-from .. import issues
-from .. import convert
-from ..settings import BaseRequestSettings
-from ..observability.metrics import create_query_session_pool_metrics
-from .._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
+from ydb.settings import BaseRequestSettings
+
+from .base import BaseQueryTxMode, QueryClientSettings, QueryExplainResultFormat
+from .session import (
+    QuerySession,
+)
 
 if TYPE_CHECKING:
-    from ..driver import Driver as SyncDriver
+    from ydb.driver import Driver as SyncDriver
 
 logger = logging.getLogger(__name__)
 
@@ -68,12 +67,12 @@ class QuerySessionPool:
         self._query_client_settings = query_client_settings
         self._metrics = create_query_session_pool_metrics(name, driver, self._size)
 
-    def _create_new_session(self, timeout: Optional[float]):
+    def _create_new_session(self, timeout: float | None):
         session = QuerySession(self._driver, settings=self._query_client_settings)
         self._metrics.attach(session)
         with self._metrics.measure_create():
             session.create(settings=BaseRequestSettings().with_timeout(timeout))
-        logger.debug(f"New session was created for pool. Session id: {session.session_id}")
+        logger.debug("New session was created for pool. Session id: %s", session.session_id)
         return session
 
     def acquire(self, timeout: Optional[float] = None) -> QuerySession:
@@ -92,7 +91,7 @@ class QuerySessionPool:
         try:
             if self._should_stop.is_set():
                 logger.error("An attempt to take session from closed session pool.")
-                raise issues.SessionPoolClosed()
+                raise issues.SessionPoolClosed
 
             session = None
             try:
@@ -115,13 +114,14 @@ class QuerySessionPool:
             if session is not None:
                 if session.is_active:
                     self._metrics.on_acquired(session)
-                    logger.debug(f"Acquired active session from queue: {session.session_id}")
+                    logger.debug("Acquired active session from queue: %s", session.session_id)
                     return session
-                else:
-                    self._current_size -= 1
-                    logger.debug(f"Acquired dead session from queue: {session.session_id}")
+                self._current_size -= 1
+                logger.debug("Acquired dead session from queue: %s", session.session_id)
 
-            logger.debug(f"Session pool is not large enough: {self._current_size} < {self._size}, will create new one.")
+            logger.debug(
+                "Session pool is not large enough: %s < %s, will create new one.", self._current_size, self._size
+            )
             finish = time.monotonic()
             time_left = max(0, timeout - (finish - start)) if timeout is not None else None
             session = self._create_new_session(time_left)
@@ -156,7 +156,7 @@ class QuerySessionPool:
         """
 
         if self._should_stop.is_set():
-            raise issues.SessionPoolClosed()
+            raise issues.SessionPoolClosed
 
         retry_settings = RetrySettings() if retry_settings is None else retry_settings
 
@@ -177,7 +177,7 @@ class QuerySessionPool:
         """Asynchronously execute a transaction in a retriable way."""
 
         if self._should_stop.is_set():
-            raise issues.SessionPoolClosed()
+            raise issues.SessionPoolClosed
 
         return self._tp.submit(
             self.retry_tx_sync,
@@ -194,7 +194,7 @@ class QuerySessionPool:
         """Asynchronously execute a retryable operation."""
 
         if self._should_stop.is_set():
-            raise issues.SessionPoolClosed()
+            raise issues.SessionPoolClosed
 
         return self._tp.submit(self.retry_operation_sync, callee, retry_settings, *args, **kwargs)
 
@@ -221,9 +221,9 @@ class QuerySessionPool:
         """
 
         if self._should_stop.is_set():
-            raise issues.SessionPoolClosed()
+            raise issues.SessionPoolClosed
 
-        tx_mode = tx_mode if tx_mode else _ydb_query_public.QuerySerializableReadWrite()
+        tx_mode = tx_mode or _ydb_query_public.QuerySerializableReadWrite()
         retry_settings = RetrySettings() if retry_settings is None else retry_settings
 
         def wrapped_callee():
@@ -259,7 +259,7 @@ class QuerySessionPool:
         """
 
         if self._should_stop.is_set():
-            raise issues.SessionPoolClosed()
+            raise issues.SessionPoolClosed
 
         retry_settings = RetrySettings() if retry_settings is None else retry_settings
 
@@ -282,7 +282,7 @@ class QuerySessionPool:
         """Asynchronously execute a query with retries."""
 
         if self._should_stop.is_set():
-            raise issues.SessionPoolClosed()
+            raise issues.SessionPoolClosed
 
         return self._tp.submit(
             self.execute_with_retries,

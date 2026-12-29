@@ -4,12 +4,12 @@ import asyncio
 import logging
 from typing import Optional
 
-from ... import issues, _apis
-from ..._grpc.grpcwrapper.common_utils import IToProto, GrpcWrapperAsyncIO
-from ..._grpc.grpcwrapper.ydb_coordination import (
+from ydb import _apis, issues
+from ydb._grpc.grpcwrapper.common_utils import GrpcWrapperAsyncIO, IToProto
+from ydb._grpc.grpcwrapper.ydb_coordination import (
     FromServer,
-    SessionStart,
     Ping,
+    SessionStart,
 )
 
 logger = logging.getLogger(__name__)
@@ -21,10 +21,10 @@ class CoordinationStream:
         self._stream = GrpcWrapperAsyncIO(FromServer.from_proto)
 
         self._incoming = asyncio.Queue()
-        self._reader_task: Optional[asyncio.Task] = None
+        self._reader_task: asyncio.Task | None = None
 
         self._closed = False
-        self.session_id: Optional[int] = None
+        self.session_id: int | None = None
 
     async def start_session(
         self,
@@ -92,7 +92,7 @@ class CoordinationStream:
 
             try:
                 await self._stream.close()
-            except Exception:
+            except Exception:  # noqa: S110 - Best-effort cleanup.
                 pass
 
     async def send(self, req: IToProto):
@@ -125,5 +125,5 @@ class CoordinationStream:
 
         try:
             await self._stream.close()
-        except Exception:
+        except Exception:  # noqa: S110 - Best-effort cleanup.
             pass

@@ -1,16 +1,16 @@
 import asyncio
 from typing import Any, Optional
 
-from . import connection as conn_impl
-
-from ydb import issues, _apis
+from ydb import _apis, issues
 from ydb.driver import DriverConfig
 from ydb.resolver import (
-    DiscoveryUnchanged as DiscoveryUnchanged,
-    DiscoveryResult,
     DiscoveryEndpointsResolver as _DiscoveryEndpointsResolver,
+    DiscoveryResult,
+    DiscoveryUnchanged as DiscoveryUnchanged,
     _list_endpoints_request_factory,
 )
+
+from . import connection as conn_impl
 
 
 class _FakeLock:
@@ -71,7 +71,6 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
                 resolved,
             )
 
-            return resolved
         except asyncio.CancelledError:
             if generation == self._generation:
                 raise
@@ -87,6 +86,8 @@ class DiscoveryEndpointsResolver(_DiscoveryEndpointsResolver):
                 endpoint,
                 e,
             )
+        else:
+            return resolved
 
         finally:
             self._cancel_poll = None

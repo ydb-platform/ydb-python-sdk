@@ -1,6 +1,6 @@
-# -*- coding: utf-8 -*-
-import jwt
 import time
+
+import jwt
 
 from ydb.oauth2_token_exchange import JwtTokenSource
 
@@ -13,7 +13,7 @@ def check_exception(f):
         f()
     except Exception:
         return
-    assert False, "Exception is expected"
+    raise AssertionError("Exception is expected")
 
 
 def test_no_signing_method():

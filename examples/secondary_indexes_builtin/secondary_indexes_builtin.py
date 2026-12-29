@@ -1,7 +1,9 @@
-import iso8601
 import os
+from concurrent.futures import TimeoutError as FutureTimeoutError
+
+import iso8601
+
 import ydb
-from concurrent.futures import TimeoutError
 
 FILL_DATA_QUERY = """
 --!syntax_v1
@@ -59,14 +61,14 @@ WHERE t2.name == $userName;
 """
 
 
-class Series(object):
+class Series:
     __slots__ = (
+        "info",
+        "release_date",
         "series_id",
         "title",
-        "release_date",
-        "info",
-        "views",
         "uploaded_user_id",
+        "views",
     )
 
     def __init__(self, series_id, title, release_date, info, views, uploaded_user_id):
@@ -82,15 +84,11 @@ class Series(object):
         return cls(**entry)
 
     def __str__(self):
-        return "Series<series_id: %s, title: %s, views: %d>" % (
-            self.series_id,
-            self.title,
-            int(self.views),
-        )
+        return f"Series<series_id: {self.series_id!s}, title: {self.title!s}, views: {int(self.views)}>"
 
 
-class User(object):
-    __slots__ = ("user_id", "name", "age")
+class User:
+    __slots__ = ("age", "name", "user_id")
 
     def __init__(self, user_id, name, age):
         self.user_id = user_id
@@ -111,7 +109,7 @@ def is_directory_exists(driver, path):
 
 
 def ensure_path_exists(driver, database, path):
-    paths_to_create = list()
+    paths_to_create = []
     path = path.rstrip("/")
     while path not in ("", database):
         full_path = os.path.join(database, path)
@@ -223,10 +221,10 @@ def select_by_username(session_pool, path, username):
             parameters={"$userName": username},
         )
 
-        series_rows = list(map(lambda x: Series(**x), result_sets[0].rows))
-        print("Series by %s" % username)
+        series_rows = [Series(**row) for row in result_sets[0].rows]
+        print(f"Series by {username!s}")
         for series in series_rows:
-            print("Series %s" % str(series))
+            print(f"Series {series!s}")
         return series_rows
 
     return session_pool.retry_operation_sync(callee)
@@ -237,11 +235,11 @@ def run(endpoint, database, path):
     with ydb.Driver(driver_config) as driver:
         try:
             driver.wait(timeout=5)
-        except TimeoutError:
+        except FutureTimeoutError as exc:
             print("Connect failed to YDB")
             print("Last reported errors by discovery:")
             print(driver.discovery_debug_details())
-            exit(1)
+            raise SystemExit(1) from exc
 
         with ydb.SessionPool(driver, size=10) as session_pool:
             ensure_path_exists(driver, database, path)

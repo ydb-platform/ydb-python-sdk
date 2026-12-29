@@ -1,8 +1,15 @@
 import asyncio
 from asyncio import wait_for
-import pytest
 from unittest import mock
+
+import pytest
+
 import ydb
+
+
+class TransactionAbortError(BaseException):
+    pass
+
 
 DEFAULT_TIMEOUT = 0.5
 DEFAULT_RETRY_SETTINGS = ydb.RetrySettings(max_retries=1)
@@ -15,16 +22,16 @@ class TestTopicTransactionalReader:
             def on_partition_session_start(self, event):
                 event.confirm(read_offset=1, commit_offset=1)
 
-        async with ydb.aio.QuerySessionPool(driver) as pool:
-            async with driver.topic_client.reader(
-                topic_with_messages, topic_consumer, event_handler=Handler()
-            ) as reader:
+        async with (
+            ydb.aio.QuerySessionPool(driver) as pool,
+            driver.topic_client.reader(topic_with_messages, topic_consumer, event_handler=Handler()) as reader,
+        ):
 
-                async def read_one(tx):
-                    batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
-                    assert batch.messages[0].offset == 1
+            async def read_one(tx):
+                batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
+                assert batch.messages[0].offset == 1
 
-                await pool.retry_tx_async(read_one, retry_settings=DEFAULT_RETRY_SETTINGS)
+            await pool.retry_tx_async(read_one, retry_settings=DEFAULT_RETRY_SETTINGS)
 
         async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:
             message = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
@@ -51,155 +58,167 @@ class TestTopicTransactionalReader:
                 assert msg.data.decode() == "789"
 
     async def test_rollback(self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer):
-        async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            async with ydb.aio.QuerySessionPool(driver) as pool:
+        async with (
+            driver.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.aio.QuerySessionPool(driver) as pool,
+        ):
+
+            async def callee(tx: ydb.aio.QueryTxContext):
+                batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
+                assert len(batch.messages) == 1
+                assert batch.messages[0].data.decode() == "123"
+
+                await tx.rollback()
+
+            await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
+            assert len(reader._reconnector._tx_to_batches_map) == 0
+
+            msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
+
+    async def test_tx_failed_if_update_offsets_call_failed(
+        self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer
+    ):
+        async with (
+            driver.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.aio.QuerySessionPool(driver) as pool,
+        ):
+            with mock.patch.object(
+                reader._reconnector,
+                "_do_commit_batches_with_tx_call",
+                side_effect=ydb.Error("Update offsets in tx failed"),
+            ):
 
                 async def callee(tx: ydb.aio.QueryTxContext):
+                    batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
+                    assert len(batch.messages) == 1
+                    assert batch.messages[0].data.decode() == "123"
+
+                with pytest.raises(ydb.Error, match="Transaction was failed"):
+                    await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
+
+                assert len(reader._reconnector._tx_to_batches_map) == 0
+
+                msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
+                assert msg.data.decode() == "123"
+
+    async def test_error_in_lambda(self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer):
+        async with (
+            driver.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.aio.QuerySessionPool(driver) as pool,
+        ):
+
+            async def callee(tx: ydb.aio.QueryTxContext):
+                batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
+                assert len(batch.messages) == 1
+                assert batch.messages[0].data.decode() == "123"
+
+                raise RuntimeError("Something went wrong")
+
+            with pytest.raises(RuntimeError):
+                await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
+
+            assert len(reader._reconnector._tx_to_batches_map) == 0
+
+            msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
+
+    async def test_error_during_commit(self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer):
+        async with (
+            driver.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.aio.QuerySessionPool(driver) as pool,
+        ):
+
+            async def callee(tx: ydb.aio.QueryTxContext):
+                with mock.patch.object(
+                    tx,
+                    "_commit_call",
+                    side_effect=ydb.Unavailable("YDB Unavailable"),
+                ):
+                    batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
+                    assert len(batch.messages) == 1
+                    assert batch.messages[0].data.decode() == "123"
+
+                    await tx.commit()
+
+            with pytest.raises(ydb.Unavailable):
+                await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
+
+            assert len(reader._reconnector._tx_to_batches_map) == 0
+
+            msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
+
+    async def test_error_during_rollback(self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer):
+        async with (
+            driver.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.aio.QuerySessionPool(driver) as pool,
+        ):
+
+            async def callee(tx: ydb.aio.QueryTxContext):
+                with mock.patch.object(
+                    tx,
+                    "_rollback_call",
+                    side_effect=ydb.Unavailable("YDB Unavailable"),
+                ):
                     batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
                     assert len(batch.messages) == 1
                     assert batch.messages[0].data.decode() == "123"
 
                     await tx.rollback()
 
+            with pytest.raises(ydb.Unavailable):
                 await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-                assert len(reader._reconnector._tx_to_batches_map) == 0
 
-                msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
+            assert len(reader._reconnector._tx_to_batches_map) == 0
 
-    async def test_tx_failed_if_update_offsets_call_failed(
-        self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer
-    ):
-        async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            async with ydb.aio.QuerySessionPool(driver) as pool:
-                with mock.patch.object(
-                    reader._reconnector,
-                    "_do_commit_batches_with_tx_call",
-                    side_effect=ydb.Error("Update offsets in tx failed"),
-                ):
-
-                    async def callee(tx: ydb.aio.QueryTxContext):
-                        batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
-                        assert len(batch.messages) == 1
-                        assert batch.messages[0].data.decode() == "123"
-
-                    with pytest.raises(ydb.Error, match="Transaction was failed"):
-                        await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-
-                    assert len(reader._reconnector._tx_to_batches_map) == 0
-
-                    msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
-                    assert msg.data.decode() == "123"
-
-    async def test_error_in_lambda(self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer):
-        async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            async with ydb.aio.QuerySessionPool(driver) as pool:
-
-                async def callee(tx: ydb.aio.QueryTxContext):
-                    batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
-                    assert len(batch.messages) == 1
-                    assert batch.messages[0].data.decode() == "123"
-
-                    raise RuntimeError("Something went wrong")
-
-                with pytest.raises(RuntimeError):
-                    await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-
-                assert len(reader._reconnector._tx_to_batches_map) == 0
-
-                msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
-
-    async def test_error_during_commit(self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer):
-        async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            async with ydb.aio.QuerySessionPool(driver) as pool:
-
-                async def callee(tx: ydb.aio.QueryTxContext):
-                    with mock.patch.object(
-                        tx,
-                        "_commit_call",
-                        side_effect=ydb.Unavailable("YDB Unavailable"),
-                    ):
-                        batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
-                        assert len(batch.messages) == 1
-                        assert batch.messages[0].data.decode() == "123"
-
-                        await tx.commit()
-
-                with pytest.raises(ydb.Unavailable):
-                    await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-
-                assert len(reader._reconnector._tx_to_batches_map) == 0
-
-                msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
-
-    async def test_error_during_rollback(self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer):
-        async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            async with ydb.aio.QuerySessionPool(driver) as pool:
-
-                async def callee(tx: ydb.aio.QueryTxContext):
-                    with mock.patch.object(
-                        tx,
-                        "_rollback_call",
-                        side_effect=ydb.Unavailable("YDB Unavailable"),
-                    ):
-                        batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
-                        assert len(batch.messages) == 1
-                        assert batch.messages[0].data.decode() == "123"
-
-                        await tx.rollback()
-
-                with pytest.raises(ydb.Unavailable):
-                    await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-
-                assert len(reader._reconnector._tx_to_batches_map) == 0
-
-                msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
+            msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
 
     async def test_tx_commit_after_reconnect_does_not_commit_stale_offsets(
         self, driver: ydb.aio.Driver, topic_with_messages, topic_consumer
     ):
-        async with driver.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            async with ydb.aio.QuerySessionPool(driver) as pool:
-                async with pool.checkout() as session:
-                    tx = session.transaction()
-                    await tx.begin()
+        async with (
+            driver.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.aio.QuerySessionPool(driver) as pool,
+        ):
+            async with pool.checkout() as session:
+                tx = session.transaction()
+                await tx.begin()
 
-                    batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
-                    assert batch.messages[0].data.decode() == "123"
+                batch = await wait_for(reader.receive_batch_with_tx(tx, max_messages=1), DEFAULT_TIMEOUT)
+                assert batch.messages[0].data.decode() == "123"
 
-                    reconnector = reader._reconnector
-                    old_stream = reconnector._stream_reader
+                reconnector = reader._reconnector
+                old_stream = reconnector._stream_reader
 
-                    with mock.patch.object(
-                        reconnector,
-                        "_do_commit_batches_with_tx_call",
-                        wraps=reconnector._do_commit_batches_with_tx_call,
-                    ) as update_offsets_call:
-                        # Force a reconnect between receive_batch_with_tx() and commit, so the
-                        # batch belongs to a partition session that no longer exists.
-                        old_stream._set_first_error(ydb.issues.ConnectionLost("forced reconnect"))
-                        for _ in range(100):
-                            await asyncio.sleep(0.05)
-                            current = reconnector._stream_reader
-                            if current is not None and current is not old_stream and current._started:
-                                break
-                        assert reconnector._stream_reader is not old_stream
+                with mock.patch.object(
+                    reconnector,
+                    "_do_commit_batches_with_tx_call",
+                    wraps=reconnector._do_commit_batches_with_tx_call,
+                ) as update_offsets_call:
+                    # Force a reconnect between receive_batch_with_tx() and commit, so the
+                    # batch belongs to a partition session that no longer exists.
+                    old_stream._set_first_error(ydb.issues.ConnectionLost("forced reconnect"))
+                    for _ in range(100):
+                        await asyncio.sleep(0.05)
+                        current = reconnector._stream_reader
+                        if current is not None and current is not old_stream and current._started:
+                            break
+                    assert reconnector._stream_reader is not old_stream
 
-                        # Committing the stale batch must fail loudly instead of silently
-                        # sending a gapped UpdateOffsetsInTransaction for the dead session.
-                        with pytest.raises(ydb.Error):
-                            await tx.commit()
+                    # Committing the stale batch must fail loudly instead of silently
+                    # sending a gapped UpdateOffsetsInTransaction for the dead session.
+                    with pytest.raises(ydb.Error):
+                        await tx.commit()
 
-                        update_offsets_call.assert_not_called()
+                    update_offsets_call.assert_not_called()
 
-                assert len(reader._reconnector._tx_to_batches_map) == 0
+            assert len(reader._reconnector._tx_to_batches_map) == 0
 
-                # The consumer offset must not have advanced: the message is read again.
-                msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
+            # The consumer offset must not have advanced: the message is read again.
+            msg = await wait_for(reader.receive_message(), DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
 
 
 class TestTopicTransactionalReaderSync:
@@ -224,112 +243,122 @@ class TestTopicTransactionalReaderSync:
                 assert msg.data.decode() == "789"
 
     def test_rollback(self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer):
-        with driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            with ydb.QuerySessionPool(driver_sync) as pool:
+        with (
+            driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.QuerySessionPool(driver_sync) as pool,
+        ):
 
-                def callee(tx: ydb.QueryTxContext):
+            def callee(tx: ydb.QueryTxContext):
+                batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
+                assert len(batch.messages) == 1
+                assert batch.messages[0].data.decode() == "123"
+
+                tx.rollback()
+
+            pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
+            assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
+
+            msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
+
+    def test_tx_failed_if_update_offsets_call_failed(
+        self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer
+    ):
+        with (
+            driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.QuerySessionPool(driver_sync) as pool,
+            mock.patch.object(
+                reader._async_reader._reconnector,
+                "_do_commit_batches_with_tx_call",
+                side_effect=ydb.Error("Update offsets in tx failed"),
+            ),
+        ):
+
+            def callee(tx: ydb.QueryTxContext):
+                batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
+                assert len(batch.messages) == 1
+                assert batch.messages[0].data.decode() == "123"
+
+            with pytest.raises(ydb.Error, match="Transaction was failed"):
+                pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
+
+            assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
+
+            msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
+
+    def test_error_in_lambda(self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer):
+        with (
+            driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.QuerySessionPool(driver_sync) as pool,
+        ):
+
+            def callee(tx: ydb.QueryTxContext):
+                batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
+                assert len(batch.messages) == 1
+                assert batch.messages[0].data.decode() == "123"
+
+                raise RuntimeError("Something went wrong")
+
+            with pytest.raises(RuntimeError):
+                pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
+
+            assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
+
+            msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
+
+    def test_error_during_commit(self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer):
+        with (
+            driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.QuerySessionPool(driver_sync) as pool,
+        ):
+
+            def callee(tx: ydb.QueryTxContext):
+                with mock.patch.object(
+                    tx,
+                    "_commit_call",
+                    side_effect=ydb.Unavailable("YDB Unavailable"),
+                ):
+                    batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
+                    assert len(batch.messages) == 1
+                    assert batch.messages[0].data.decode() == "123"
+
+                    tx.commit()
+
+            with pytest.raises(ydb.Unavailable):
+                pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
+
+            assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
+
+            msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
+
+    def test_error_during_rollback(self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer):
+        with (
+            driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader,
+            ydb.QuerySessionPool(driver_sync) as pool,
+        ):
+
+            def callee(tx: ydb.QueryTxContext):
+                with mock.patch.object(
+                    tx,
+                    "_rollback_call",
+                    side_effect=ydb.Unavailable("YDB Unavailable"),
+                ):
                     batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
                     assert len(batch.messages) == 1
                     assert batch.messages[0].data.decode() == "123"
 
                     tx.rollback()
 
+            with pytest.raises(ydb.Unavailable):
                 pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-                assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
 
-                msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
+            assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
 
-    def test_tx_failed_if_update_offsets_call_failed(
-        self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer
-    ):
-        with driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            with ydb.QuerySessionPool(driver_sync) as pool:
-                with mock.patch.object(
-                    reader._async_reader._reconnector,
-                    "_do_commit_batches_with_tx_call",
-                    side_effect=ydb.Error("Update offsets in tx failed"),
-                ):
-
-                    def callee(tx: ydb.QueryTxContext):
-                        batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
-                        assert len(batch.messages) == 1
-                        assert batch.messages[0].data.decode() == "123"
-
-                    with pytest.raises(ydb.Error, match="Transaction was failed"):
-                        pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-
-                    assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
-
-                    msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
-                    assert msg.data.decode() == "123"
-
-    def test_error_in_lambda(self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer):
-        with driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            with ydb.QuerySessionPool(driver_sync) as pool:
-
-                def callee(tx: ydb.QueryTxContext):
-                    batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
-                    assert len(batch.messages) == 1
-                    assert batch.messages[0].data.decode() == "123"
-
-                    raise RuntimeError("Something went wrong")
-
-                with pytest.raises(RuntimeError):
-                    pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-
-                assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
-
-                msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
-
-    def test_error_during_commit(self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer):
-        with driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            with ydb.QuerySessionPool(driver_sync) as pool:
-
-                def callee(tx: ydb.QueryTxContext):
-                    with mock.patch.object(
-                        tx,
-                        "_commit_call",
-                        side_effect=ydb.Unavailable("YDB Unavailable"),
-                    ):
-                        batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
-                        assert len(batch.messages) == 1
-                        assert batch.messages[0].data.decode() == "123"
-
-                        tx.commit()
-
-                with pytest.raises(ydb.Unavailable):
-                    pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-
-                assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
-
-                msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
-
-    def test_error_during_rollback(self, driver_sync: ydb.Driver, topic_with_messages, topic_consumer):
-        with driver_sync.topic_client.reader(topic_with_messages, topic_consumer) as reader:
-            with ydb.QuerySessionPool(driver_sync) as pool:
-
-                def callee(tx: ydb.QueryTxContext):
-                    with mock.patch.object(
-                        tx,
-                        "_rollback_call",
-                        side_effect=ydb.Unavailable("YDB Unavailable"),
-                    ):
-                        batch = reader.receive_batch_with_tx(tx, max_messages=1, timeout=DEFAULT_TIMEOUT)
-                        assert len(batch.messages) == 1
-                        assert batch.messages[0].data.decode() == "123"
-
-                        tx.rollback()
-
-                with pytest.raises(ydb.Unavailable):
-                    pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
-
-                assert len(reader._async_reader._reconnector._tx_to_batches_map) == 0
-
-                msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
-                assert msg.data.decode() == "123"
+            msg = reader.receive_message(timeout=DEFAULT_TIMEOUT)
+            assert msg.data.decode() == "123"
 
 
 class TestTopicTransactionalWriter:
@@ -338,7 +367,7 @@ class TestTopicTransactionalWriter:
 
             async def callee(tx: ydb.aio.QueryTxContext):
                 tx_writer = driver.topic_client.tx_writer(tx, topic_path)
-                await tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                await tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
             await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
 
@@ -350,7 +379,7 @@ class TestTopicTransactionalWriter:
 
             async def callee(tx: ydb.aio.QueryTxContext):
                 tx_writer = driver.topic_client.tx_writer(tx, topic_path)
-                await tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                await tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
                 await tx.rollback()
 
@@ -366,11 +395,11 @@ class TestTopicTransactionalWriter:
 
             async def callee(tx: ydb.aio.QueryTxContext):
                 tx_writer = driver.topic_client.tx_writer(tx, topic_path)
-                await tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                await tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
-                raise BaseException("error")
+                raise TransactionAbortError("error")
 
-            with pytest.raises(BaseException):
+            with pytest.raises(TransactionAbortError, match="error"):
                 await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
 
         with pytest.raises(asyncio.TimeoutError):
@@ -388,7 +417,7 @@ class TestTopicTransactionalWriter:
                     side_effect=ydb.Unavailable("YDB Unavailable"),
                 ):
                     tx_writer = driver.topic_client.tx_writer(tx, topic_path)
-                    await tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                    await tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
                     await tx.commit()
 
             with pytest.raises(ydb.Unavailable):
@@ -406,7 +435,7 @@ class TestTopicTransactionalWriter:
             async def callee(tx: ydb.aio.QueryTxContext):
                 nonlocal error_raised
                 tx_writer = driver.topic_client.tx_writer(tx, topic_path)
-                await tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                await tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
                 if not error_raised:
                     error_raised = True
@@ -427,7 +456,7 @@ class TestTopicTransactionalWriter:
                 tx_writer = driver.topic_client.tx_writer(tx, topic_path)
                 for _ in range(3):
                     async with await tx.execute("select 1"):
-                        await tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                        await tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
             await pool.retry_tx_async(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
 
@@ -438,7 +467,7 @@ class TestTopicTransactionalWriterSync:
 
             def callee(tx: ydb.QueryTxContext):
                 tx_writer = driver_sync.topic_client.tx_writer(tx, topic_path)
-                tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
             pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
 
@@ -450,7 +479,7 @@ class TestTopicTransactionalWriterSync:
 
             def callee(tx: ydb.QueryTxContext):
                 tx_writer = driver_sync.topic_client.tx_writer(tx, topic_path)
-                tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
                 tx.rollback()
 
@@ -466,11 +495,11 @@ class TestTopicTransactionalWriterSync:
 
             def callee(tx: ydb.QueryTxContext):
                 tx_writer = driver_sync.topic_client.tx_writer(tx, topic_path)
-                tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
-                raise BaseException("error")
+                raise TransactionAbortError("error")
 
-            with pytest.raises(BaseException):
+            with pytest.raises(TransactionAbortError, match="error"):
                 pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)
 
         with pytest.raises(TimeoutError):
@@ -488,7 +517,7 @@ class TestTopicTransactionalWriterSync:
                     side_effect=ydb.Unavailable("YDB Unavailable"),
                 ):
                     tx_writer = driver_sync.topic_client.tx_writer(tx, topic_path)
-                    tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                    tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
                     tx.commit()
 
             with pytest.raises(ydb.Unavailable):
@@ -506,7 +535,7 @@ class TestTopicTransactionalWriterSync:
             def callee(tx: ydb.QueryTxContext):
                 nonlocal error_raised
                 tx_writer = driver_sync.topic_client.tx_writer(tx, topic_path)
-                tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
                 if not error_raised:
                     error_raised = True
@@ -527,6 +556,6 @@ class TestTopicTransactionalWriterSync:
                 tx_writer = driver_sync.topic_client.tx_writer(tx, topic_path)
                 for _ in range(3):
                     with tx.execute("select 1"):
-                        tx_writer.write(ydb.TopicWriterMessage(data="123".encode()))
+                        tx_writer.write(ydb.TopicWriterMessage(data=b"123"))
 
             pool.retry_tx_sync(callee, retry_settings=DEFAULT_RETRY_SETTINGS)

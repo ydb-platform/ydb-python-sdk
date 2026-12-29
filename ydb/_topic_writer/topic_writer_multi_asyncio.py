@@ -5,19 +5,26 @@ import concurrent.futures
 import copy
 import datetime
 import inspect
-import uuid
 import logging
+import uuid
 import weakref
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
+from typing import Callable, Dict, Iterator, List, Mapping, Optional, Union
+
+from ydb import _apis, issues
+from ydb._grpc.grpcwrapper import ydb_topic as _ydb_topic, ydb_topic_public_types as _ydb_topic_public_types
+from ydb._grpc.grpcwrapper.common_utils import to_thread
+from ydb._grpc.grpcwrapper.ydb_topic_public_types import PublicAutoPartitioningStrategy, PublicCodec
+from ydb._topic_common.common import create_result_wrapper
+from ydb.settings import BaseRequestSettings
 
 from .topic_writer import (
     InternalMessage,
     Message,
     PublicMessage,
-    PublicWriterSettings,
     PublicWriteResult,
     PublicWriteResultTypes,
+    PublicWriterSettings,
     TopicWriterClosedError,
     TopicWriterError,
     TopicWriterPartitionSplitError,
@@ -31,13 +38,6 @@ from .topic_writer_partition_chooser import (
     PublicPartitionByKeyKafka,
     PublicPartitionChooser,
 )
-from .. import _apis, issues
-from ..settings import BaseRequestSettings
-from .._topic_common.common import create_result_wrapper
-from .._grpc.grpcwrapper.common_utils import to_thread
-from .._grpc.grpcwrapper import ydb_topic as _ydb_topic
-from .._grpc.grpcwrapper import ydb_topic_public_types as _ydb_topic_public_types
-from .._grpc.grpcwrapper.ydb_topic_public_types import PublicAutoPartitioningStrategy, PublicCodec
 
 _PartitionInfo = _ydb_topic_public_types.PublicDescribeTopicResult.PartitionInfo
 
@@ -101,9 +101,9 @@ class _InflightMessage:
     user_future: asyncio.Future
     seqno: int
     partition_id: int
-    sub_future: Optional[asyncio.Future] = field(default=None)
+    sub_future: asyncio.Future | None = field(default=None)
     size_bytes: int = 0
-    _flush_waiter: Optional[asyncio.Future] = field(default=None, init=False)
+    _flush_waiter: asyncio.Future | None = field(default=None, init=False)
 
     def flush_waiter(self) -> asyncio.Future:
         # The caller can cancel user_future while this message is still being delivered.
@@ -111,7 +111,7 @@ class _InflightMessage:
             self._flush_waiter = self.user_future.get_loop().create_future()
         return self._flush_waiter
 
-    def finish(self, outcome: Union[PublicWriteResultTypes, BaseException]) -> None:
+    def finish(self, outcome: PublicWriteResultTypes | BaseException) -> None:
         for future in (self.user_future, self._flush_waiter):
             if future is None or future.done():
                 continue
@@ -150,7 +150,7 @@ class TopicWriterMultiAsyncIO:
         assert prefix is not None
         self._prefix: str = prefix
         # Resolved in _init(): the configured chooser, or an adaptive default.
-        self._chooser: Optional[PublicPartitionChooser] = settings.partition_chooser
+        self._chooser: PublicPartitionChooser | None = settings.partition_chooser
         self._closing = False
         self._closed = False
         self._write_error: asyncio.Future[BaseException] = self._loop.create_future()
@@ -160,26 +160,26 @@ class TopicWriterMultiAsyncIO:
                 settings.max_buffer_size_bytes, settings.max_buffer_messages, settings.buffer_wait_timeout_sec
             )
         self._lock = asyncio.Lock()
-        self._writers: Dict[int, WriterAsyncIO] = {}
-        self._partitions: Dict[int, object] = {}
+        self._writers: dict[int, WriterAsyncIO] = {}
+        self._partitions: dict[int, object] = {}
         # partition_id -> {seqno -> in-flight message}, un-acked messages we may resend.
-        self._inflight: Dict[int, Dict[int, _InflightMessage]] = {}
+        self._inflight: dict[int, dict[int, _InflightMessage]] = {}
         # One sequence for the whole writer, seeded above the last_seqno of every producer we
         # open, so a message keeps its number when a split moves it to another partition.
         self._seqno: int = 0
         # partition_id -> last persisted seqno reported by the current sub-writer's init.
-        self._server_init_seqno: Dict[int, int] = {}
+        self._server_init_seqno: dict[int, int] = {}
         # partition_id -> server's last persisted seqno for a retired producer. Final once read:
         # nothing writes under that producer id again.
-        self._retired_max_seqno: Dict[int, int] = {}
+        self._retired_max_seqno: dict[int, int] = {}
         # partition_id -> highest acked seqno.
-        self._max_acked: Dict[int, int] = {}
+        self._max_acked: dict[int, int] = {}
         # Partitions whose sub-writer is being torn down for a repartition or a recovery. Ack
         # failures from such a writer are expected and must not reach the user.
         self._retiring: set = set()
         # partition_id -> in-progress repartition task, so repeated OVERLOADED for one partition
         # coalesce and close() can cancel and await them.
-        self._repartition_tasks: Dict[int, asyncio.Future] = {}
+        self._repartition_tasks: dict[int, asyncio.Future] = {}
         # partition_id -> monotonic time of the last write/creation, for idle eviction.
         self._last_write_at: Dict[int, float] = {}
         self._idle_timeout = (
@@ -188,7 +188,7 @@ class TopicWriterMultiAsyncIO:
             else _DEFAULT_WRITER_IDLE_TIMEOUT
         )
         self._init_task = asyncio.ensure_future(self._init())
-        self._reaper_task: Optional[asyncio.Future] = None
+        self._reaper_task: asyncio.Future | None = None
         if self._idle_timeout > 0:
             # Hold only a weakref so the reaper does not keep the writer alive against GC.
             self._reaper_task = asyncio.ensure_future(self._idle_reaper(weakref.ref(self), self._idle_timeout))
@@ -268,7 +268,7 @@ class TopicWriterMultiAsyncIO:
 
     def _check_closed(self):
         if self._closing or self._closed:
-            raise TopicWriterClosedError()
+            raise TopicWriterClosedError
 
     def _build_writer_settings(
         self,
@@ -278,7 +278,7 @@ class TopicWriterMultiAsyncIO:
     ) -> PublicWriterSettings:
         return PublicWriterSettings(
             topic=self._settings.topic,
-            producer_id="%s-%d" % (self._prefix, partition_id),
+            producer_id=f"{self._prefix!s}-{partition_id}",
             # Unpinned (pin_partition=False) leaves the session routed by message group instead,
             # which is the only way to reach a partition that is no longer active.
             partition_id=partition_id if pin_partition else None,
@@ -316,7 +316,7 @@ class TopicWriterMultiAsyncIO:
             self._seqno = max(self._seqno, last_seqno)
         return writer
 
-    async def _writer_for_migration(self, message: PublicMessage) -> Tuple[int, WriterAsyncIO]:
+    async def _writer_for_migration(self, message: PublicMessage) -> tuple[int, WriterAsyncIO]:
         assert self._chooser is not None
         for attempt in range(_REPARTITION_DISCOVER_ATTEMPTS):
             partition_id = self._chooser.choose_partition(message)
@@ -330,7 +330,7 @@ class TopicWriterMultiAsyncIO:
                     raise
         raise AssertionError("unreachable")
 
-    def _schedule_repartition(self, partition_id: int, *, refresh_only: bool = False) -> Optional[asyncio.Future]:
+    def _schedule_repartition(self, partition_id: int, *, refresh_only: bool = False) -> asyncio.Future | None:
         """Start (or join) the repartition of one partition.
 
         A burst of OVERLOADED for the same partition must not start several concurrent
@@ -349,7 +349,7 @@ class TopicWriterMultiAsyncIO:
             else self._on_partition_overloaded(partition_id)
         )
         task = self._loop.create_task(recovery)
-        task.set_name("multiwriter repartition %d" % partition_id)
+        task.set_name(f"multiwriter repartition {partition_id}")
         self._repartition_tasks[partition_id] = task
 
         def _forget(finished: asyncio.Future) -> None:
@@ -376,7 +376,7 @@ class TopicWriterMultiAsyncIO:
         assert sub_future is not None
         sub_future.add_done_callback(lambda f: self._on_sub_result(entry.partition_id, entry.seqno, f))
 
-    def _finish_message(self, entry: _InflightMessage, outcome: Union[PublicWriteResultTypes, BaseException]) -> None:
+    def _finish_message(self, entry: _InflightMessage, outcome: PublicWriteResultTypes | BaseException) -> None:
         if self._buffer is not None:
             self._buffer.release(entry.size_bytes)
         entry.finish(outcome)
@@ -431,7 +431,7 @@ class TopicWriterMultiAsyncIO:
         # close(); closing a writer we are discarding must never abort a repartition.
         try:
             await writer.close(flush=False)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("multi-writer: ignoring error while closing a discarded sub-writer", exc_info=True)
 
     async def _probe_server_seqno(self, partition_id: int) -> int:
@@ -499,7 +499,7 @@ class TopicWriterMultiAsyncIO:
         return cut
 
     @staticmethod
-    def _children_cover_parent(parent, children: List[_PartitionInfo]) -> bool:
+    def _children_cover_parent(parent, children: list[_PartitionInfo]) -> bool:
         """Validate coverage before retiring a parent, so a gap cannot misroute its keys."""
         parent_range = getattr(parent, "key_range", None)
         if parent_range is None and all(child.key_range is None for child in children):
@@ -523,14 +523,13 @@ class TopicWriterMultiAsyncIO:
                 return False  # gap between the covered prefix and this child
             if not to_bound:
                 return True  # this child runs to the end of the key space
-            if to_bound > cursor:
-                cursor = to_bound
+            cursor = max(cursor, to_bound)
             if parent_end and cursor >= parent_end:
                 return True
         return False
 
     @staticmethod
-    def _active_descendants(partition_id: int, partitions: List[_PartitionInfo]) -> List[_PartitionInfo]:
+    def _active_descendants(partition_id: int, partitions: list[_PartitionInfo]) -> list[_PartitionInfo]:
         by_id = {p.partition_id: p for p in partitions}
         children = {p.partition_id: set(p.child_partition_ids) for p in partitions}
         for partition in partitions:
@@ -552,7 +551,7 @@ class TopicWriterMultiAsyncIO:
                 pending.extend(descendants)
         return leaves
 
-    async def _discover_children(self, partition_id: int) -> Tuple[List[int], List[_PartitionInfo]]:
+    async def _discover_children(self, partition_id: int) -> tuple[list[int], list[_PartitionInfo]]:  # noqa: C901, PLR0912
         """Find all connected retiring parents and their active descendants.
 
         A merge can connect parents through intermediate, already retired partitions.
@@ -565,7 +564,7 @@ class TopicWriterMultiAsyncIO:
                 for child_id in partition.child_partition_ids:
                     parents.setdefault(child_id, set()).add(partition.partition_id)
 
-            children: Dict[int, _PartitionInfo] = {}
+            children: dict[int, _PartitionInfo] = {}
             retired = set()
             seen_ancestors = set()
             pending = [partition_id]
@@ -577,7 +576,7 @@ class TopicWriterMultiAsyncIO:
                 retired.add(old)
                 descendants = self._active_descendants(old, description.partitions)
                 complete = complete and self._children_cover_parent(self._partitions.get(old), descendants)
-                ancestors: List[int] = []
+                ancestors: list[int] = []
                 for child in descendants:
                     children[child.partition_id] = child
                     ancestors.extend(parents.get(child.partition_id, ()))
@@ -600,7 +599,8 @@ class TopicWriterMultiAsyncIO:
             p.partition_id == partition_id and p.active and not p.child_partition_ids for p in description.partitions
         ):
             return [], []
-        raise _IncompletePartitionTopology("active descendants do not cover partition %d" % partition_id)
+        error_message = f"active descendants do not cover partition {partition_id}"
+        raise _IncompletePartitionTopology(error_message)
 
     def _fail_partition_inflight(self, partition_id: int, err: BaseException) -> None:
         """Give every in-flight message of an unusable partition a terminal outcome.
@@ -631,12 +631,13 @@ class TopicWriterMultiAsyncIO:
         """
         try:
             await self._handle_repartition(partition_id)
-            return
         except asyncio.CancelledError:
             raise
         except Exception as err:
             logger.exception("multi-writer: repartition of partition %d failed; recovering", partition_id)
             failure: BaseException = err
+        else:
+            return
 
         try:
             async with self._lock:
@@ -659,7 +660,7 @@ class TopicWriterMultiAsyncIO:
         async with self._lock:
             await self._handle_repartition_locked(partition_id, recover=recover)
 
-    async def _handle_repartition_locked(self, partition_id: int, *, recover: bool = True):
+    async def _handle_repartition_locked(self, partition_id: int, *, recover: bool = True):  # noqa: C901, PLR0912
         if partition_id not in self._partitions:
             return  # already handled by a sibling parent's event
         assert self._chooser is not None
@@ -730,20 +731,19 @@ class TopicWriterMultiAsyncIO:
         self,
         child_id: int,
         seqno: int,
-        target: Dict[int, _InflightMessage],
-    ) -> Optional[BaseException]:
+        target: dict[int, _InflightMessage],
+    ) -> BaseException | None:
         """Reject a collision with the target's in-flight messages or persisted history."""
         if seqno in target:
-            return TopicWriterError("seqno %d is already in flight on partition %d" % (seqno, child_id))
+            return TopicWriterError(f"seqno {seqno} is already in flight on partition {child_id}")
         server_seqno = self._server_init_seqno.get(child_id, 0)
         if seqno <= server_seqno:
             return TopicWriterError(
-                "seqno %d cannot be resent to partition %d: its producer has already persisted"
-                " up to %d" % (seqno, child_id, server_seqno)
+                f"seqno {seqno} cannot be resent to partition {child_id}: its producer has already persisted up to {server_seqno}"
             )
         return None
 
-    async def _migrate_messages(self, cuts: Dict[int, int]):
+    async def _migrate_messages(self, cuts: dict[int, int]):  # noqa: C901, PLR0912
         entries = []
         for partition_id, cut in cuts.items():
             for seqno, entry in list(self._inflight.get(partition_id, {}).items()):
@@ -760,7 +760,7 @@ class TopicWriterMultiAsyncIO:
             assert self._chooser is not None
             try:
                 child_id, child_writer = await self._writer_for_migration(entry.message)
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 # The message cannot be placed: no ready leaf owns its key, or the child itself
                 # went inactive (splits cascade). Fail it and everything after it -- dropping
                 # would lose the message silently, and skipping ahead would reorder the key.
@@ -828,7 +828,7 @@ class TopicWriterMultiAsyncIO:
             converted.append(message)
 
         await self.wait_init()
-        futures: List[asyncio.Future] = []
+        futures: list[asyncio.Future] = []
         for message in converted:
             futures.append(await self._admit_message(message))
 
@@ -874,9 +874,10 @@ class TopicWriterMultiAsyncIO:
             return self._seqno + 1
         assert message.seqno is not None
         if message.seqno <= self._seqno:
-            raise TopicWriterError(
-                "Message seqno must increase across the whole multi-writer: %d <= %d" % (message.seqno, self._seqno)
+            error_message = (
+                f"Message seqno must increase across the whole multi-writer: {message.seqno} <= {self._seqno}"
             )
+            raise TopicWriterError(error_message)
         return message.seqno
 
     async def _enqueue_message(
@@ -914,7 +915,7 @@ class TopicWriterMultiAsyncIO:
         return results if isinstance(futures, list) else results[0]
 
     @staticmethod
-    async def _idle_reaper(mw_ref: "weakref.ref", idle_timeout: float):
+    async def _idle_reaper(mw_ref: weakref.ref, idle_timeout: float):
         interval = max(1.0, idle_timeout / 3)
         try:
             while True:
@@ -924,7 +925,7 @@ class TopicWriterMultiAsyncIO:
                     return
                 try:
                     await mw._evict_idle_writers()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("multi-writer: idle eviction pass failed", exc_info=True)
                 del mw  # drop the strong ref so the writer can be GC'd while we sleep
         except asyncio.CancelledError:
@@ -984,11 +985,11 @@ class TopicWriterMultiAsyncIO:
         self._check_closed()
         await self._flush_impl()
 
-    async def close(self, *, flush: bool = True):
+    async def close(self, *, flush: bool = True):  # noqa: C901, PLR0912
         if self._closed:
             return
 
-        error: Optional[BaseException] = None
+        error: BaseException | None = None
         # Stop new admissions before taking the flush snapshot. Recovery still serves accepted writes.
         self._closing = True
         if self._buffer is not None:

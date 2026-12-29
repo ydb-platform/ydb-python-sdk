@@ -1,19 +1,17 @@
-# -*- coding: utf-8 -*-
-import grpc
 import logging
-import threading
 import os
-from typing import Any, List, Mapping, Optional, Tuple, Type, TYPE_CHECKING
+import threading
+from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Tuple, Type
 
-from . import credentials as credentials_impl, table, scheme, pool
-from . import tracing
-from . import _utilities
+import grpc
+
+from . import _utilities, credentials as credentials_impl, pool, scheme, table, tracing
 
 if TYPE_CHECKING:
     from .credentials import Credentials
     from .models import YdbType
-    from .table import TableClientSettings
     from .query.base import QueryClientSettings
+    from .table import TableClientSettings
 
 
 logger = logging.getLogger(__name__)
@@ -22,7 +20,7 @@ logger = logging.getLogger(__name__)
 class _TypeMapping(Mapping):
     __slots__ = ("_values",)
 
-    def __init__(self, values: Optional[Mapping] = None) -> None:
+    def __init__(self, values: Mapping | None = None) -> None:
         self._values = dict(values or {})
 
     def __getitem__(self, key: type) -> Any:
@@ -40,7 +38,8 @@ class _TypeMapping(Mapping):
 
 def _validate_grpc_channel_shutdown_timeout(timeout: float) -> None:
     if not 0 <= timeout <= threading.TIMEOUT_MAX:
-        raise ValueError(f"grpc_channel_shutdown_timeout must be between 0 and {threading.TIMEOUT_MAX} seconds")
+        error_message = f"grpc_channel_shutdown_timeout must be between 0 and {threading.TIMEOUT_MAX} seconds"
+        raise ValueError(error_message)
 
 
 class RPCCompression:
@@ -60,12 +59,11 @@ def default_credentials(
         if credentials is None:
             ctx.trace({"credentials.anonymous": True})
             return credentials_impl.AnonymousCredentials()
-        else:
-            ctx.trace({"credentials.prepared": True})
-            return credentials
+        ctx.trace({"credentials.prepared": True})
+        return credentials
 
 
-def credentials_from_env_variables(tracer: Optional[tracing.Tracer] = None) -> "Credentials":
+def credentials_from_env_variables(tracer: Optional[tracing.Tracer] = None) -> "Credentials":  # noqa: PLR0911
     tracer = tracer if tracer is not None else tracing.Tracer(None)
     with tracer.trace("Driver.credentials_from_env_variables") as ctx:
         service_account_key_file = os.getenv("YDB_SERVICE_ACCOUNT_KEY_FILE_CREDENTIALS")
@@ -115,7 +113,7 @@ def credentials_from_env_variables(tracer: Optional[tracing.Tracer] = None) -> "
         return iam.MetadataUrlCredentials(tracer=tracer)
 
 
-class DriverConfig(object):
+class DriverConfig:
     __slots__ = (
         "endpoint",
         "database",
@@ -286,13 +284,14 @@ class DriverConfig(object):
         return self
 
     def _update_attrs_by_kwargs(self, **kwargs: Any) -> None:
-        for key, value in kwargs.items():
+        for key, argument in kwargs.items():
+            value = argument
             if value is not None:
                 if key == "grpc_channel_shutdown_timeout":
                     _validate_grpc_channel_shutdown_timeout(value)
                 if getattr(self, key) is not None:
                     logger.warning(
-                        f"Arg {key} was used in both DriverConfig and Driver. Value from Driver will be used."
+                        "Arg %s was used in both DriverConfig and Driver. Value from Driver will be used.", key
                     )
                 if key == "type_mapping":
                     from .models import validate_type_mapping
@@ -375,8 +374,10 @@ class Driver(pool.ConnectionPool):
         :param credentials: A credentials. If not specified credentials constructed by default.
         :param grpc_channel_shutdown_timeout: Maximum time in seconds to drain channels removed by discovery.
         """
-        from . import topic  # local import for prevent cycle import error
-        from . import coordination  # local import for prevent cycle import error
+        from . import (
+            coordination,  # local import for prevent cycle import error
+            topic,  # local import for prevent cycle import error
+        )
 
         driver_config = get_config(
             driver_config,
@@ -389,7 +390,7 @@ class Driver(pool.ConnectionPool):
             type_mapping=type_mapping,
         )
 
-        super(Driver, self).__init__(driver_config)
+        super().__init__(driver_config)
 
         self._credentials = driver_config.credentials
 

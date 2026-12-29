@@ -1,11 +1,11 @@
-# -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from google.protobuf import text_format
 import enum
 import queue
 import typing
-from typing import ClassVar, Optional, Iterable, Any, Union, Protocol, runtime_checkable
+from typing import Any, ClassVar, Iterable, Optional, Protocol, Union as Union, runtime_checkable
+
+from google.protobuf import text_format
 
 from . import _apis
 
@@ -21,7 +21,7 @@ class _StatusResponseProtocol(Protocol):
     """Protocol for objects that have status and issues attributes."""
 
     @property
-    def status(self) -> Union[StatusCode, int]: ...
+    def status(self) -> StatusCode | int: ...
 
     @property
     def issues(self) -> Iterable[Any]: ...
@@ -79,7 +79,7 @@ class Error(Exception):
     status: ClassVar[Optional[StatusCode]] = None
 
     def __init__(self, message: str, issues: typing.Optional[typing.Iterable[_IssueMessage]] = None):
-        super(Error, self).__init__(message)
+        super().__init__(message)
         self.issues = issues
         self.message = message
 
@@ -255,8 +255,9 @@ def _process_response(response_proto: _StatusResponseProtocol) -> None:
         status = StatusCode(response_proto.status)
     except ValueError:
         # Unknown status code from server - treat as GenericError
+        error_message = f"Unknown status code: {response_proto.status!s}. {_format_response(response_proto)!s}"
         raise GenericError(
-            "Unknown status code: %s. %s" % (response_proto.status, _format_response(response_proto)),
+            error_message,
             response_proto.issues,
         )
 

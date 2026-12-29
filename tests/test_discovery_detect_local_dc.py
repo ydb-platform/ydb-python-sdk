@@ -1,11 +1,9 @@
-# -*- coding: utf-8 -*-
 import asyncio
-
-from unittest.mock import AsyncMock, Mock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from ydb import driver, pool, _utilities, connection, issues
-from ydb import _apis, resolver
+
+from ydb import _apis, _utilities, connection, driver, issues, pool, resolver
 from ydb.aio import resolver as aio_resolver
 
 
@@ -43,23 +41,23 @@ def test_detect_local_dc_overrides_server_location():
 
     preferred = []
 
-    with patch.object(_utilities, "detect_local_dc", Mock(return_value="dc2")):
-        with patch(
-            "ydb.connection.Connection.ready_factory", lambda *args, **kw: MagicMock(endpoint=args[0], node_id=1)
-        ):
-            config = driver.DriverConfig(
-                endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=False
-            )
-            discovery = pool.Discovery(store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config)
-            discovery._resolver = mock_resolver
+    with (
+        patch.object(_utilities, "detect_local_dc", Mock(return_value="dc2")),
+        patch("ydb.connection.Connection.ready_factory", lambda *args, **kw: MagicMock(endpoint=args[0], node_id=1)),
+    ):
+        config = driver.DriverConfig(
+            endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=False
+        )
+        discovery = pool.Discovery(store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config)
+        discovery._resolver = mock_resolver
 
-            original_add = discovery._cache.add
-            discovery._cache.add = lambda conn, pref=False: (
-                preferred.append(conn.endpoint) if pref else None,
-                original_add(conn, pref),
-            )[1]
+        original_add = discovery._cache.add
+        discovery._cache.add = lambda conn, pref=False: (
+            preferred.append(conn.endpoint) if pref else None,
+            original_add(conn, pref),
+        )[1]
 
-            discovery.execute_discovery()
+        discovery.execute_discovery()
 
     assert any("dc2" in ep for ep in preferred), "dc2 should be preferred (detected)"
     assert not any("dc1" in ep for ep in preferred), "dc1 should not be preferred"
@@ -79,23 +77,23 @@ def test_detect_local_dc_failure_fallback():
 
     preferred = []
 
-    with patch.object(_utilities, "detect_local_dc", Mock(return_value=None)):
-        with patch(
-            "ydb.connection.Connection.ready_factory", lambda *args, **kw: MagicMock(endpoint=args[0], node_id=1)
-        ):
-            config = driver.DriverConfig(
-                endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=False
-            )
-            discovery = pool.Discovery(store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config)
-            discovery._resolver = mock_resolver
+    with (
+        patch.object(_utilities, "detect_local_dc", Mock(return_value=None)),
+        patch("ydb.connection.Connection.ready_factory", lambda *args, **kw: MagicMock(endpoint=args[0], node_id=1)),
+    ):
+        config = driver.DriverConfig(
+            endpoint="grpc://test:2135", database="/local", detect_local_dc=True, use_all_nodes=False
+        )
+        discovery = pool.Discovery(store=pool.ConnectionsCache(config.use_all_nodes), driver_config=config)
+        discovery._resolver = mock_resolver
 
-            original_add = discovery._cache.add
-            discovery._cache.add = lambda conn, pref=False: (
-                preferred.append(conn.endpoint) if pref else None,
-                original_add(conn, pref),
-            )[1]
+        original_add = discovery._cache.add
+        discovery._cache.add = lambda conn, pref=False: (
+            preferred.append(conn.endpoint) if pref else None,
+            original_add(conn, pref),
+        )[1]
 
-            discovery.execute_discovery()
+        discovery.execute_discovery()
 
     assert any("dc1" in ep for ep in preferred), "dc1 should be preferred (server fallback)"
 
@@ -240,7 +238,8 @@ def test_primary_role_change_updates_existing_connections_and_affinity(monkeypat
     discovery._resolver.context_resolve.return_value.__enter__.return_value = primary_result({"A": 3, "B": 1})
     assert discovery.execute_discovery()
     assert {discovery._cache.get().node_id for _ in range(10)} == {2}
-    assert len(created) == 2 and not any(conn.closed for conn in created)
+    assert len(created) == 2
+    assert not any(conn.closed for conn in created)
     assert discovery._cache.get(connection.EndpointKey("node1:2135", 1)).node_id == 1
     discovery._cache.get().close()
     assert discovery._cache.get().node_id == 1
@@ -278,7 +277,8 @@ def test_empty_pile_states_restore_configured_balancing(monkeypatch, use_all_nod
     discovery._resolver.context_resolve.return_value.__enter__.return_value = ordinary
     assert discovery.execute_discovery()
     assert {discovery._cache.get().node_id for _ in range(2)} == ({1, 2} if use_all_nodes else {2})
-    assert len(created) == 2 and not any(conn.closed for conn in created)
+    assert len(created) == 2
+    assert not any(conn.closed for conn in created)
 
 
 def test_primary_promoted_synchronized_and_unknown_fallback(monkeypatch):
@@ -326,7 +326,8 @@ def test_discovery_closes_candidate_if_slot_was_taken(monkeypatch):
 
     monkeypatch.setattr(connection.Connection, "ready_factory", finish_connecting)
     assert discovery.execute_discovery()
-    assert len(created) == 1 and created[0].closed
+    assert len(created) == 1
+    assert created[0].closed
     assert discovery._cache.values() == [admitted]
     assert not admitted.closed
 
@@ -334,37 +335,54 @@ def test_discovery_closes_candidate_if_slot_was_taken(monkeypatch):
 def test_primary_new_endpoint_enters_full_cache(monkeypatch):
     old = tuple((i, "A") for i in range(1, 10))
     discovery, created = primary_discovery(monkeypatch, primary_result({"A": 1}, old))
-    assert discovery.execute_discovery() and discovery._cache.size == 9
+    assert discovery.execute_discovery()
+    assert discovery._cache.size == 9
     discovery._resolver.context_resolve.return_value.__enter__.return_value = primary_result(
-        {"A": 3, "B": 1}, old + ((10, "B"),)
+        {"A": 3, "B": 1},
+        (
+            *old,
+            (10, "B"),
+        ),
     )
     assert discovery.execute_discovery()
     assert discovery._cache.get().node_id == 10
-    assert discovery._cache.size == 9 and sum(conn.closed for conn in created) == 1
+    assert discovery._cache.size == 9
+    assert sum(conn.closed for conn in created) == 1
     assert discovery.execute_discovery()
-    assert discovery._cache.size == 9 and len(created) == 10
+    assert discovery._cache.size == 9
+    assert len(created) == 10
 
 
 def test_failed_primary_does_not_evict_full_fallback_cache(monkeypatch):
     old = tuple((i, "A") for i in range(1, 10))
     discovery, created = primary_discovery(
-        monkeypatch, primary_result({"A": 3, "B": 1}, old + ((10, "B"),)), failed={"node10:2135"}
+        monkeypatch,
+        primary_result(
+            {"A": 3, "B": 1},
+            (
+                *old,
+                (10, "B"),
+            ),
+        ),
+        failed={"node10:2135"},
     )
     assert discovery.execute_discovery()
-    assert discovery._cache.size == 9 and not any(conn.closed for conn in created)
+    assert discovery._cache.size == 9
+    assert not any(conn.closed for conn in created)
     assert discovery._cache.get().node_id in range(1, 10)
 
 
 def test_full_cache_evicts_only_for_first_preferred_connection(monkeypatch):
     old = tuple((i, "A") for i in range(1, 10))
-    nodes = old + ((10, "B"), (11, "B"))
+    nodes = (*old, (10, "B"), (11, "B"))
     discovery, created = primary_discovery(monkeypatch, primary_result({"A": 1}, old))
     assert discovery.execute_discovery()
 
     resolve = discovery._resolver.context_resolve.return_value.__enter__
     resolve.return_value = primary_result({"A": 1, "B": 3}, nodes)
     assert discovery.execute_discovery()
-    assert len(created) == 9 and not any(conn.closed for conn in created)
+    assert len(created) == 9
+    assert not any(conn.closed for conn in created)
 
     resolve.return_value = primary_result({"A": 3, "B": 2}, nodes)
     assert discovery.execute_discovery()
@@ -386,7 +404,7 @@ def test_primary_connection_retirement_preserves_other_address_node_affinity():
 
 
 def test_driver_applies_config_and_shutdown_timeout_keyword(monkeypatch):
-    from ydb import topic, table, scheme, coordination
+    from ydb import coordination, scheme, table, topic
 
     seen = []
     monkeypatch.setattr(pool.ConnectionPool, "__init__", lambda self, config: seen.append(config))

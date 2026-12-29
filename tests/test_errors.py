@@ -1,12 +1,12 @@
 import asyncio
 import concurrent.futures
 import unittest.mock
+from os import path
 
 import grpc
-import ydb
 import pytest
 
-from os import path
+import ydb
 from ydb.connection import _rpc_error_handler
 
 

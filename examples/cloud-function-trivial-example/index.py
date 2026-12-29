@@ -101,6 +101,6 @@ def handler(event, context):
             return shorten(event)
         if method == "GET":
             return redirect(event)
-        return {"statusCode": 405, "headers": {"Allow": "GET, POST"}, "body": "Method not allowed"}
     except (ydb.Error, futures.TimeoutError):
         return {"statusCode": 503, "body": "Database unavailable"}
+    return {"statusCode": 405, "headers": {"Allow": "GET, POST"}, "body": "Method not allowed"}

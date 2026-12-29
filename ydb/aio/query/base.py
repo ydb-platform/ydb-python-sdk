@@ -1,5 +1,5 @@
-from .. import _utilities
-from ... import issues
+from ydb import issues
+from ydb.aio import _utilities
 
 
 class AsyncResponseContextIterator(_utilities.AsyncResponseIterator):
@@ -64,6 +64,6 @@ class AsyncResponseContextIterator(_utilities.AsyncResponseIterator):
         try:
             async for _ in self:
                 pass
-        except BaseException:
+        except BaseException:  # noqa: S110 - Best-effort cleanup.
             pass
         self._call_on_finish()

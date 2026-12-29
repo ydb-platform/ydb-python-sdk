@@ -5,17 +5,15 @@ This module implements :class:`ydb.observability.TracingProvider` on top of the
 dependency is only pulled in when a user calls :func:`ydb.opentelemetry.enable_tracing`.
 """
 
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Dict, Iterable, Optional as Optional, Tuple
 
-from opentelemetry import context as otel_context
-from opentelemetry import trace
+from opentelemetry import context as otel_context, trace
 from opentelemetry.propagate import inject
 from opentelemetry.trace import StatusCode
 
 from ydb import issues
 from ydb.issues import StatusCode as YdbStatusCode
-from ydb.observability import enable_tracing as _observability_enable
-from ydb.observability import disable_tracing as _observability_disable
+from ydb.observability import disable_tracing as _observability_disable, enable_tracing as _observability_enable
 
 # YDB client transport StatusCode values (401xxx band) -> OTel error.type transport_error.
 _TRANSPORT_STATUSES = frozenset(
@@ -120,7 +118,7 @@ class OtelTracingProvider:
         return tuple(headers.items())
 
 
-def _enable_tracing(tracer: Optional[object] = None) -> None:
+def _enable_tracing(tracer: object | None = None) -> None:
     """Install an :class:`OtelTracingProvider` (idempotent replace).
 
     Called by :func:`ydb.opentelemetry.enable_tracing`. Any previously
