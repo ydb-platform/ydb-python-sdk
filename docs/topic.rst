@@ -601,6 +601,11 @@ from the last committed offset when the reader reconnects.
     # Async version:
     await reader.commit_with_ack(message)
 
+If ``commit_with_ack()`` times out or is cancelled, YDB may still commit the offset.
+Other callers continue waiting for their own acknowledgements. If the partition
+session closes before an acknowledgement arrives, the pending call raises
+``ydb.TopicReaderPartitionExpiredError``.
+
 .. note::
 
    ``commit()`` is non-blocking and sufficient for most use cases. The offset is flushed

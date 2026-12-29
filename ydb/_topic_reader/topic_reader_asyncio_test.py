@@ -727,6 +727,25 @@ class TestReaderStream:
         with pytest.raises(topic_reader_asyncio.PublicTopicReaderPartitionExpiredError):
             waiter.future.result()
 
+    async def test_close_on_broken_stream_after_cancelled_commit(
+        self, stream_reader_started: ReaderStream, partition_session, second_partition_session
+    ):
+        message = self.create_message(partition_session, 1, 1)
+        cancelled = stream_reader_started.commit(message)
+        cancelled.future.cancel()
+        retry = stream_reader_started.commit(message)
+        other = stream_reader_started.commit(self.create_message(second_partition_session, 1, 1))
+        stream_reader_started._set_first_error(issues.Unavailable("connection lost"))
+
+        await wait_for_fast(stream_reader_started.close(flush=True))
+
+        assert cancelled.future.cancelled()
+        for waiter in (retry, other):
+            with pytest.raises(topic_reader_asyncio.PublicTopicReaderPartitionExpiredError):
+                waiter.future.result()
+        assert not stream_reader_started._partition_sessions
+        assert all(task.done() for task in stream_reader_started._background_tasks)
+
     async def test_commit_ranges_for_received_messages(
         self, stream, stream_reader_started: ReaderStream, partition_session
     ):

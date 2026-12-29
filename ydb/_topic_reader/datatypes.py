@@ -158,10 +158,14 @@ class PartitionSession:
         _exception: Optional[Exception] = field(default=None, init=False)
 
         def _finish_ok(self):
+            if self.future.done():
+                return
             self._done = True
             self.future.set_result(None)
 
         def _finish_error(self, error: Exception):
+            if self.future.done():
+                return
             self._exception = error
             self.future.set_exception(error)
 
