@@ -44,6 +44,30 @@ class TestTableClient:
 
         assert actual_description.columns == description.columns
 
+    def test_describe_table_changefeeds(self, driver_sync: ydb.Driver, table_path):
+        client = driver_sync.table_client
+        session = client.session().create()
+        try:
+            before = client.describe_table(table_path)
+            assert before.changefeeds == []
+            session.execute_scheme(
+                f'ALTER TABLE `{table_path}` ADD CHANGEFEED updates WITH (MODE = "UPDATES", FORMAT = "JSON")'
+            )
+
+            entry = client.describe_table(table_path)
+            assert [(c.name, c.type) for c in entry.columns] == [(c.name, c.type) for c in before.columns]
+            (feed,) = entry.changefeeds
+            assert feed.name == "updates"
+            assert feed.mode is ydb.ChangefeedMode.UPDATES
+            assert feed.format is ydb.ChangefeedFormat.JSON
+            assert (session.describe_table(table_path)).changefeeds == [feed]
+            assert session.async_describe_table(table_path).result().changefeeds == [feed]
+
+            session.execute_scheme(f"ALTER TABLE `{table_path}` DROP CHANGEFEED updates")
+            assert (client.describe_table(table_path)).changefeeds == []
+        finally:
+            session.delete()
+
     def test_alter_table(self, driver_sync: ydb.Driver):
         client = driver_sync.table_client
 

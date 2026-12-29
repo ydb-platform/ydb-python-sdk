@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Annotated
 
 import pytest
+import ydb
 
 from unittest import mock
 from . import issues, convert, models, types, _apis, scheme, _session_impl, _utilities
@@ -1322,6 +1323,14 @@ def test_retry_operation_impl(monkeypatch):
         check_unretriable_error(TestException, False)
 
 
+def _describe_table_result(result):
+    response = _apis.ydb_table.DescribeTableResponse()
+    response.operation.status = _apis.StatusIds.SUCCESS
+    response.operation.result.Pack(result)
+    rpc_state = SimpleNamespace(trailing_metadata=lambda: {})
+    return _session_impl.wrap_describe_table_response(rpc_state, response, None, TableSchemeEntry)
+
+
 @pytest.mark.parametrize(
     "entry_type, store_type",
     [
@@ -1335,15 +1344,135 @@ def test_wrap_describe_table_response_preserves_store_type(entry_type, store_typ
     result.self.type = entry_type
     if store_type is not None:
         result.store_type = store_type
-    response = _apis.ydb_table.DescribeTableResponse()
-    response.operation.status = _apis.StatusIds.SUCCESS
-    response.operation.result.Pack(result)
-
-    rpc_state = SimpleNamespace(trailing_metadata=lambda: {})
-    entry = _session_impl.wrap_describe_table_response(rpc_state, response, None, TableSchemeEntry)
+    entry = _describe_table_result(result)
 
     assert entry.type == entry_type
     assert entry.store_type == result.store_type
+    assert entry.changefeeds == []
+    assert entry.changefeeds is not _describe_table_result(result).changefeeds
+
+
+def test_table_scheme_entry_without_changefeeds_argument():
+    entry = TableSchemeEntry(
+        "events",
+        "owner",
+        scheme.SchemeEntryType.TABLE,
+        [],
+        [],
+        0,
+        [],
+        [],
+        [],
+        [],
+        None,
+        None,
+        {},
+        None,
+        [],
+        0,
+        None,
+        None,
+        store_type=_apis.ydb_table.STORE_TYPE_ROW,
+    )
+    assert entry.changefeeds == []
+    assert entry.store_type == _apis.ydb_table.STORE_TYPE_ROW
+
+
+@pytest.mark.parametrize(
+    "enum_type, protocol_enum, prefix",
+    [
+        (ydb.ChangefeedMode, _apis.ydb_table.ChangefeedMode.Mode, "MODE_"),
+        (ydb.ChangefeedFormat, _apis.ydb_table.ChangefeedFormat.Format, "FORMAT_"),
+        (ydb.ChangefeedState, _apis.ydb_table.ChangefeedDescription.State, "STATE_"),
+    ],
+)
+def test_changefeed_enum_values(enum_type, protocol_enum, prefix):
+    for member in enum_type:
+        assert protocol_enum.Name(member.value) == prefix + member.name
+
+
+def test_describe_table_changefeeds():
+    pb = _apis.ydb_table
+    result = pb.DescribeTableResult(store_type=pb.STORE_TYPE_ROW)
+    result.self.type = scheme.SchemeEntryType.TABLE
+    result.columns.add(name="created").type.type_id = types.PrimitiveType.Timestamp._idn_
+    result.indexes.add(name="by_time", index_columns=["created"])
+    result.ttl_settings.date_type_column.column_name = "created"
+    result.ttl_settings.date_type_column.expire_after_seconds = 3600
+    feed = result.changefeeds.add(
+        name="updates",
+        mode=pb.ChangefeedMode.MODE_NEW_AND_OLD_IMAGES,
+        format=pb.ChangefeedFormat.FORMAT_DYNAMODB_STREAMS_JSON,
+        state=pb.ChangefeedDescription.STATE_INITIAL_SCAN,
+        virtual_timestamps=True,
+        attributes={"source": "events"},
+        aws_region="us-east-1",
+        schema_changes=True,
+    )
+    feed.resolved_timestamps_interval.seconds = 2
+    feed.resolved_timestamps_interval.nanos = 123456789
+    feed.initial_scan_progress.parts_total = 10
+    feed.initial_scan_progress.parts_completed = 4
+    result.changefeeds.add(name="audit")
+
+    entry = _describe_table_result(result)
+    assert entry.store_type == pb.STORE_TYPE_ROW
+    assert entry.columns[0].name == "created"
+    assert entry.indexes[0].index_columns == ["created"]
+    assert entry.ttl_settings.date_type_column.expire_after_seconds == 3600
+
+    updates, audit = entry.changefeeds
+    assert isinstance(updates, ydb.ChangefeedDescription)
+    assert updates.name == "updates"
+    assert updates.mode is ydb.ChangefeedMode.NEW_AND_OLD_IMAGES
+    assert updates.format is ydb.ChangefeedFormat.DYNAMODB_STREAMS_JSON
+    assert updates.state is ydb.ChangefeedState.INITIAL_SCAN
+    assert updates.virtual_timestamps is True
+    assert updates.attributes == {"source": "events"}
+    assert isinstance(updates.attributes, dict)
+    assert updates.aws_region == "us-east-1"
+    assert updates.resolved_timestamps_interval == datetime.timedelta(seconds=2, microseconds=123456)
+    assert updates.initial_scan_progress == ydb.ChangefeedInitialScanProgress(parts_total=10, parts_completed=4)
+    assert updates.schema_changes is True
+
+    updates.attributes["source"] = "changed"
+    assert audit.name == "audit"
+    assert audit.attributes == {}
+    assert audit.mode is ydb.ChangefeedMode.UNSPECIFIED
+    assert audit.format is ydb.ChangefeedFormat.UNSPECIFIED
+    assert audit.state is ydb.ChangefeedState.UNSPECIFIED
+    assert audit.virtual_timestamps is False
+    assert audit.schema_changes is False
+    assert audit.aws_region == ""
+    assert audit.resolved_timestamps_interval is None
+    assert audit.initial_scan_progress is None
+
+
+def test_describe_table_changefeed_unknown_codes_and_explicit_zeros():
+    result = _apis.ydb_table.DescribeTableResult()
+    result.self.type = scheme.SchemeEntryType.TABLE
+    feed = result.changefeeds.add(mode=101, format=102, state=103)
+    feed.resolved_timestamps_interval.SetInParent()
+    feed.initial_scan_progress.SetInParent()
+
+    (description,) = _describe_table_result(result).changefeeds
+    assert description.name == ""
+    assert (description.mode, description.format, description.state) == (101, 102, 103)
+    assert description.resolved_timestamps_interval == datetime.timedelta(0)
+    assert description.initial_scan_progress == ydb.ChangefeedInitialScanProgress(0, 0)
+
+
+def test_changefeed_interval_and_progress_are_independent():
+    result = _apis.ydb_table.DescribeTableResult()
+    result.self.type = scheme.SchemeEntryType.TABLE
+    result.changefeeds.add().resolved_timestamps_interval.seconds = 5
+    result.changefeeds.add().initial_scan_progress.parts_total = 3
+
+    interval_only, progress_only = _describe_table_result(result).changefeeds
+    assert interval_only.resolved_timestamps_interval == datetime.timedelta(seconds=5)
+    assert interval_only.initial_scan_progress is None
+    assert progress_only.resolved_timestamps_interval is None
+    assert progress_only.initial_scan_progress == ydb.ChangefeedInitialScanProgress(3, 0)
 
 
 def _build_describe_system_view_response():
