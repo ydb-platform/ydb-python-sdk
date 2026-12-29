@@ -62,7 +62,7 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
         Closes a transaction context manager and rollbacks transaction if
         it is not finished explicitly
         """
-        await self._ensure_prev_stream_finished()
+        await self._ensure_prev_stream_finished(*args, **kwargs)
         if self._tx_state._state == QueryTxStateEnum.BEGINED and self._external_error is None:
             # It's strictly recommended to close transactions directly
             # by using commit_tx=True flag while executing statement or by
@@ -77,11 +77,10 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
                 logger.warning("Failed to rollback leaked tx: %s", self._tx_state.tx_id)
                 self.session._close_session(invalidate=True)
 
-    async def _ensure_prev_stream_finished(self) -> None:
+    async def _ensure_prev_stream_finished(self, exc_type=None, exc_val=None, exc_tb=None) -> None:
         if self._prev_stream is not None:
-            async with self._prev_stream:
-                pass
-            self._prev_stream = None
+            stream, self._prev_stream = self._prev_stream, None
+            await stream.__aexit__(exc_type, exc_val, exc_tb)
 
     async def begin(self, settings: Optional[BaseRequestSettings] = None) -> "QueryTxContext":
         """Explicitly begins a transaction
@@ -126,7 +125,8 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
         ).attach_context():
             try:
                 await self._execute_callbacks_async(base.TxEvent.BEFORE_COMMIT)
-                await self._commit_call(settings)
+                with base._commit_guard():
+                    await self._commit_call(settings)
                 await self._execute_callbacks_async(base.TxEvent.AFTER_COMMIT, exc=None)
             except BaseException as e:
                 await self._execute_callbacks_async(base.TxEvent.AFTER_COMMIT, exc=e)
@@ -220,7 +220,7 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
             peer=getattr(self.session, "_peer", None),
         )
 
-        with span.attach_context(end_on_exit=False):
+        with span.attach_context(end_on_exit=False), base._commit_guard(commit_tx, exec_mode) as committing:
             stream_it = await self._execute_call(
                 query=query,
                 parameters=parameters,
@@ -241,6 +241,7 @@ class QueryTxContext(BaseQueryTxContext["AsyncDriver"]):
             wrapper=wrap_response,
             on_error=self.session._on_execute_stream_error,
             on_finish=span_finish_callback(span),
+            committing=committing,
             on_complete=on_complete,
         )
         return self._prev_stream

@@ -481,7 +481,7 @@ async def retry_operation(callee, retry_settings=None, *args, **kwargs):  # pyli
                 await asyncio.sleep(next_opt.timeout)
         else:
             try:
-                return await next_opt.result
+                return await next_opt._await_result()
             except BaseException as e:  # pylint: disable=W0703
                 next_opt.set_exception(e)
     return None

@@ -126,7 +126,7 @@ class _SafeAsyncIterator:
             ydb_error = _rpc_error_handler(self.rpc_state, rpc_error, use_unavailable=True)
             if _is_disconnect_needed(ydb_error) and not self.rpc_state.channel_retired:
                 await self.on_disconnected_callback()
-            raise ydb_error
+            raise ydb_error from rpc_error
 
     def __getattr__(self, item):
         return getattr(self.resp, item)
@@ -256,7 +256,7 @@ class Connection:
                 if asyncio.iscoroutine(coro):
                     await coro
                 on_disconnected = None
-            raise _rpc_error_handler(rpc_state, rpc_error, on_disconnected)
+            raise _rpc_error_handler(rpc_state, rpc_error, on_disconnected) from rpc_error
         finally:
             if not rpc_state.streaming:
                 self._finish_call(rpc_state)

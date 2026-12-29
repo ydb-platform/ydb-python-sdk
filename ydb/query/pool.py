@@ -20,6 +20,7 @@ from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
 from ydb.observability.metrics import create_query_session_pool_metrics
 from ydb.retries import (
     RetrySettings,
+    _with_retry_context,
     retry_operation_sync,
 )
 from ydb.settings import BaseRequestSettings
@@ -180,7 +181,7 @@ class QuerySessionPool:
             raise issues.SessionPoolClosed
 
         return self._tp.submit(
-            self.retry_tx_sync,
+            _with_retry_context(self.retry_tx_sync),
             callee,
             tx_mode,
             retry_settings,
@@ -196,7 +197,7 @@ class QuerySessionPool:
         if self._should_stop.is_set():
             raise issues.SessionPoolClosed
 
-        return self._tp.submit(self.retry_operation_sync, callee, retry_settings, *args, **kwargs)
+        return self._tp.submit(_with_retry_context(self.retry_operation_sync), callee, retry_settings, *args, **kwargs)
 
     def retry_tx_sync(
         self,
@@ -285,7 +286,7 @@ class QuerySessionPool:
             raise issues.SessionPoolClosed
 
         return self._tp.submit(
-            self.execute_with_retries,
+            _with_retry_context(self.execute_with_retries),
             query,
             parameters,
             retry_settings,

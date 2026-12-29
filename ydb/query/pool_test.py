@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import datetime
 import gc
 import inspect
@@ -26,14 +27,16 @@ from ydb import (
     pool,
     resolver,
 )
+from ydb._errors import check_retriable_error
 from ydb._grpc.grpcwrapper import ydb_query_public_types as _ydb_query_public
 from ydb.aio import pool as aio_pool
 from ydb.aio.query.session import QuerySession as AsyncQuerySession
 from ydb.convert import _ResultSet, aggregate_result_sets_by_index, aggregate_result_sets_by_index_async
-from ydb.query.base import create_execute_query_request
+from ydb.query.base import QueryExecMode, create_execute_query_request
 from ydb.query.pool import QuerySessionPool
 from ydb.query.session import QuerySession
 from ydb.query.transaction import QueryTxContext, QueryTxStateEnum, wrap_tx_commit_response
+from ydb.retries import RetrySettings, ydb_retry
 
 
 def _make_pool(size=1):
@@ -253,6 +256,334 @@ class TestRetryOperationSync(unittest.TestCase):
 
         self.assertEqual(result, "ok")
         live_session.explain.assert_called_once_with("SELECT 1")
+
+
+def _lost_reply(error_type=issues.Unavailable):
+    error = error_type("lost reply")
+    error.__cause__ = grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, (), (), "lost reply")
+    return error
+
+
+def _failing_stream(error):
+    stream = MagicMock()
+    stream.__aiter__.side_effect = lambda: stream
+    stream.__anext__.side_effect = error
+    stream.__next__.side_effect = error
+    return stream
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("enter_stream", [False, True])
+@pytest.mark.parametrize(
+    "body_error_type,commit_tx,retriable",
+    [(ValueError, True, False), (issues.BadSession, True, False), (issues.BadSession, False, True)],
+)
+async def test_query_drain_preserves_body_exception(is_async, enter_stream, body_error_type, commit_tx, retriable):
+    failure = _lost_reply()
+    body_error = body_error_type("callback failed")
+    errors = []
+    calls = []
+    on_error = MagicMock()
+
+    def execute():
+        session = _session_with_query_response(is_async)
+        session._on_execute_stream_error = on_error
+        session._driver.return_value = _failing_stream(failure)
+        tx = session.transaction()
+        calls.append(tx)
+        return tx, tx.execute("SELECT 1", commit_tx=commit_tx)
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0, on_ydb_error_callback=errors.append)
+    def sync_operation():
+        tx, stream = execute()
+        with tx, stream if enter_stream else contextlib.nullcontext():
+            raise body_error
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0, on_ydb_error_callback=errors.append)
+    async def async_operation():
+        tx, pending = execute()
+        stream = await pending
+        async with tx, stream if enter_stream else contextlib.nullcontext():
+            raise body_error
+
+    with pytest.raises(body_error_type) as caught:
+        if is_async:
+            await async_operation()
+        else:
+            sync_operation()
+
+    assert caught.value is body_error
+    assert len(calls) == (2 if retriable else 1)
+    assert on_error.call_count == len(calls)
+    on_error.assert_called_with(failure)
+    if body_error_type is issues.BadSession:
+        assert errors == [body_error] * len(calls)
+        # Reusing the same exception in another operation must not inherit the lost reply.
+        independent = MagicMock(side_effect=[body_error, "ok"])
+        assert ydb_retry(max_retries=1, backoff_slot_duration=0)(independent)() == "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("read_stream", [False, True])
+@pytest.mark.parametrize(
+    "commit_tx,mode,retriable",
+    [(False, None, True), (True, QueryExecMode.EXPLAIN, True), (True, QueryExecMode.EXECUTE, False)],
+)
+async def test_execute_query_transport_retry_depends_on_commit(is_async, read_stream, commit_tx, mode, retriable):
+    errors = []
+    failure = _lost_reply() if read_stream else _lost_reply(issues.ConnectionLost)
+
+    def start():
+        session = _session_with_query_response(is_async)
+        if read_stream:
+            session._driver.return_value = _failing_stream(failure)
+        else:
+            session._driver.side_effect = failure
+        return session.transaction().execute("SELECT 1", commit_tx=commit_tx, exec_mode=mode)
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0, on_ydb_error_callback=errors.append)
+    async def run():
+        if is_async:
+            await anext(await start())
+        else:
+            next(start())
+
+    with pytest.raises(type(failure)) as caught:
+        await run()
+    assert caught.value is failure
+    assert errors == [failure] * (2 if retriable else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("idempotent,limit", [(False, 1), (True, 0), (True, 1)])
+async def test_outer_retry_does_not_replay_lost_reply(is_async, idempotent, limit):
+    session = _session_with_query_response(is_async)
+    failures = [_lost_reply(issues.ConnectionLost)]
+    if idempotent and limit:
+        failures.append(issues.ConnectionLost("second call failed before dispatch"))
+    session._driver.side_effect = failures
+    errors = []
+
+    outer = ydb_retry(max_retries=1, backoff_slot_duration=0, on_ydb_error_callback=errors.append)
+    inner = ydb_retry(
+        max_retries=limit, idempotent=idempotent, backoff_slot_duration=0, on_ydb_error_callback=errors.append
+    )
+
+    @outer
+    @inner
+    def sync_operation():
+        session.execute("SELECT 1")
+
+    @outer
+    @inner
+    async def async_operation():
+        await session.execute("SELECT 1")
+
+    with pytest.raises(issues.ConnectionLost) as caught:
+        if is_async:
+            await async_operation()
+        else:
+            sync_operation()
+    assert caught.value is failures[-1]
+    assert errors == [*failures, failures[-1]]
+    assert session._driver.call_count == len(failures)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_outer_retry_preserves_cancelled_when_commit_reply_is_lost(is_async):
+    cancelled = issues.Cancelled("callback cancelled")
+    errors = []
+    calls = []
+    outer = ydb_retry(max_retries=1, retry_cancelled=True, on_ydb_error_callback=errors.append)
+    inner = ydb_retry(max_retries=1, idempotent=True, on_ydb_error_callback=errors.append)
+
+    def execute():
+        session = _session_with_query_response(is_async)
+        calls.append(session)
+        session._driver.return_value = _failing_stream(_lost_reply())
+        return session.execute("UPSERT INTO t (id) VALUES (1)")
+
+    @outer
+    @inner
+    def sync_operation():
+        with execute():
+            raise cancelled
+
+    @outer
+    @inner
+    async def async_operation():
+        async with await execute():
+            raise cancelled
+
+    with pytest.raises(issues.Cancelled) as caught:
+        if is_async:
+            await async_operation()
+        else:
+            sync_operation()
+    assert caught.value is cancelled
+    assert len(calls) == 1
+    assert errors == [cancelled, cancelled]
+
+
+def test_outer_retry_does_not_replay_when_error_callback_raises():
+    session = _session_with_query_response(False)
+    failure = _lost_reply(issues.ConnectionLost)
+    session._driver.side_effect = failure
+    callback_error = issues.BadSession("callback failed")
+    on_error = MagicMock(side_effect=callback_error)
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0)
+    @ydb_retry(on_ydb_error_callback=on_error)
+    def run():
+        session.execute("SELECT 1")
+
+    with pytest.raises(issues.BadSession) as caught:
+        run()
+    assert caught.value is callback_error
+    on_error.assert_called_once_with(failure)
+    session._driver.assert_called_once()
+
+
+def test_query_worker_reuse_isolates_outer_attempts():
+    threads = []
+    failure = _lost_reply(issues.ConnectionLost)
+    session = _session_with_query_response(False)
+    session._driver.side_effect = [failure, issues.ConnectionLost("before dispatch"), iter(())]
+
+    def execute(session):
+        threads.append(threading.get_ident())
+        return list(session.execute("SELECT 1"))
+
+    with QuerySessionPool(MagicMock(), workers_threads_count=1) as pool:
+        pool.checkout = MagicMock(side_effect=lambda **kw: contextlib.nullcontext(session))
+
+        @ydb_retry(max_retries=1, backoff_slot_duration=0)
+        def run():
+            return pool.retry_operation_async(execute, RetrySettings(max_retries=0, backoff_slot_duration=0)).result(5)
+
+        with pytest.raises(issues.ConnectionLost) as caught:
+            run()
+        assert caught.value is failure
+        assert run() == []
+    assert len(threads) == 3
+    assert len(set(threads)) == 1
+
+
+def test_successful_idempotent_retry_does_not_block_outer_retry():
+    session = _session_with_query_response(False)
+    session._driver.side_effect = [_lost_reply(issues.ConnectionLost), iter(())]
+    finish = MagicMock(side_effect=[issues.BadSession("retry"), "ok"])
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0, idempotent=True)
+    def inner():
+        list(session.execute("SELECT 1"))
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0)
+    def outer():
+        if not finish.called:
+            inner()
+        return finish()
+
+    assert outer() == "ok"
+    assert session._driver.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_parallel_retries_isolate_lost_reply():
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    session = _session_with_query_response(True)
+    session._driver.side_effect = _lost_reply(issues.ConnectionLost)
+    safe = AsyncMock(side_effect=[issues.BadSession("retry"), "ok"])
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0)
+    async def unsafe():
+        try:
+            await session.execute("SELECT 1")
+        finally:
+            ready.set()
+            await release.wait()
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0)
+    async def independent():
+        await ready.wait()
+        try:
+            return await safe()
+        finally:
+            release.set()
+
+    failed, result = await asyncio.gather(unsafe(), independent(), return_exceptions=True)
+    assert isinstance(failed, issues.ConnectionLost)
+    session._driver.assert_awaited_once()
+    assert result == "ok"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_retry_restores_outer_attempt():
+    session = _session_with_query_response(True)
+    session._driver.side_effect = _lost_reply(issues.ConnectionLost)
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0)
+    async def cancelled():
+        # Deliver cancellation at an actual suspension point in the inner attempt.
+        asyncio.current_task().cancel()
+        await asyncio.sleep(0)
+
+    @ydb_retry(max_retries=1, backoff_slot_duration=0)
+    async def outer():
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled()
+        await session.execute("SELECT 1")
+
+    with pytest.raises(issues.ConnectionLost):
+        await outer()
+    session._driver.assert_awaited_once()
+
+
+@pytest.mark.parametrize("method", ["BeginTransaction", "CommitTransaction"])
+def test_other_rpcs_still_retry_grpc_unavailable(method):
+    state = connection._RpcState(MagicMock(), method, "endpoint", None)
+    failure = grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, (), (), "unavailable")
+    error = connection._rpc_error_handler(state, failure)
+    assert check_retriable_error(error, RetrySettings(), 0).is_retriable
+
+
+def test_commit_retry_before_dispatch():
+    endpoint = "127.0.0.1:2135"
+    conn = connection.Connection(endpoint, driver.DriverConfig(endpoint))
+    conn.close()
+    with pytest.raises(issues.ConnectionLost, match="Couldn't start call") as error:
+        conn(_apis.ydb_query.CommitTransactionRequest(), _apis.QueryService.Stub, "CommitTransaction")
+    session = _session_with_query_response(False)
+    session._driver.side_effect = [error.value, None]
+    tx = session.transaction()
+    tx._move_to_beginned("tx")
+    ydb_retry(max_retries=1, backoff_slot_duration=0)(tx.commit)()
+    assert session._driver.call_count == 2
+
+
+@pytest.mark.parametrize("error_type", [issues.Unavailable, issues.Undetermined])
+@pytest.mark.parametrize("idempotent", [False, True])
+def test_query_commit_server_status_retry(error_type, idempotent):
+    response = _apis.ydb_query.CommitTransactionResponse(status=error_type.status)
+    with pytest.raises(error_type) as error:
+        issues._process_response(response)
+    session = _session_with_query_response(False)
+    session._driver.side_effect = [error.value, None]
+    tx = session.transaction()
+    tx._move_to_beginned("tx")
+    commit = ydb_retry(max_retries=1, idempotent=idempotent, backoff_slot_duration=0)(tx.commit)
+    if error_type is issues.Undetermined and not idempotent:
+        with pytest.raises(issues.Undetermined):
+            commit()
+        session._driver.assert_called_once()
+    else:
+        commit()
+        assert session._driver.call_count == 2
 
 
 class TestQuerySessionDelete(unittest.TestCase):
@@ -535,6 +866,8 @@ def grpc_stream_server():
                 context.abort(grpc.StatusCode.UNAVAILABLE, "test connection loss")
             if request == b"cancelled":
                 context.abort(grpc.StatusCode.CANCELLED, "test cancellation")
+            if request == b"unimplemented":
+                context.abort(grpc.StatusCode.UNIMPLEMENTED, "unsupported stream feature")
             yield b"last response"
 
     def unary(request, context):
@@ -791,7 +1124,10 @@ async def test_close_lets_pending_unary_rpc_finish(grpc_stream_server, is_async)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_async", [False, True])
-@pytest.mark.parametrize("request_body,error", [(b"unavailable", issues.Unavailable), (b"cancelled", issues.Cancelled)])
+@pytest.mark.parametrize(
+    "request_body,error",
+    [(b"unavailable", issues.Unavailable), (b"cancelled", issues.Cancelled), (b"unimplemented", issues.Unimplemented)],
+)
 async def test_stream_reports_transport_failure_before_retirement(grpc_stream_server, is_async, request_body, error):
     port, release, _, _ = grpc_stream_server
     endpoint = f"127.0.0.1:{port}"

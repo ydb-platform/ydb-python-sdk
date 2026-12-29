@@ -547,7 +547,7 @@ class QuerySession(BaseQuerySession["SyncDriver"]):
             peer=self._peer,
         )
 
-        with span.attach_context(end_on_exit=False):
+        with span.attach_context(end_on_exit=False), base._commit_guard(exec_mode=exec_mode) as committing:
             stream_it = self._execute_call(
                 query=query,
                 parameters=parameters,
@@ -572,6 +572,7 @@ class QuerySession(BaseQuerySession["SyncDriver"]):
             ),
             on_error=self._on_execute_stream_error,
             on_finish=span_finish_callback(span),
+            committing=committing,
         )
 
     def explain(
