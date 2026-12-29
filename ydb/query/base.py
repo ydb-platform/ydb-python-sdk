@@ -3,6 +3,7 @@ import enum
 import functools
 import typing
 from collections import defaultdict
+from contextlib import contextmanager
 from typing import (
     Any,
     Callable,
@@ -14,6 +15,8 @@ from typing import (
     cast,
 )
 
+import grpc
+
 from ydb import _apis, _utilities, convert, issues
 from ydb._grpc.grpcwrapper import ydb_query
 from ydb._grpc.grpcwrapper.common_utils import to_thread
@@ -24,6 +27,7 @@ from ydb._grpc.grpcwrapper.ydb_query_public_types import (
 )
 from ydb._topic_common.common import CallFromSyncToAsync, _get_shared_event_loop
 from ydb.connection import _RpcState as RpcState
+from ydb.retries import _require_idempotency
 
 if typing.TYPE_CHECKING:
     from .session import BaseQuerySession
@@ -71,11 +75,33 @@ class QueryResultSetFormat(enum.IntEnum):
     ARROW = 2
 
 
+def _is_lost_commit_reply(error: BaseException) -> bool:
+    cause = error.__cause__
+    return (
+        isinstance(error, (issues.ConnectionLost, issues.Unavailable))
+        and isinstance(cause, grpc.RpcError)
+        and cause.code() == grpc.StatusCode.UNAVAILABLE
+    )
+
+
+@contextmanager
+def _commit_guard(commit_tx: Optional[bool] = True, exec_mode: Optional[QueryExecMode] = None) -> typing.Iterator[bool]:
+    # Only Query knows whether this RPC requests a commit, including standalone execute.
+    committing = bool(commit_tx) and (exec_mode or QueryExecMode.EXECUTE) == QueryExecMode.EXECUTE
+    try:
+        yield committing
+    except issues.Error as error:
+        if committing and _is_lost_commit_reply(error):
+            _require_idempotency()
+        raise
+
+
 class SyncResponseContextIterator(_utilities.SyncResponseIterator):
     """Streams ExecuteQuery results."""
 
-    def __init__(self, it, wrapper, on_error=None, on_finish=None, on_complete=None):
+    def __init__(self, it, wrapper, on_error=None, on_finish=None, on_complete=None, committing=False):
         super().__init__(it, wrapper)
+        self._committing = committing
         self._on_error = on_error
         self._on_finish = on_finish
         self._on_complete = on_complete
@@ -107,6 +133,8 @@ class SyncResponseContextIterator(_utilities.SyncResponseIterator):
             # before they propagate, otherwise the next caller that reuses the
             # session races the undrained stream and the server can reply with
             # SessionBusy.
+            if self._committing and _is_lost_commit_reply(e):
+                _require_idempotency()
             if self._on_error:
                 self._on_error(e)
             self._call_on_finish(e)
@@ -123,15 +151,13 @@ class SyncResponseContextIterator(_utilities.SyncResponseIterator):
         self._call_on_finish()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        #  To close stream on YDB it is necessary to scroll through it to the end.
-        # Errors during the cleanup drain have already been reported to _on_error
-        # inside _next; swallow them here so __exit__ does not mask a primary
-        # exception and the caller's own cleanup (e.g. tx rollback) can still run.
         try:
             for _ in self:
                 pass
-        except BaseException:  # noqa: S110 - Best-effort cleanup.
-            pass
+        except BaseException as error:
+            # Preserve a pending body exception. The attempt was marked in _next.
+            if exc_val is None and self._committing and _is_lost_commit_reply(error):
+                raise
         self._call_on_finish()
 
 

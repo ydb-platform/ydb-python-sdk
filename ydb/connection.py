@@ -424,7 +424,7 @@ class _SafeSyncIterator:
                 ydb_error = _rpc_error_handler(self.rpc_state, error, use_unavailable=True)
                 if _is_disconnect_needed(ydb_error) and not self.rpc_state.channel_retired:
                     self.on_disconnected_callback()
-                raise ydb_error
+                raise ydb_error from error
             raise
 
     def __getattr__(self, item):
@@ -606,7 +606,7 @@ class Connection:
 
             return response if wrap_result is None else wrap_result(rpc_state, response, *wrap_args)
         except grpc.RpcError as rpc_error:
-            raise _rpc_error_handler(rpc_state, rpc_error, on_disconnected)
+            raise _rpc_error_handler(rpc_state, rpc_error, on_disconnected) from rpc_error
         finally:
             self._finish_call(rpc_state, streaming=streaming)
 

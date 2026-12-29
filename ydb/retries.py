@@ -3,7 +3,10 @@ import functools
 import inspect
 import random
 import time
-from typing import Any, Callable, Generator, Optional, TypeVar, Union, cast
+from contextlib import contextmanager
+from contextvars import Context, ContextVar
+from dataclasses import dataclass
+from typing import Any, Callable, Generator, Optional, ParamSpec, TypeVar, Union, cast
 
 from . import issues
 from ._errors import check_retriable_error
@@ -96,10 +99,47 @@ class YdbRetryOperationSleepOpt:
         return f"YdbRetryOperationSleepOpt({self.timeout!s})"
 
 
+@dataclass
+class _RetryAttempt:
+    requires_idempotency: bool = False
+
+    @contextmanager
+    def track(self) -> Generator[None, None, None]:
+        token = _current_attempt.set(self)
+        try:
+            yield
+        finally:
+            _current_attempt.reset(token)
+
+
+_current_attempt: ContextVar[Optional[_RetryAttempt]] = ContextVar("ydb_retry_attempt", default=None)
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _with_retry_context(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    # Share the enclosing attempt with one worker call, without copying unrelated caller state.
+    context = Context()
+    context.run(_current_attempt.set, _current_attempt.get())
+    return functools.partial(context.run, fn)
+
+
+def _require_idempotency() -> None:
+    attempt = _current_attempt.get()
+    if attempt is not None:
+        attempt.requires_idempotency = True
+
+
 class YdbRetryOperationFinalResult:
     def __init__(self, result: Any) -> None:
         self.result = result
         self.exc: BaseException | None = None
+        self._attempt = _RetryAttempt()
+
+    async def _await_result(self) -> Any:
+        # The coroutine runs after the retry generator yielded to its caller.
+        with self._attempt.track():
+            return await self.result
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -124,10 +164,13 @@ def retry_operation_impl(
 ) -> Generator[Union[YdbRetryOperationSleepOpt, YdbRetryOperationFinalResult], None, None]:
     retry_settings = RetrySettings() if retry_settings is None else retry_settings
     status: issues.Error | None = None
+    requires_idempotency = False
 
     for attempt in range(retry_settings.max_retries + 1):
         try:
-            result = YdbRetryOperationFinalResult(callee(*args, **kwargs))
+            result = YdbRetryOperationFinalResult(None)
+            with result._attempt.track():
+                result.result = callee(*args, **kwargs)
             yield result
 
             if result.exc is not None:
@@ -137,10 +180,19 @@ def retry_operation_impl(
 
         except issues.Error as e:
             status = e
-            retry_settings.on_ydb_error_callback(e)
-
-            retriable_info = check_retriable_error(e, retry_settings, attempt)
-            if not retriable_info.is_retriable:
+            # A later failure cannot resolve an earlier lost reply.
+            requires_idempotency |= result._attempt.requires_idempotency
+            try:
+                retry_settings.on_ydb_error_callback(e)
+                if requires_idempotency and (not retry_settings.idempotent or attempt == retry_settings.max_retries):
+                    raise
+                retriable_info = check_retriable_error(e, retry_settings, attempt)
+                if not retriable_info.is_retriable:
+                    raise
+            except issues.Error:
+                # Even a different error from the callback can trigger an outer retry.
+                if requires_idempotency:
+                    _require_idempotency()
                 raise
 
             skip_yield_error_types = (
@@ -150,12 +202,9 @@ def retry_operation_impl(
                 issues.InternalError,
             )
 
-            if isinstance(e, skip_yield_error_types):
-                # Skip the inter-attempt sleep but still emit a marker so consumers
-                # advance per-attempt bookkeeping (e.g. ``ydb.Try`` spans get backoff=0).
-                yield YdbRetryOperationSleepOpt(0.0)
-            else:
-                yield YdbRetryOperationSleepOpt(retriable_info.sleep_timeout_seconds)
+            # Emit a marker even without a sleep so consumers advance per-attempt bookkeeping.
+            delay = 0.0 if isinstance(e, skip_yield_error_types) else retriable_info.sleep_timeout_seconds
+            yield YdbRetryOperationSleepOpt(delay)
 
         except Exception as e:
             # you should provide your own handler you want
@@ -225,7 +274,7 @@ async def retry_operation_async(  # pylint: disable=W1113
                     await asyncio.sleep(next_opt.timeout)
             else:
                 try:
-                    return await next_opt.result
+                    return await next_opt._await_result()
                 except BaseException as e:  # pylint: disable=W0703
                     next_opt.set_exception(e)
     return None
