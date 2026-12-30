@@ -212,3 +212,4 @@ class TestQueryTransaction:
 
             tx1.rollback()
             assert tx1._tx_state._state == QueryTxStateEnum.ROLLBACKED
+            assert tx1.tx_id is None

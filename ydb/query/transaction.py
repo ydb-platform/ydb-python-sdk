@@ -224,6 +224,7 @@ def wrap_tx_rollback_response(
         except issues.NotFound:
             # The server drops the transaction when a query in it fails, so there is nothing left to roll back.
             logger.debug("Transaction %s not found on rollback, treating as rolled back", tx_state.tx_id)
+            tx_state.tx_id = None
     tx_state._change_state(QueryTxStateEnum.ROLLBACKED)
     return tx
 
