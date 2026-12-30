@@ -236,7 +236,10 @@ Sending Messages
     ))
 
 The writer splits buffered messages into gRPC requests using their serialized size,
-including message metadata.
+including message metadata. If you set a lower ``grpc.max_send_message_length`` in
+``DriverConfig.channel_options``, the writer uses it instead of the default
+64,000,000-byte limit. A single oversized message is sent on its own and may
+be rejected by gRPC.
 
 **Write and wait for server acknowledgment:**
 

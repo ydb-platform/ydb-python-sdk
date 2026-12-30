@@ -19,7 +19,7 @@ import freezegun
 import grpc
 import pytest
 
-from ydb import StatusCode, aio, issues, retries
+from ydb import DriverConfig, StatusCode, aio, issues, retries
 from ydb._constants import DEFAULT_INITIAL_RESPONSE_TIMEOUT
 from ydb._grpc.grpcwrapper.common_utils import AsyncQueueToSyncIteratorAsyncIO, GrpcWrapperAsyncIO, ServerStatus
 from ydb._grpc.grpcwrapper.ydb_topic import (
@@ -277,6 +277,53 @@ class TestWriterAsyncIOStream:
         await asyncio.wait([receive_task])
 
         await writer.close()
+
+    @pytest.mark.parametrize(
+        "options, expected_sizes",
+        [
+            (None, [17_314]),
+            ([("grpc.max_receive_message_length", 16_384)], [17_314]),
+            ([("grpc.max_send_message_length", 16_384)], [8_659, 8_659]),
+            ([("grpc.max_send_message_length", 17_313)], [8_659, 8_659]),
+            ([("grpc.max_send_message_length", 17_314)], [17_314]),
+            ([("grpc.max_send_message_length", -1)], [17_314]),
+            ([("grpc.max_send_message_length", "16384")], [17_314]),
+            ([("grpc.max_send_message_length", 0)], [8_659, 8_659]),
+            ([("grpc.max_send_message_length", 16_384), ("grpc.max_send_message_length", 20_000)], [8_659, 8_659]),
+        ],
+    )
+    async def test_write_respects_channel_send_limit(self, default_driver, options, expected_sizes):
+        default_driver._driver_config = DriverConfig("localhost:2136", "/local", channel_options=options)
+        init = WriterSettings(PublicWriterSettings("test-topic")).create_init_request()
+        messages = [
+            InternalMessage(
+                PublicMessage(
+                    data=value * 7_600,
+                    metadata_items={"tag": value * 1_024},
+                    seqno=seqno,
+                    created_at=datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc),
+                )
+            )
+            for seqno, value in enumerate((b"a", b"b"), start=1)
+        ]
+        with mock.patch("ydb._topic_writer.topic_writer_asyncio.GrpcWrapperAsyncIO", autospec=True) as wrapper:
+            stream = wrapper.return_value
+            stream.receive.return_value = StreamWriteMessage.InitResponse(
+                last_seq_no=0,
+                session_id="session",
+                partition_id=0,
+                supported_codecs=[Codec.CODEC_RAW],
+                status=ServerStatus(StatusCode.SUCCESS, []),
+            )
+            writer = await WriterAsyncIOStream.create(default_driver, init)
+            try:
+                stream.write.reset_mock()
+                writer.write(messages)
+                requests = [call.args[0] for call in stream.write.call_args_list]
+                assert [request.ByteSize() for request in requests] == expected_sizes
+                assert [msg.seq_no for request in requests for msg in request.write_request.messages] == [1, 2]
+            finally:
+                await writer.close()
 
     async def test_messages_are_converted_once_before_grpc(self):
         stream = GrpcWrapperAsyncIO(lambda message: message)
@@ -2496,6 +2543,7 @@ class _FakeSyncDriver:
     """Minimal stand-in for ydb.Driver's call interface used by _start_sync_driver."""
 
     _credentials = None
+    _driver_config = DriverConfig("localhost:2136", "/local")
 
     def __init__(self, channel: grpc.Channel):
         self._channel = channel

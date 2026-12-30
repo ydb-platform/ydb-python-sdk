@@ -1108,6 +1108,7 @@ class WriterAsyncIOStream:
         update_token_interval: Optional[Union[int, float]] = None,
         get_token_function: Callable[[], str] | None = None,
         tx_identity: TransactionIdentity | None = None,
+        max_send_message_length: int | None = None,
     ):
         self._closed = False
         self._id = WriterAsyncIOStream._static_id_counter.inc_and_get()
@@ -1118,6 +1119,7 @@ class WriterAsyncIOStream:
         self._update_token_task = None
 
         self._tx_identity = tx_identity
+        self._max_send_message_length = max_send_message_length
 
     async def close(self):
         if self._closed:
@@ -1147,10 +1149,14 @@ class WriterAsyncIOStream:
             await stream.start(driver, _apis.TopicService.Stub, _apis.TopicService.StreamWrite)
 
             creds = driver._credentials
+            options = driver._driver_config.channel_options or ()
+            # gRPC uses the first occurrence of a repeated channel option.
+            send_limit = next((value for key, value in options if key == "grpc.max_send_message_length"), None)
             writer = WriterAsyncIOStream(
                 update_token_interval=update_token_interval,
                 get_token_function=creds.get_auth_token if creds else lambda: "",
                 tx_identity=tx_identity,
+                max_send_message_length=send_limit,
             )
             await writer._start(stream, init_request)
         except BaseException:
@@ -1227,7 +1233,7 @@ class WriterAsyncIOStream:
 
         logger.debug("writer stream %s send %s messages", self._id, len(messages))
 
-        for request in messages_to_proto_requests(messages, self._tx_identity):
+        for request in messages_to_proto_requests(messages, self._tx_identity, self._max_send_message_length):
             self._stream.write(request)
 
     async def _update_token_loop(self):

@@ -10,6 +10,20 @@ import ydb
 import ydb.aio
 
 
+@pytest.fixture
+def limited_driver_config(endpoint, database):
+    return ydb.DriverConfig(endpoint, database, channel_options=[("grpc.max_send_message_length", 16_384)])
+
+
+@pytest.fixture
+def batch_with_metadata():
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    return [
+        ydb.TopicWriterMessage(value * 7_600, created_at=now, metadata_items={"tag": value * 1_024})
+        for value in (b"a", b"b")
+    ]
+
+
 @pytest.mark.asyncio
 class TestTopicWriterAsyncIO:
     async def test_send_message(self, driver: ydb.aio.Driver, topic_path):
@@ -21,6 +35,18 @@ class TestTopicWriterAsyncIO:
         writer = driver.topic_client.writer(topic_path, producer_id="test")
         await writer.write(ydb.TopicWriterMessage(data=b"123", metadata_items={"key": "value"}))
         await writer.close()
+
+    async def test_channel_send_limit(self, limited_driver_config, topic_path, topic_reader, batch_with_metadata):
+        async with ydb.aio.Driver(limited_driver_config) as driver:
+            await driver.wait(timeout=15)
+            writer = driver.topic_client.writer(topic_path, codec=ydb.TopicCodec.RAW, auto_created_at=False)
+            futures = await writer.write_with_ack_future(batch_with_metadata)
+            await asyncio.wait_for(writer.close(flush=True), timeout=10)
+            assert [future.result().offset for future in futures] == [0, 1]
+
+        for offset, expected in enumerate(batch_with_metadata):
+            msg = await asyncio.wait_for(topic_reader.receive_message(), timeout=10)
+            assert (msg.offset, msg.data, msg.metadata_items) == (offset, expected.data, expected.metadata_items)
 
     async def test_wait_last_seqno(self, driver: ydb.aio.Driver, topic_path):
         async with driver.topic_client.writer(
@@ -287,6 +313,20 @@ class TestTopicWriterSync:
         writer = driver_sync.topic_client.writer(topic_path, producer_id="test")
         writer.write(ydb.TopicWriterMessage(data=b"123", metadata_items={"key": "value"}))
         writer.close()
+
+    def test_channel_send_limit(self, limited_driver_config, topic_path, topic_reader_sync, batch_with_metadata):
+        with ydb.Driver(limited_driver_config) as driver:
+            driver.wait(timeout=15)
+            writer = driver.topic_client.writer(topic_path, codec=ydb.TopicCodec.RAW, auto_created_at=False)
+            try:
+                results = writer.async_write_with_ack(batch_with_metadata).result(timeout=10)
+            finally:
+                writer.close(flush=True, timeout=10)
+            assert [result.offset for result in results] == [0, 1]
+
+        for offset, expected in enumerate(batch_with_metadata):
+            msg = topic_reader_sync.receive_message(timeout=10)
+            assert (msg.offset, msg.data, msg.metadata_items) == (offset, expected.data, expected.metadata_items)
 
     def test_wait_last_seqno(self, driver_sync: ydb.Driver, topic_path):
         with driver_sync.topic_client.writer(
