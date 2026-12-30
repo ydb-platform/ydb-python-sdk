@@ -287,6 +287,7 @@ def default_serializer_message_content(data: Any) -> bytes:
 def messages_to_proto_requests(
     messages: list[InternalMessage],
     tx_identity: TransactionIdentity | None,
+    max_send_message_length: int | None = None,
 ) -> list[ydb_topic_pb2.StreamWriteMessage.FromClient]:
     tx_proto = tx_identity.to_proto() if tx_identity is not None else None
 
@@ -298,6 +299,8 @@ def messages_to_proto_requests(
         return request
 
     limit = connection._DEFAULT_MAX_GRPC_MESSAGE_SIZE
+    if isinstance(max_send_message_length, int) and max_send_message_length >= 0:
+        limit = min(limit, max_send_message_length)
     res: list[ydb_topic_pb2.StreamWriteMessage.FromClient] = []
     for codec, codec_messages in itertools.groupby(messages, lambda msg: msg.codec):
         request = new_request(codec)

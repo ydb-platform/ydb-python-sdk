@@ -154,11 +154,12 @@ class TestMessagesToProtoRequests:
         assert requests[0].write_request.codec == PublicCodec.RAW
         assert requests[1].write_request.codec == PublicCodec.GZIP
 
-    def test_size_exceeded_produces_multiple_requests(self, monkeypatch):
+    @pytest.mark.parametrize("send_limit", [None, -1, 100_000_000])
+    def test_size_exceeded_produces_multiple_requests(self, monkeypatch, send_limit):
         m1 = _make_msg(b"hello", PublicCodec.RAW, seqno=1)
         m2 = _make_msg(b"x", PublicCodec.RAW, seqno=2)
         monkeypatch.setattr(connection, "_DEFAULT_MAX_GRPC_MESSAGE_SIZE", _request_size([m1]))
-        requests = messages_to_proto_requests([m1, m2], tx_identity=None)
+        requests = messages_to_proto_requests([m1, m2], tx_identity=None, max_send_message_length=send_limit)
         assert len(requests) == 2
         assert requests[0].write_request.messages[0].seq_no == 1
         assert requests[1].write_request.messages[0].seq_no == 2
