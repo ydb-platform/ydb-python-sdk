@@ -191,3 +191,25 @@ class TestQueryTransaction:
 
             # Then: rollback (as a handling of Aborted exception) must be successful.
             tx1.rollback()
+
+    def test_rollback_after_aborted_in_stream_is_safe(self, pool, table_path: str):
+        table_ref = f"`{table_path}`"
+        pool.execute_with_retries(f"UPSERT INTO {table_ref} (id, i64Val) VALUES (1, 0);")
+
+        with pool.checkout() as session1, pool.checkout() as session2:
+            tx1 = session1.transaction(ydb.QuerySnapshotReadWrite())
+            tx2 = session2.transaction(ydb.QuerySnapshotReadWrite())
+
+            with tx1.execute(f"SELECT i64Val FROM {table_ref} WHERE id = 1;") as _:
+                pass
+
+            with tx2.execute(f"UPSERT INTO {table_ref} (id, i64Val) VALUES (1, 1);", commit_tx=True) as _:
+                pass
+
+            with pytest.raises(ydb.Aborted):
+                for _ in tx1.execute(f"UPDATE {table_ref} SET i64Val = i64Val + 1 WHERE id = 1;", commit_tx=True):
+                    pass
+
+            tx1.rollback()
+            assert tx1._tx_state._state == QueryTxStateEnum.ROLLBACKED
+            assert tx1.tx_id is None
