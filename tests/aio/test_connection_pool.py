@@ -242,3 +242,46 @@ async def test_good_discovery_interval(driver):
     driver._discovery.notify_disconnected()
     await asyncio.sleep(1)
     assert mock.called
+
+
+@pytest.mark.asyncio
+async def test_retry_stop_joins_discovery_cleanup_after_repeated_cancel(monkeypatch):
+    connecting = asyncio.Event()
+    connection_ready = asyncio.get_running_loop().create_future()
+
+    async def wait_for_connection(self, ready_timeout=10):
+        connecting.set()
+        await connection_ready
+
+    monkeypatch.setattr("ydb.aio.connection.Connection.connection_ready", wait_for_connection)
+    driver = Driver(endpoint="localhost:2135", database="/local")
+    await asyncio.wait_for(connecting.wait(), timeout=5)
+
+    first_closing = asyncio.Event()
+    release_first = asyncio.Event()
+    closed = []
+
+    class SlowCloseConnection(ydb.aio.connection.Connection):
+        async def close(self, grace=30):
+            first_closing.set()
+            await release_first.wait()
+            closed.append(self.endpoint)
+
+    class RecordingConnection(ydb.aio.connection.Connection):
+        async def close(self, grace=30):
+            closed.append(self.endpoint)
+
+    driver._store.add(SlowCloseConnection("localhost:2135", driver._driver_config))
+    driver._store.add(RecordingConnection("localhost:2136", driver._driver_config))
+
+    # The external timeout cancels discovery, and the cancelled stop caller cancels it again.
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(driver.stop(timeout=0), timeout=0.05)
+    await asyncio.wait_for(first_closing.wait(), timeout=5)
+    assert not driver._stopped
+
+    release_first.set()
+    await asyncio.wait_for(driver.stop(timeout=0), timeout=5)
+
+    assert sorted(closed) == ["localhost:2135", "localhost:2136"]
+    assert driver._stopped
