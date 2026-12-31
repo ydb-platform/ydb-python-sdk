@@ -13,7 +13,7 @@ from .observability.tracing import SpanName, create_span as _create_span
 CallableT = TypeVar("CallableT", bound=Callable[..., Any])
 
 
-def _try_span_attrs(backoff_ms: Optional[int]):
+def _try_span_attrs(backoff_ms: int | None):
     return {"ydb.retry.backoff_ms": backoff_ms} if backoff_ms is not None else None
 
 
@@ -32,8 +32,12 @@ class BackoffSettings:
         slots_count = 1 << min(retry_number, self.ceiling)
         max_duration_ms = slots_count * self.slot_duration * 1000.0
         # duration_ms = random.random() * max_duration_ms * uncertain_ratio) + max_duration_ms * (1 - uncertain_ratio)
-        duration_ms = max_duration_ms * (random.random() * self.uncertain_ratio + 1.0 - self.uncertain_ratio)
+        duration_ms = max_duration_ms * (random.random() * self.uncertain_ratio + 1.0 - self.uncertain_ratio)  # noqa: S311 - Interval jitter.
         return duration_ms / 1000.0
+
+
+def _ignore_error(e):
+    pass
 
 
 class RetrySettings:
@@ -53,7 +57,7 @@ class RetrySettings:
         self.max_retries = max_retries
         self.max_session_acquire_timeout = max_session_acquire_timeout
         self.on_ydb_error_callback: Callable[[issues.Error], None] = (
-            (lambda e: None) if on_ydb_error_callback is None else on_ydb_error_callback
+            _ignore_error if on_ydb_error_callback is None else on_ydb_error_callback
         )
         self.fast_backoff = BackoffSettings(10, 0.005) if fast_backoff_settings is None else fast_backoff_settings
         self.slow_backoff = (
@@ -65,7 +69,7 @@ class RetrySettings:
         self.idempotent = idempotent
         self.retry_internal_error = True
         self.retry_cancelled = retry_cancelled
-        self.unknown_error_handler: Callable[[Exception], None] = lambda e: None
+        self.unknown_error_handler: Callable[[Exception], None] = _ignore_error
         self.get_session_client_timeout: float = get_session_client_timeout
         if max_session_acquire_timeout is not None:
             self.get_session_client_timeout = min(max_session_acquire_timeout, self.get_session_client_timeout)
@@ -89,13 +93,13 @@ class YdbRetryOperationSleepOpt:
         )
 
     def __repr__(self) -> str:
-        return "YdbRetryOperationSleepOpt(%s)" % self.timeout
+        return f"YdbRetryOperationSleepOpt({self.timeout!s})"
 
 
 class YdbRetryOperationFinalResult:
     def __init__(self, result: Any) -> None:
         self.result = result
-        self.exc: Optional[BaseException] = None
+        self.exc: BaseException | None = None
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -106,7 +110,7 @@ class YdbRetryOperationFinalResult:
         )
 
     def __repr__(self) -> str:
-        return "YdbRetryOperationFinalResult(%s, exc=%s)" % (self.result, self.exc)
+        return f"YdbRetryOperationFinalResult({self.result!s}, exc={self.exc!s})"
 
     def set_exception(self, exc: BaseException) -> None:
         self.exc = exc
@@ -119,7 +123,7 @@ def retry_operation_impl(
     **kwargs: Any,
 ) -> Generator[Union[YdbRetryOperationSleepOpt, YdbRetryOperationFinalResult], None, None]:
     retry_settings = RetrySettings() if retry_settings is None else retry_settings
-    status: Optional[issues.Error] = None
+    status: issues.Error | None = None
 
     for attempt in range(retry_settings.max_retries + 1):
         try:
@@ -206,7 +210,7 @@ async def retry_operation_async(  # pylint: disable=W1113
 
     Returns awaitable result of coroutine. If retries are not successful exception is raised.
     """
-    backoff_ms: Optional[int] = None
+    backoff_ms: int | None = None
 
     @functools.wraps(callee)
     async def traced_callee(*a: Any, **kw: Any) -> Any:
@@ -276,13 +280,12 @@ def ydb_retry(
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 return await retry_operation_async(func, retry_settings, *args, **kwargs)
 
-            return cast(CallableT, async_wrapper)
-        else:
+            return cast("CallableT", async_wrapper)
 
-            @functools.wraps(func)
-            def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-                return retry_operation_sync(func, retry_settings, *args, **kwargs)
+        @functools.wraps(func)
+        def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+            return retry_operation_sync(func, retry_settings, *args, **kwargs)
 
-            return cast(CallableT, sync_wrapper)
+        return cast("CallableT", sync_wrapper)
 
     return decorator

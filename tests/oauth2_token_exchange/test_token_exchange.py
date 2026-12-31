@@ -1,17 +1,18 @@
-# -*- coding: utf-8 -*-
-import time
-import http.server
-import urllib
-import json
-import threading
-import tempfile
-import os
-import jwt
 import base64
+import http.server
+import json
+import os
+import tempfile
+import threading
+import time
+import urllib
+from pathlib import Path
 from unittest import mock
 
-from ydb.oauth2_token_exchange import Oauth2TokenExchangeCredentials, FixedTokenSource
+import jwt
+
 from ydb.driver import credentials_from_env_variables
+from ydb.oauth2_token_exchange import FixedTokenSource, Oauth2TokenExchangeCredentials
 
 TEST_RSA_PRIVATE_KEY_CONTENT = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC75/JS3rMcLJxv\nFgpOzF5+2gH+Yig3RE2MTl9uwC0BZKAv6foYr7xywQyWIK+W1cBhz8R4LfFmZo2j\nM0aCvdRmNBdW0EDSTnHLxCsFhoQWLVq+bI5f5jzkcoiioUtaEpADPqwgVULVtN/n\nnPJiZ6/dU30C3jmR6+LUgEntUtWt3eq3xQIn5lG3zC1klBY/HxtfH5Hu8xBvwRQT\nJnh3UpPLj8XwSmriDgdrhR7o6umWyVuGrMKlLHmeivlfzjYtfzO1MOIMG8t2/zxG\nR+xb4Vwks73sH1KruH/0/JMXU97npwpe+Um+uXhpldPygGErEia7abyZB2gMpXqr\nWYKMo02NAgMBAAECggEAO0BpC5OYw/4XN/optu4/r91bupTGHKNHlsIR2rDzoBhU\nYLd1evpTQJY6O07EP5pYZx9mUwUdtU4KRJeDGO/1/WJYp7HUdtxwirHpZP0lQn77\nuccuX/QQaHLrPekBgz4ONk+5ZBqukAfQgM7fKYOLk41jgpeDbM2Ggb6QUSsJISEp\nzrwpI/nNT/wn+Hvx4DxrzWU6wF+P8kl77UwPYlTA7GsT+T7eKGVH8xsxmK8pt6lg\nsvlBA5XosWBWUCGLgcBkAY5e4ZWbkdd183o+oMo78id6C+PQPE66PLDtHWfpRRmN\nm6XC03x6NVhnfvfozoWnmS4+e4qj4F/emCHvn0GMywKBgQDLXlj7YPFVXxZpUvg/\nrheVcCTGbNmQJ+4cZXx87huqwqKgkmtOyeWsRc7zYInYgraDrtCuDBCfP//ZzOh0\nLxepYLTPk5eNn/GT+VVrqsy35Ccr60g7Lp/bzb1WxyhcLbo0KX7/6jl0lP+VKtdv\nmto+4mbSBXSM1Y5BVVoVgJ3T/wKBgQDsiSvPRzVi5TTj13x67PFymTMx3HCe2WzH\nJUyepCmVhTm482zW95pv6raDr5CTO6OYpHtc5sTTRhVYEZoEYFTM9Vw8faBtluWG\nBjkRh4cIpoIARMn74YZKj0C/0vdX7SHdyBOU3bgRPHg08Hwu3xReqT1kEPSI/B2V\n4pe5fVrucwKBgQCNFgUxUA3dJjyMES18MDDYUZaRug4tfiYouRdmLGIxUxozv6CG\nZnbZzwxFt+GpvPUV4f+P33rgoCvFU+yoPctyjE6j+0aW0DFucPmb2kBwCu5J/856\nkFwCx3blbwFHAco+SdN7g2kcwgmV2MTg/lMOcU7XwUUcN0Obe7UlWbckzQKBgQDQ\nnXaXHL24GGFaZe4y2JFmujmNy1dEsoye44W9ERpf9h1fwsoGmmCKPp90az5+rIXw\nFXl8CUgk8lXW08db/r4r+ma8Lyx0GzcZyplAnaB5/6j+pazjSxfO4KOBy4Y89Tb+\nTP0AOcCi6ws13bgY+sUTa/5qKA4UVw+c5zlb7nRpgwKBgGXAXhenFw1666482iiN\ncHSgwc4ZHa1oL6aNJR1XWH+aboBSwR+feKHUPeT4jHgzRGo/aCNHD2FE5I8eBv33\nof1kWYjAO0YdzeKrW0rTwfvt9gGg+CS397aWu4cy+mTI+MNfBgeDAIVBeJOJXLlX\nhL8bFAuNNVrCOp79TNnNIsh7\n-----END PRIVATE KEY-----\n"  # noqa: E501
 TEST_RSA_PUBLIC_KEY_CONTENT = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu+fyUt6zHCycbxYKTsxe\nftoB/mIoN0RNjE5fbsAtAWSgL+n6GK+8csEMliCvltXAYc/EeC3xZmaNozNGgr3U\nZjQXVtBA0k5xy8QrBYaEFi1avmyOX+Y85HKIoqFLWhKQAz6sIFVC1bTf55zyYmev\n3VN9At45kevi1IBJ7VLVrd3qt8UCJ+ZRt8wtZJQWPx8bXx+R7vMQb8EUEyZ4d1KT\ny4/F8Epq4g4Ha4Ue6OrplslbhqzCpSx5nor5X842LX8ztTDiDBvLdv88RkfsW+Fc\nJLO97B9Sq7h/9PyTF1Pe56cKXvlJvrl4aZXT8oBhKxImu2m8mQdoDKV6q1mCjKNN\njQIDAQAB\n-----END PUBLIC KEY-----\n"  # noqa: E501
@@ -104,7 +105,7 @@ class JwtTokenSourceChecker:
         issuer=None,
         subject=None,
         aud=None,
-        id=None,
+        token_id=None,
         ttl_seconds=3600,
     ):
         self.alg = alg
@@ -113,7 +114,7 @@ class JwtTokenSourceChecker:
         self.issuer = issuer
         self.subject = subject
         self.aud = aud
-        self.id = id
+        self.id = token_id
         self.ttl_seconds = ttl_seconds
 
     def check(self, token, token_type):
@@ -236,7 +237,7 @@ class OauthExchangeServiceHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         content_length = int(self.headers["Content-Length"])
         post_data = self.rfile.read(content_length).decode("utf8")
-        print("OauthExchangeServiceHandler.POST data: {}".format(post_data))
+        print(f"OauthExchangeServiceHandler.POST data: {post_data}")
         parsed_request = urllib.parse.parse_qs(str(post_data))
         try:
             self.server.checker.check(self, parsed_request)
@@ -251,7 +252,7 @@ class OauthExchangeServiceHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(500)
             self.send_header("Content-type", "text/plain")
             self.end_headers()
-            self.wfile.write("Exception during text check: {}".format(ex).encode("utf8"))
+            self.wfile.write(f"Exception during text check: {ex}".encode())
 
 
 class Oauth2TokenExchangeServiceForTest(http.server.HTTPServer):
@@ -270,7 +271,7 @@ class Oauth2TokenExchangeServiceForTest(http.server.HTTPServer):
         self.port = port
 
     def endpoint(self):
-        return "http://localhost:{}/token/exchange".format(self.port)
+        return f"http://localhost:{self.port}/token/exchange"
 
 
 class DataForTest:
@@ -288,7 +289,7 @@ class DataForTest:
                 scope=["s1", "s2"],
             )
             t = credentials.get_auth_token()
-            assert not self.error_text, "Exception is expected. Test: {}".format(self.src_token)
+            assert not self.error_text, f"Exception is expected. Test: {self.src_token}"
             assert t == self.dst_token
             assert get_expire_time(credentials) <= 42
         except AssertionError:
@@ -297,7 +298,8 @@ class DataForTest:
             if self.error_text:
                 assert self.error_text in str(ex)
             else:
-                assert False, "Exception is not expected. Test: {}. Exception text: {}".format(self.src_token, ex)
+                error_message = f"Exception is not expected. Test: {self.src_token}. Exception text: {ex}"
+                raise AssertionError(error_message) from ex
 
 
 def test_oauth2_token_exchange_credentials():
@@ -339,11 +341,8 @@ def test_oauth2_token_exchange_credentials():
     serve_thread = threading.Thread(target=serve, args=(server,))
     serve_thread.start()
 
-    try:
-        for t in tests:
-            t.run_check(server)
-    except Exception:
-        raise
+    for t in tests:
+        t.run_check(server)
 
     serve_thread.join()
 
@@ -398,18 +397,15 @@ class DataForConfigTest:
     def get_cfg(self):
         if isinstance(self.cfg, str):
             return self.cfg
-        else:
-            return json.dumps(self.cfg, indent=4)
+        return json.dumps(self.cfg, indent=4)
 
     def expect_http_request(self):
         if self.http_request_is_expected is not None:
             return self.http_request_is_expected
 
-        if self.init_error_text_part is not None:
-            return False
-        return True
+        return self.init_error_text_part is None
 
-    def run_check(self, server):
+    def run_check(self, server):  # noqa: C901
         server.checker = self.checker
         if server.checker is not None:
             server.checker.check_successful = False
@@ -422,13 +418,12 @@ class DataForConfigTest:
                 pass
 
         else:
-            temp_cfg_file = tempfile.NamedTemporaryFile(delete=False)
-            cfg_file = temp_cfg_file.name
-            temp_cfg_file.write(self.get_cfg().encode("utf-8"))
-            temp_cfg_file.close()
+            with tempfile.NamedTemporaryFile(delete=False) as temp_cfg_file:
+                cfg_file = temp_cfg_file.name
+                temp_cfg_file.write(self.get_cfg().encode("utf-8"))
 
             def rm_file():
-                os.remove(cfg_file)
+                Path(cfg_file).unlink()
                 if self.init_from_env:
                     del os.environ["YDB_OAUTH2_KEY_FILE"]
 
@@ -441,10 +436,10 @@ class DataForConfigTest:
                     cfg_file,
                     iam_endpoint=server.endpoint(),
                 )
-            assert self.init_error_text_part is None, "Init exception is expected. Test:\n{}".format(self.get_cfg())
+            assert self.init_error_text_part is None, f"Init exception is expected. Test:\n{self.get_cfg()}"
 
             t = credentials.get_auth_token()
-            assert not self.get_token_error_text_part, "Exception is expected. Test:\n{}".format(self.get_cfg())
+            assert not self.get_token_error_text_part, f"Exception is expected. Test:\n{self.get_cfg()}"
             if self.expect_http_request() and server.checker is not None:
                 assert server.checker.check_successful
 
@@ -456,11 +451,12 @@ class DataForConfigTest:
             raise
         except Exception as ex:
             rm_file()
-            err_text = self.init_error_text_part if self.init_error_text_part else self.get_token_error_text_part
+            err_text = self.init_error_text_part or self.get_token_error_text_part
             if err_text:
                 assert err_text in str(ex)
             else:
-                assert False, "Exception is not expected. Test:\n{}. Exception text: {}".format(self.get_cfg(), ex)
+                error_message = f"Exception is not expected. Test:\n{self.get_cfg()}. Exception text: {ex}"
+                raise AssertionError(error_message) from ex
 
 
 def test_oauth2_token_exchange_credentials_file():
@@ -571,7 +567,7 @@ def test_oauth2_token_exchange_credentials_file():
                     alg="PS256",
                     public_key=TEST_RSA_PUBLIC_KEY_CONTENT,
                     aud=["a1", "a2"],
-                    id="123",
+                    token_id="123",
                     subject="test_subject",
                     issuer="test_issuer",
                     key_id="test_key_id",

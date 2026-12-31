@@ -19,6 +19,12 @@ pools or topic Readers whose lifecycle should be instrumented.
 
 from typing import List, Optional
 
+from ydb.observability.metrics import (
+    MetricsProvider,
+    _metrics_build_info_tokens,
+    _reset_metrics_provider,
+    _set_metrics_provider,
+)
 from ydb.observability.tracing import (
     NoopSpan,
     NoopTracingProvider,
@@ -27,12 +33,6 @@ from ydb.observability.tracing import (
     TracingProvider,
     _registry,
     _tracing_build_info_tokens,
-)
-from ydb.observability.metrics import (
-    MetricsProvider,
-    _metrics_build_info_tokens,
-    _reset_metrics_provider,
-    _set_metrics_provider,
 )
 
 
@@ -83,7 +83,7 @@ def sdk_build_info_tokens() -> List[str]:
     every capability the client has turned on: tracing contributes
     ``ydb-sdk-tracing/<v>`` while active, metrics contribute ``ydb-sdk-metrics/<v>``.
     """
-    tokens: List[str] = []
+    tokens: list[str] = []
     tokens.extend(_tracing_build_info_tokens())
     tokens.extend(_metrics_build_info_tokens())
     return tokens

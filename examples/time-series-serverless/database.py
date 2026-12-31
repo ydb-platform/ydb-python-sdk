@@ -1,8 +1,7 @@
-import ydb
-from typing import List
-
 from config import ydb_configuration
 from exception import ConnectionFailure
+
+import ydb
 
 
 class YDBClient:
@@ -22,8 +21,8 @@ class YDBClient:
 
         try:
             driver.wait(timeout=5)
-        except Exception:
-            raise ConnectionFailure(driver.discovery_debug_details())
+        except Exception as exc:
+            raise ConnectionFailure(driver.discovery_debug_details()) from exc
 
         return driver
 
@@ -31,7 +30,7 @@ class YDBClient:
     def table_client(self) -> ydb.TableClient:
         return self.driver.table_client
 
-    def bulk_upsert(self, rows: List, column_types: ydb.BulkUpsertColumns):
+    def bulk_upsert(self, rows: list, column_types: ydb.BulkUpsertColumns):
         self.table_client.bulk_upsert(self.config.full_path, rows, column_types)
 
 

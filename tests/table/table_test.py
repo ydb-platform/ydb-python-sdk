@@ -1,4 +1,7 @@
+from contextlib import suppress
+
 import pytest
+
 import ydb
 
 
@@ -30,10 +33,8 @@ class TestTable:
         table_path = database + "/test_table"
 
         def create_table(session: ydb.Session):
-            try:
+            with suppress(ydb.issues.SchemeError):
                 session.drop_table(table_path)
-            except ydb.issues.SchemeError:
-                pass
 
             description = (
                 ydb.TableDescription()

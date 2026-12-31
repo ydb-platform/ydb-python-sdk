@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from contextlib import contextmanager
 from importlib.metadata import version
 from os import environ
-from typing import Any, Optional, Tuple
+from typing import Any
 
 OP_TYPE_READ, OP_TYPE_WRITE = "read", "write"
 OP_STATUS_SUCCESS, OP_STATUS_FAILURE = "success", "error"
@@ -19,9 +19,9 @@ WORKLOAD = environ.get("WORKLOAD_NAME") or environ.get("WORKLOAD") or "sync-quer
 logger = logging.getLogger(__name__)
 
 
-def _normalize_labels(labels: Any) -> Tuple[Any, ...]:
+def _normalize_labels(labels: Any) -> tuple[Any, ...]:
     if labels is None:
-        return tuple()
+        return ()
     if isinstance(labels, str):
         return (labels,)
     if isinstance(labels, tuple):
@@ -44,7 +44,7 @@ class BaseMetrics(ABC):
         labels,
         start_time: float,
         attempts: int = 1,
-        error: Optional[Exception] = None,
+        error: Exception | None = None,
     ) -> None:
         pass
 
@@ -71,19 +71,19 @@ class BaseMetrics(ABC):
     # --- Topic workload extensions (no-ops unless overridden) ---
     def record_e2e(self, seconds: float) -> None:
         """Record an end-to-end (write -> read) message latency, in seconds."""
-        return None
+        return
 
     def inc_delivered(self, n: int = 1) -> None:
         """Count messages successfully read back."""
-        return None
+        return
 
     def inc_lost(self, n: int = 1) -> None:
         """Count messages detected as lost (a forward gap in a producer's seqno)."""
-        return None
+        return
 
     def inc_duplicated(self, n: int = 1) -> None:
         """Count messages detected as duplicates (redelivery of an already-seen seqno)."""
-        return None
+        return
 
 
 class DummyMetrics(BaseMetrics):
@@ -95,7 +95,7 @@ class DummyMetrics(BaseMetrics):
         labels,
         start_time: float,
         attempts: int = 1,
-        error: Optional[Exception] = None,
+        error: Exception | None = None,
     ) -> None:
         return None
 
@@ -228,7 +228,7 @@ class OtlpMetrics(BaseMetrics):
         labels,
         start_time: float,
         attempts: int = 1,
-        error: Optional[Exception] = None,
+        error: Exception | None = None,
     ) -> None:
         labels_t = _normalize_labels(labels)
         duration = time.time() - start_time
@@ -294,7 +294,7 @@ class OtlpMetrics(BaseMetrics):
         self._topic_duplicated.add(int(n), attributes={"ref": REF})
 
 
-def _resolve_metrics_endpoint(cli_endpoint: Optional[str]) -> str:
+def _resolve_metrics_endpoint(cli_endpoint: str | None) -> str:
     """
     Resolution order:
       1. OTEL_EXPORTER_OTLP_METRICS_ENDPOINT (used as-is)
@@ -315,7 +315,7 @@ def _resolve_metrics_endpoint(cli_endpoint: Optional[str]) -> str:
     return (cli_endpoint or "").strip()
 
 
-def create_metrics(otlp_endpoint: Optional[str]) -> BaseMetrics:
+def create_metrics(otlp_endpoint: str | None) -> BaseMetrics:
     """
     Build a metrics exporter.
 

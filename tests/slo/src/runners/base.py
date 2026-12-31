@@ -1,6 +1,5 @@
 import logging
 from abc import ABC, abstractmethod
-from typing import Optional
 
 import ydb
 
@@ -8,7 +7,7 @@ import ydb
 class BaseRunner(ABC):
     def __init__(self):
         self.logger = logging.getLogger(self.__class__.__module__)
-        self.driver: Optional[ydb.Driver] = None
+        self.driver: ydb.Driver | None = None
 
     @property
     @abstractmethod
@@ -27,7 +26,8 @@ class BaseRunner(ABC):
         pass
 
     async def run_async(self, args):
-        raise NotImplementedError(f"Async mode not supported for {self.prefix}")
+        error_message = f"Async mode not supported for {self.prefix}"
+        raise NotImplementedError(error_message)
 
     @abstractmethod
     def cleanup(self, args):

@@ -2,14 +2,13 @@ import asyncio
 import logging
 import random
 import time
-from typing import Dict, List, Optional
 
-from .. import resolver
+from ydb import resolver
 
 logger = logging.getLogger(__name__)
 
 
-class AsyncResponseIterator(object):
+class AsyncResponseIterator:
     def __init__(self, it, wrapper):
         self.it = it.__aiter__()
         self.wrapper = wrapper
@@ -50,9 +49,9 @@ async def get_first_message_with_timeout(stream: AsyncResponseIterator, timeout:
 # ============================================================================
 
 
-async def _check_fastest_endpoint(
-    endpoints: List[resolver.EndpointInfo], timeout: float = 5.0
-) -> Optional[resolver.EndpointInfo]:
+async def _check_fastest_endpoint(  # noqa: C901
+    endpoints: list[resolver.EndpointInfo], timeout: float = 5.0
+) -> resolver.EndpointInfo | None:
     """
     Perform async TCP race: connect to all endpoints concurrently and return the fastest one.
 
@@ -88,12 +87,13 @@ async def _check_fastest_endpoint(
             )
             writer.close()
             await writer.wait_closed()
-            return endpoint
         except (OSError, asyncio.TimeoutError):
             return None
         except Exception as e:
             logger.debug("Unexpected error connecting to %s: %s", endpoint.endpoint, e)
             return None
+        else:
+            return endpoint
 
     tasks = [asyncio.create_task(try_connect(endpoint)) for endpoint in endpoints]
     try:
@@ -101,9 +101,10 @@ async def _check_fastest_endpoint(
             endpoint = await task
             if endpoint is not None:
                 return endpoint
-        return None
     except asyncio.TimeoutError:
         logger.debug("TCP race timeout after %.2fs, no endpoint connected in time", timeout)
+        return None
+    else:
         return None
     finally:
         for t in tasks:
@@ -113,15 +114,15 @@ async def _check_fastest_endpoint(
 
 
 def _split_endpoints_by_location(
-    endpoints: List[resolver.EndpointInfo],
-) -> Dict[str, List[resolver.EndpointInfo]]:
+    endpoints: list[resolver.EndpointInfo],
+) -> dict[str, list[resolver.EndpointInfo]]:
     """
     Group endpoints by their location.
 
     :param endpoints: List of resolver.EndpointInfo objects
     :return: Dictionary mapping location -> list of resolver.EndpointInfo
     """
-    result: Dict[str, List[resolver.EndpointInfo]] = {}
+    result: dict[str, list[resolver.EndpointInfo]] = {}
     for endpoint in endpoints:
         location = endpoint.location
         if location not in result:
@@ -130,7 +131,7 @@ def _split_endpoints_by_location(
     return result
 
 
-def _get_random_endpoints(endpoints: List[resolver.EndpointInfo], count: int) -> List[resolver.EndpointInfo]:
+def _get_random_endpoints(endpoints: list[resolver.EndpointInfo], count: int) -> list[resolver.EndpointInfo]:
     """
     Get random sample of endpoints.
 
@@ -144,8 +145,8 @@ def _get_random_endpoints(endpoints: List[resolver.EndpointInfo], count: int) ->
 
 
 async def detect_local_dc(
-    endpoints: List[resolver.EndpointInfo], max_per_location: int = 3, timeout: float = 5.0
-) -> Optional[str]:
+    endpoints: list[resolver.EndpointInfo], max_per_location: int = 3, timeout: float = 5.0
+) -> str | None:
     """
     Detect nearest datacenter by performing async TCP race between endpoints.
 
@@ -171,9 +172,11 @@ async def detect_local_dc(
     if not endpoints:
         raise ValueError("Empty endpoints list for local DC detection")
     if max_per_location < 1:
-        raise ValueError(f"max_per_location must be >= 1, got {max_per_location}")
+        error_message = f"max_per_location must be >= 1, got {max_per_location}"
+        raise ValueError(error_message)
     if timeout <= 0:
-        raise ValueError(f"timeout must be > 0, got {timeout}")
+        error_message = f"timeout must be > 0, got {timeout}"
+        raise ValueError(error_message)
 
     endpoints_by_location = _split_endpoints_by_location(endpoints)
 
@@ -184,11 +187,11 @@ async def detect_local_dc(
     )
 
     if len(endpoints_by_location) == 1:
-        location = list(endpoints_by_location.keys())[0]
+        location = next(iter(endpoints_by_location))
         logger.debug("Only one location found: %s", location)
         return location
 
-    _MAX_CONCURRENT_TASKS = 30
+    max_concurrent_tasks = 30
 
     endpoints_to_test = []
     for location, location_endpoints in endpoints_by_location.items():
@@ -201,11 +204,11 @@ async def detect_local_dc(
             location,
         )
 
-    if len(endpoints_to_test) > _MAX_CONCURRENT_TASKS:
-        endpoints_to_test = [random.choice(location_eps) for location_eps in endpoints_by_location.values()]
+    if len(endpoints_to_test) > max_concurrent_tasks:
+        endpoints_to_test = [random.choice(location_eps) for location_eps in endpoints_by_location.values()]  # noqa: S311 - Endpoint sampling.
 
-        if len(endpoints_to_test) > _MAX_CONCURRENT_TASKS:
-            endpoints_to_test = random.sample(endpoints_to_test, _MAX_CONCURRENT_TASKS)
+        if len(endpoints_to_test) > max_concurrent_tasks:
+            endpoints_to_test = random.sample(endpoints_to_test, max_concurrent_tasks)
 
         logger.debug("Capped endpoints to %d to limit concurrent tasks", len(endpoints_to_test))
 

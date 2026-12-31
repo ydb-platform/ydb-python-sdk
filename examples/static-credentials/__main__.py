@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
 import argparse
+
 from example import run
 
 if __name__ == "__main__":

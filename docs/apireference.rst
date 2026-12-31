@@ -411,6 +411,29 @@ TableSchemeEntry
    :members:
    :undoc-members:
 
+Changefeeds
+^^^^^^^^^^^
+
+.. autoclass:: ydb.ChangefeedDescription
+   :members:
+   :undoc-members:
+
+.. autoclass:: ydb.ChangefeedInitialScanProgress
+   :members:
+   :undoc-members:
+
+.. autoclass:: ydb.ChangefeedMode
+   :members:
+   :undoc-members:
+
+.. autoclass:: ydb.ChangefeedFormat
+   :members:
+   :undoc-members:
+
+.. autoclass:: ydb.ChangefeedState
+   :members:
+   :undoc-members:
+
 SystemViewSchemeEntry
 ^^^^^^^^^^^^^^^^^^^^^
 

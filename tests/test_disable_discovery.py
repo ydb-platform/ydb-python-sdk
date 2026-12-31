@@ -1,7 +1,12 @@
 import asyncio
+import base64
 import datetime
+import runpy
 import unittest.mock
+from concurrent import futures
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from pathlib import Path
 
 import grpc
 import pytest
@@ -147,10 +152,8 @@ def test_sync_driver_discovery_disabled_mock(
             assert_discovery_disabled(driver)
 
             # Execute a dummy call to verify no discovery requests are made
-            try:
+            with suppress(ydb.issues.Error):
                 driver(ydb.issues.Error(TEST_ERROR), _apis.OperationService.Stub, "GetOperation")
-            except ydb.issues.Error:
-                pass  # Expected exception, we just want to ensure no discovery occurs
 
             # Verify the mock wasn't called
             assert not mock_discovery_resolver.called, (
@@ -178,20 +181,22 @@ def test_sync_driver_discovery_disabled_retries_initial_connection(
     ready_connection.endpoint = "localhost:2136"
     ready_connection.node_id = "mock_node_id"
 
-    with unittest.mock.patch(
-        "ydb.connection.Connection.ready_factory",
-        side_effect=[None, ready_connection],
-    ) as mock_factory:
-        with unittest.mock.patch("ydb.pool.Discovery") as mock_discovery_class:
-            driver = ydb.Driver(driver_config=driver_config_disabled_discovery)
-            try:
-                driver.wait(timeout=5, fail_fast=True)
+    with (
+        unittest.mock.patch(
+            "ydb.connection.Connection.ready_factory",
+            side_effect=[None, ready_connection],
+        ) as mock_factory,
+        unittest.mock.patch("ydb.pool.Discovery") as mock_discovery_class,
+    ):
+        driver = ydb.Driver(driver_config=driver_config_disabled_discovery)
+        try:
+            driver.wait(timeout=5, fail_fast=True)
 
-                assert mock_factory.call_count == 2
-                mock_discovery_class.assert_not_called()
-                assert not mock_discovery_resolver.called
-            finally:
-                driver.stop()
+            assert mock_factory.call_count == 2
+            mock_discovery_class.assert_not_called()
+            assert not mock_discovery_resolver.called
+        finally:
+            driver.stop()
 
     ready_connection.close.assert_called_once()
 
@@ -272,14 +277,12 @@ async def test_aio_driver_discovery_disabled_mock(
 
                 # Execute a dummy call to verify no discovery requests are made
                 try:
-                    try:
+                    with suppress(ydb.issues.Error):
                         await driver(ydb.issues.Error(TEST_ERROR), _apis.OperationService.Stub, "GetOperation")
-                    except ydb.issues.Error:
-                        pass  # Expected exception, we just want to ensure no discovery occurs
                 except Exception as e:
                     if "discovery is disabled" in str(e).lower():
                         raise  # If the error is related to discovery being disabled, re-raise it
-                    pass  # Other exceptions are expected as we're using mocks
+                    # Other exceptions are expected as we're using mocks
 
                 # Verify the mock wasn't called
                 assert not mock_aio_discovery_resolver.called, (
@@ -445,3 +448,158 @@ async def test_integration_aio_disable_discovery(driver_config_disabled_discover
             await session_pool.stop()
     finally:
         await driver.stop(timeout=10)
+
+
+@contextmanager
+def url_shortener():
+    path = Path(__file__).parents[1] / "examples" / "cloud-function-trivial-example" / "index.py"
+    example = runpy.run_path(str(path))
+    with example["driver"] as driver, example["pool"] as pool:
+        assert_discovery_disabled(driver)
+        yield example["handler"], pool
+
+
+@pytest.fixture
+def function_url(monkeypatch, endpoint, database):
+    url = "https://functions.yandexcloud.net/test"
+    monkeypatch.setenv("FUNCTION_URL", url)
+    monkeypatch.setenv("YDB_ENDPOINT", endpoint)
+    monkeypatch.setenv("YDB_DATABASE", database)
+    monkeypatch.setenv("YDB_ANONYMOUS_CREDENTIALS", "1")
+    return url
+
+
+@pytest.fixture
+def shortener(function_url):
+    with url_shortener() as (handler, pool):
+        pool.execute_with_retries("CREATE TABLE urls (code Utf8, src Utf8, PRIMARY KEY (code))")
+        try:
+            yield handler, pool
+        finally:
+            pool.execute_with_retries("DROP TABLE urls")
+
+
+def test_url_shortener_persists_redirect(function_url, shortener):
+    handler, pool = shortener
+    src = "https://example.org/a?x=1&y=two#part"
+    code = "3b007a584d93bf759d51f0eee487398b"
+    post = {"httpMethod": "POST", "body": src}
+    get = {"httpMethod": "GET", "queryStringParameters": {"code": code}}
+
+    assert handler(get, None)["statusCode"] == 404
+    created = handler(post, None)
+    assert created["statusCode"] == 200
+    assert created["body"] == f"{function_url}?code={code}"
+    encoded = base64.b64encode(src.encode()).decode()
+    assert handler(dict(post, body=encoded, isBase64Encoded=True), None) == created
+
+    with url_shortener() as (cold_handler, _):
+        redirect = cold_handler(get, None)
+        assert redirect["statusCode"] == 303
+        assert redirect["headers"]["Location"] == src
+
+    other = "http://example.org/other"
+    pool.execute_with_retries("UPDATE urls SET src = $src WHERE code = $code", {"$code": code, "$src": other})
+    assert handler(post, None)["statusCode"] == 409
+    assert handler(get, None)["headers"]["Location"] == other
+
+
+def test_url_shortener_host_validation(shortener):
+    handler, pool = shortener
+    invalid = "https://example.org>"
+    encoded = base64.b64encode(invalid.encode()).decode()
+    for body, is_encoded in [(invalid, False), (encoded, True)]:
+        response = handler({"httpMethod": "POST", "body": body, "isBase64Encoded": is_encoded}, None)
+        assert response["statusCode"] == 400
+    assert not pool.execute_with_retries("SELECT code FROM urls")[0].rows
+
+    src = "https://[2001:db8::1]:8443/path"
+    created = handler({"httpMethod": "POST", "body": src}, None)
+    assert created["statusCode"] == 200
+    code = created["body"].split("?code=")[1]
+    redirect = handler({"httpMethod": "GET", "queryStringParameters": {"code": code}}, None)
+    assert redirect["statusCode"] == 303
+    assert redirect["headers"]["Location"] == src
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"httpMethod": "POST", "body": "https://example.org"},
+        {"httpMethod": "GET", "queryStringParameters": {"code": "0" * 32}},
+    ],
+)
+def test_url_shortener_overload(function_url, event):
+    with (
+        url_shortener() as (handler, pool),
+        unittest.mock.patch.object(pool, "acquire", side_effect=ydb.Overloaded(TEST_ERROR)) as acquire,
+        unittest.mock.patch("ydb.retries.random.random", return_value=1),
+        unittest.mock.patch("ydb.retries.time") as clock,
+    ):
+        response = handler(event, None)
+        assert response["statusCode"] == 503
+        assert TEST_ERROR not in str(response)
+        backoff = sum(call.args[0] for call in clock.sleep.call_args_list)
+        assert 1 < acquire.call_count <= 3
+        waits = [call.args[0] for call in acquire.call_args_list]
+        assert all(timeout is not None and timeout > 0 for timeout in waits)
+        assert 5 + sum(waits) + backoff < 30
+
+
+@pytest.mark.parametrize(
+    "event, operation",
+    [
+        ({"httpMethod": "POST", "body": "https://example.org"}, "retry_operation_async"),
+        ({"httpMethod": "GET", "queryStringParameters": {"code": "0" * 32}}, "execute_with_retries_async"),
+    ],
+)
+def test_url_shortener_cancels_queued_request(function_url, event, operation):
+    with (
+        url_shortener() as (handler, pool),
+        unittest.mock.patch.object(ydb.Driver, "wait") as ready,
+        unittest.mock.patch.object(pool, operation) as submit,
+    ):
+        pending = submit.return_value
+        pending.result.side_effect = futures.TimeoutError(TEST_ERROR)
+        response = handler(event, None)
+        assert response["statusCode"] == 503
+        assert TEST_ERROR not in str(response)
+        assert ready.call_args.kwargs["timeout"] + pending.result.call_args.kwargs["timeout"] < 30
+        pending.cancel.assert_called_once_with()
+
+
+def test_url_shortener_errors(function_url):
+    with url_shortener() as (handler, pool):
+        for body in (
+            None,
+            "",
+            "ftp://example.org",
+            "https:///path",
+            "https://bad|host",
+            "https://bad^host",
+            "https://bad%3Ehost",
+            "http://[",
+            "http://host:bad",
+            "https://example.org/\r\nX-Test: value",
+            "https://example.org/\x00",
+            "http://bad host",
+            "https://example.org\\path",
+        ):
+            assert handler({"httpMethod": "POST", "body": body}, None)["statusCode"] == 400
+        for encoded in ("!", "/w=="):
+            assert handler({"httpMethod": "POST", "body": encoded, "isBase64Encoded": True}, None)["statusCode"] == 400
+        for params in (None, "code", {}, {"code": "invalid"}, {"code": 123}):
+            assert handler({"httpMethod": "GET", "queryStringParameters": params}, None)["statusCode"] == 400
+        response = handler({"httpMethod": "DELETE"}, None)
+        assert response["statusCode"] == 405
+        assert response["headers"]["Allow"] == "GET, POST"
+
+        with unittest.mock.patch.object(pool, "acquire", side_effect=ydb.Error(TEST_ERROR)):
+            response = handler({"httpMethod": "POST", "body": "http://example.org"}, None)
+            assert response["statusCode"] == 503
+            assert TEST_ERROR not in str(response)
+
+        with unittest.mock.patch.object(ydb.Driver, "wait", side_effect=futures.TimeoutError(TEST_ERROR)):
+            response = handler({"httpMethod": "GET", "queryStringParameters": {"code": "0" * 32}}, None)
+            assert response["statusCode"] == 503
+            assert TEST_ERROR not in str(response)

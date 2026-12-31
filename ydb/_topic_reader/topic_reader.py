@@ -1,18 +1,19 @@
 import concurrent.futures
-import enum
 import datetime
+import enum
 from dataclasses import dataclass
 from typing import (
-    Union,
-    Optional,
+    Callable,
     List,
     Mapping,
-    Callable,
+    Optional,
+    Union,
 )
 
+from ydb._grpc.grpcwrapper.ydb_topic import OffsetsRange, StreamReadMessage
+from ydb.retries import RetrySettings
+
 from .events import EventHandler
-from ..retries import RetrySettings
-from .._grpc.grpcwrapper.ydb_topic import StreamReadMessage, OffsetsRange
 
 
 @dataclass
@@ -65,20 +66,20 @@ class PublicReaderSettings:
 
     def __post_init__(self):
         if self.reader_name is not None and not isinstance(self.reader_name, str):
-            raise TypeError("Unsupported type for reader_name field: '%s'" % type(self.reader_name))
+            error_message = f"Unsupported type for reader_name field: '{type(self.reader_name)!s}'"
+            raise TypeError(error_message)
         if not (0.0 <= self.buffer_release_threshold <= 1.0):
-            raise ValueError("buffer_release_threshold must be in [0.0, 1.0], got %s" % self.buffer_release_threshold)
+            error_message = f"buffer_release_threshold must be in [0.0, 1.0], got {self.buffer_release_threshold!s}"
+            raise ValueError(error_message)
         # check possible create init message
         _ = self._init_message()
 
-    def _init_message(self, *, reader_name: Optional[str] = None) -> StreamReadMessage.InitRequest:
+    def _init_message(self, *, reader_name: str | None = None) -> StreamReadMessage.InitRequest:
         if self.consumer is not None and not isinstance(self.consumer, str):
-            raise TypeError("Unsupported type for customer field: '%s'" % type(self.consumer))
+            error_message = f"Unsupported type for customer field: '{type(self.consumer)!s}'"
+            raise TypeError(error_message)
 
-        if isinstance(self.topic, list):
-            selectors = self.topic
-        else:
-            selectors = [self.topic]
+        selectors = self.topic if isinstance(self.topic, list) else [self.topic]
 
         for index, selector in enumerate(selectors):
             if isinstance(selector, str):
@@ -86,10 +87,11 @@ class PublicReaderSettings:
             elif isinstance(selector, PublicTopicSelector):
                 pass
             else:
-                raise TypeError("Unsupported type for topic field: '%s'" % type(selector))
+                error_message = f"Unsupported type for topic field: '{type(selector)!s}'"
+                raise TypeError(error_message)
 
         return StreamReadMessage.InitRequest(
-            topics_read_settings=list(map(PublicTopicSelector._to_topic_read_settings, selectors)),  # type: ignore
+            topics_read_settings=list(map(PublicTopicSelector._to_topic_read_settings, selectors)),  # type: ignore[arg-type]
             consumer=self.consumer,
             auto_partitioning_support=self.auto_partitioning_support,
             reader_name=self.reader_name if reader_name is None else reader_name,

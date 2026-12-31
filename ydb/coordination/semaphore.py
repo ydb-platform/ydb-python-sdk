@@ -1,9 +1,8 @@
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from .. import issues
-from .._topic_common.common import _get_shared_event_loop, CallFromSyncToAsync
-from ..aio.coordination.semaphore import CoordinationSemaphore as CoordinationSemaphoreAio
-from typing import TYPE_CHECKING
+from ydb import issues
+from ydb._topic_common.common import CallFromSyncToAsync, _get_shared_event_loop
+from ydb.aio.coordination.semaphore import CoordinationSemaphore as CoordinationSemaphoreAio
 
 if TYPE_CHECKING:
     from .session import CoordinationSession
@@ -20,7 +19,8 @@ class CoordinationSemaphore:
 
     def _check_closed(self):
         if self._closed:
-            raise issues.Error(f"CoordinationSemaphore {self._name} already closed")
+            error_message = f"CoordinationSemaphore {self._name} already closed"
+            raise issues.Error(error_message)
 
     def __enter__(self):
         self.acquire()
@@ -29,7 +29,7 @@ class CoordinationSemaphore:
     def __exit__(self, exc_type, exc_val, exc_tb):
         try:
             self.release()
-        except Exception:
+        except Exception:  # noqa: S110 - Best-effort cleanup.
             pass
 
     def acquire(self, count: int = 1, timeout: Optional[float] = None):
@@ -41,7 +41,7 @@ class CoordinationSemaphore:
 
     def release(self, timeout: Optional[float] = None):
         if self._closed:
-            return
+            return None
         return self._caller.safe_call_with_result(
             self._async_semaphore.release(),
             timeout,

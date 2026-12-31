@@ -31,7 +31,8 @@ class AsyncTableJobManager(AsyncBaseJobManager):
 
     async def run_tests(self):
         if self.workload_type != "async-query":
-            raise ValueError(f"Unsupported async workload type: {self.workload_type}")
+            error_message = f"Unsupported async workload type: {self.workload_type}"
+            raise ValueError(error_message)
 
         tasks = [
             *self._run_query_read_jobs(),

@@ -1,4 +1,5 @@
 import pytest
+
 import ydb
 
 
@@ -92,9 +93,9 @@ async def test_read_shard_table(driver, database):
 
     prepared = await session.prepare(
         "DECLARE $data as List<Struct<Key1: Uint64, Key2: Uint64, Value: Utf8>>; "
-        "UPSERT INTO {} "
+        f"UPSERT INTO {test_name} "
         "SELECT Key1, Key2, Value FROM "
-        "AS_TABLE($data);".format(test_name)
+        "AS_TABLE($data);"
     )
 
     data_by_shard_id = {}
@@ -118,6 +119,6 @@ async def test_read_shard_table(driver, database):
 
         await tx.execute(prepared, commit_tx=True, parameters={"$data": data})
 
-    iter = await session.read_table(table_name)
-    read_data = [item async for t in iter for item in t.rows]
+    row_stream = await session.read_table(table_name)
+    read_data = [item async for t in row_stream for item in t.rows]
     assert sorted(read_data, key=lambda x: (x["Key1"], x["Key2"])) == sorted(data, key=lambda x: (x["Key1"], x["Key2"]))

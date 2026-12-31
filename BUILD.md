@@ -25,6 +25,12 @@ tox -e ruff,mypy
 
 `tox -e ruff` runs [Ruff](https://docs.astral.sh/ruff/) from the repository root,
 then checks formatting in `ydb`, `examples` and `tests` and shows any diff.
+The SDK selects `ALL` with documented exceptions in `pyproject.toml`. Use the version
+pinned in `tox.ini` and review new diagnostics when upgrading Ruff. To apply safe
+fixes after running the checks, run `.tox/ruff/bin/ruff check --no-respect-gitignore --fix .`
+on Unix. Bugbear fixes are disabled. Review import order and public re-exports
+before committing fixes.
+
 Use the following command to apply formatting changes locally.
 
 ```sh

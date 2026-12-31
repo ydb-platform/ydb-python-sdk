@@ -1,8 +1,10 @@
 import asyncio
+from contextlib import suppress
 
-from ydb.aio.connection import Connection
 import pytest
+
 from ydb import _apis
+from ydb.aio.connection import Connection
 
 
 @pytest.mark.asyncio
@@ -23,10 +25,8 @@ async def test_close(aio_connection: Connection):
     async def run_and_catch():
         from ydb.issues import ConnectionLost
 
-        try:
+        with suppress(ConnectionLost):
             await aio_connection(request, stub, _apis.SchemeService.DescribePath)
-        except ConnectionLost:
-            pass
 
     tasks = [run_and_catch() for _ in range(10)]
 
@@ -69,4 +69,5 @@ async def test_callbacks(aio_connection: Connection):
 
     await aio_connection.close()
 
-    assert result_wrapped and cleanup_callback_called
+    assert result_wrapped
+    assert cleanup_callback_called

@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+from contextlib import suppress
 
 import ydb
 
@@ -14,10 +15,8 @@ async def connect(endpoint: str, database: str) -> ydb.aio.Driver:
 
 
 async def create_topic(driver: ydb.aio.Driver, topic: str, consumer: str):
-    try:
+    with suppress(ydb.SchemeError):
         await driver.topic_client.drop_topic(topic)
-    except ydb.SchemeError:
-        pass
 
     await driver.topic_client.create_topic(topic, consumers=[consumer])
 

@@ -1,15 +1,16 @@
 import json
-
-import pytest
 import threading
 import time
 from concurrent.futures import _base as b
+from typing import ClassVar
 from unittest import mock
 
+import pytest
+
 from ydb import QuerySessionPool
-from ydb.query.base import QueryStatsMode, QueryExplainResultFormat
-from ydb.query.session import QuerySession
 from ydb.connection import EndpointKey
+from ydb.query.base import QueryExplainResultFormat, QueryStatsMode
+from ydb.query.session import QuerySession
 
 
 def _check_session_not_ready(session: QuerySession):
@@ -92,7 +93,7 @@ class TestQuerySession:
     def test_basic_execute(self, session: QuerySession):
         session.create()
         it = session.execute("select 1;")
-        result_sets = [result_set for result_set in it]
+        result_sets = list(it)
 
         assert len(result_sets) == 1
         assert len(result_sets[0].rows) == 1
@@ -124,7 +125,7 @@ class TestQuerySession:
             """Fake response that passes through ServerStatus.from_proto()"""
 
             status = 0  # SUCCESS
-            issues = []
+            issues: ClassVar = []
 
         class FakeStream:
             def __init__(self):
@@ -293,10 +294,9 @@ class TestQuerySessionPreferredEndpoint:
 
         session._driver = mock_driver_call
 
-        with session.transaction() as tx:
-            with tx.execute("select 1;") as results:
-                for _ in results:
-                    pass
+        with session.transaction() as tx, tx.execute("select 1;") as results:
+            for _ in results:
+                pass
 
         execute_calls = [c for c in calls if "preferred_endpoint" in c]
         assert len(execute_calls) > 0

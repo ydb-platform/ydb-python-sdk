@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
+import base64
+import json
 import os
 import random
-import json
-import base64
+
 import ydb
 
 
@@ -39,32 +39,32 @@ def make_json(i: int) -> str:
 
 
 def insert_json_rows(pool: ydb.SessionPool, table_path: str, num: int):
-    inputData = []
-    for i in range(0, num):
-        inputData.append({"key": i + 1, "jsonb_value": make_json(i)})
-    qtext = """
+    input_data = []
+    for i in range(num):
+        input_data.append({"key": i + 1, "jsonb_value": make_json(i)})
+    qtext = f"""
 DECLARE $input AS List<Struct<key: Int32, jsonb_value: JsonDocument>>;
-UPSERT INTO `%s` SELECT * FROM AS_TABLE($input);""" % (table_path)
+UPSERT INTO `{table_path}` SELECT * FROM AS_TABLE($input);"""
 
     def fun(session: ydb.Session):
         session.transaction(ydb.SerializableReadWrite()).execute(
             query=session.prepare(qtext),
-            parameters={"$input": inputData},
+            parameters={"$input": input_data},
             commit_tx=True,
         )
 
     pool.retry_operation_sync(fun)
 
 
-def find_json_row(pool: ydb.SessionPool, table_path: str, id: int):
-    qtext = """
-DECLARE $key AS Int32; SELECT jsonb_value FROM `%s` WHERE key=$key;
-    """ % (table_path)
+def find_json_row(pool: ydb.SessionPool, table_path: str, row_id: int):
+    qtext = f"""
+DECLARE $key AS Int32; SELECT jsonb_value FROM `{table_path}` WHERE key=$key;
+    """
 
     def fun(session: ydb.Session):
         rs = session.transaction().execute(
             query=session.prepare(qtext),
-            parameters={"$key": id},
+            parameters={"$key": row_id},
         )
         if rs is None or len(rs) == 0 or rs[0].rows is None or len(rs[0].rows) == 0:
             return None
@@ -85,7 +85,7 @@ def run(endpoint: str, database: str, path: str):
         with ydb.SessionPool(driver) as pool:
             table_path = create_table(pool, database, path)
             insert_json_rows(pool, table_path, 100)
-            for i in range(1, 10):
+            for _ in range(1, 10):
                 key = random.randint(1, 99)
                 x = find_json_row(pool, table_path, key)
-                print("Lookup for key %d -> %s" % (key, str(x)))
+                print(f"Lookup for key {key} -> {x!s}")

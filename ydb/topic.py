@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 __all__ = [
+    "TopicAlterAutoPartitioningSettings",
+    "TopicAlterConsumer",
+    "TopicAutoPartitioningSettings",
+    "TopicAutoPartitioningStrategy",
     "TopicClient",
     "TopicClientAsyncIO",
     "TopicClientSettings",
     "TopicCodec",
     "TopicConsumer",
     "TopicConsumerDescription",
-    "TopicAlterConsumer",
-    "TopicAlterAutoPartitioningSettings",
-    "TopicAutoPartitioningSettings",
-    "TopicAutoPartitioningStrategy",
     "TopicDescription",
     "TopicError",
     "TopicMeteringMode",
@@ -19,106 +19,94 @@ __all__ = [
     "TopicReaderBatch",
     "TopicReaderEvents",
     "TopicReaderMessage",
+    "TopicReaderPartitionExpiredError",
     "TopicReaderSelector",
     "TopicReaderSettings",
     "TopicReaderUnexpectedCodecError",
-    "TopicReaderPartitionExpiredError",
     "TopicStatWindow",
+    "TopicTxWriter",
+    "TopicTxWriterAsyncIO",
     "TopicWriteResult",
     "TopicWriter",
     "TopicWriterAsyncIO",
+    "TopicWriterBufferFullError",
+    "TopicWriterInitInfo",
+    "TopicWriterMessage",
     "TopicWriterMulti",
     "TopicWriterMultiAsyncIO",
     "TopicWriterMultiSettings",
-    "TopicWriterPartitionChooser",
-    "TopicWriterPartitionByKeyKafka",
     "TopicWriterPartitionByKeyBound",
-    "TopicTxWriter",
-    "TopicTxWriterAsyncIO",
-    "TopicWriterInitInfo",
-    "TopicWriterMessage",
+    "TopicWriterPartitionByKeyKafka",
+    "TopicWriterPartitionChooser",
     "TopicWriterSettings",
-    "TopicWriterBufferFullError",
 ]
 
 import concurrent.futures
 import datetime
-from dataclasses import dataclass
 import logging
-from typing import List, Union, Mapping, Optional, Dict, Callable
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Mapping, Optional, Union
 
-from . import aio, Credentials, _apis, issues
+from ydb._topic_writer.topic_writer_asyncio import (
+    TxWriterAsyncIO as TopicTxWriterAsyncIO,
+    WriterAsyncIO as TopicWriterAsyncIO,
+)
 
-from . import driver
-
-from ._topic_reader import events as TopicReaderEvents
-
+from . import Credentials, _apis, aio, driver, issues
+from ._grpc.grpcwrapper import ydb_topic as _ydb_topic, ydb_topic_public_types as _ydb_topic_public_types
+from ._grpc.grpcwrapper.ydb_topic_public_types import (
+    PublicAlterAutoPartitioningSettings as TopicAlterAutoPartitioningSettings,
+    PublicAlterConsumer as TopicAlterConsumer,
+    PublicAutoPartitioningSettings as TopicAutoPartitioningSettings,
+    PublicAutoPartitioningStrategy as TopicAutoPartitioningStrategy,
+    PublicCodec as TopicCodec,
+    PublicConsumer as TopicConsumer,
+    PublicDescribeConsumerResult as TopicConsumerDescription,
+    PublicDescribeTopicResult as TopicDescription,
+    PublicMeteringMode as TopicMeteringMode,
+    PublicMultipleWindowsStat as TopicStatWindow,
+    PublicPartitionStats as TopicPartitionStats,  # noqa: F401
+)
+from ._topic_common.common import (
+    create_result_wrapper as _create_result_wrapper,
+    wrap_operation as _wrap_operation,
+)
+from ._topic_reader import events as TopicReaderEvents  # noqa: N812 - Public module alias.
 from ._topic_reader.datatypes import (
     PublicBatch as TopicReaderBatch,
     PublicMessage as TopicReaderMessage,
 )
-
 from ._topic_reader.topic_reader import (
     PublicReaderSettings as TopicReaderSettings,
     PublicTopicSelector as TopicReaderSelector,
 )
-
-from ._topic_reader.topic_reader_sync import (
-    TopicReaderSync as TopicReader,
-)
-
 from ._topic_reader.topic_reader_asyncio import (
     PublicAsyncIOReader as TopicReaderAsyncIO,
     PublicTopicReaderPartitionExpiredError as TopicReaderPartitionExpiredError,
     PublicTopicReaderUnexpectedCodecError as TopicReaderUnexpectedCodecError,
 )
-
-from ._topic_writer.topic_writer import (  # noqa: F401
-    PublicWriterSettings as TopicWriterSettings,
+from ._topic_reader.topic_reader_sync import (
+    TopicReaderSync as TopicReader,
+)
+from ._topic_writer.topic_writer import (
     PublicMessage as TopicWriterMessage,
-    RetryPolicy as TopicWriterRetryPolicy,
-    PublicWriterInitInfo as TopicWriterInitInfo,
     PublicWriteResult as TopicWriteResult,
+    PublicWriterInitInfo as TopicWriterInitInfo,
+    PublicWriterSettings as TopicWriterSettings,
+    RetryPolicy as TopicWriterRetryPolicy,  # noqa: F401
     TopicWriterBufferFullError,
 )
-
-from ydb._topic_writer.topic_writer_asyncio import TxWriterAsyncIO as TopicTxWriterAsyncIO
-from ydb._topic_writer.topic_writer_asyncio import WriterAsyncIO as TopicWriterAsyncIO
-from ._topic_writer.topic_writer_sync import WriterSync as TopicWriter
-from ._topic_writer.topic_writer_sync import TxWriterSync as TopicTxWriter
-
-from ._topic_writer.topic_writer_multi_asyncio import (  # noqa: F401
+from ._topic_writer.topic_writer_multi_asyncio import (
     MultiWriterSettings as TopicWriterMultiSettings,
     TopicWriterMultiAsyncIO,
 )
 from ._topic_writer.topic_writer_multi_sync import TopicWriterMultiSync as TopicWriterMulti
-from ._topic_writer.topic_writer_partition_chooser import (  # noqa: F401
-    PublicPartitionChooser as TopicWriterPartitionChooser,
-    PublicPartitionByKeyKafka as TopicWriterPartitionByKeyKafka,
+from ._topic_writer.topic_writer_partition_chooser import (
     PublicPartitionByKeyBound as TopicWriterPartitionByKeyBound,
+    PublicPartitionByKeyKafka as TopicWriterPartitionByKeyKafka,
+    PublicPartitionChooser as TopicWriterPartitionChooser,
 )
-
-from ._topic_common.common import (
-    wrap_operation as _wrap_operation,
-    create_result_wrapper as _create_result_wrapper,
-)
-
-from ._grpc.grpcwrapper import ydb_topic as _ydb_topic
-from ._grpc.grpcwrapper import ydb_topic_public_types as _ydb_topic_public_types
-from ._grpc.grpcwrapper.ydb_topic_public_types import (  # noqa: F401
-    PublicDescribeTopicResult as TopicDescription,
-    PublicDescribeConsumerResult as TopicConsumerDescription,
-    PublicMultipleWindowsStat as TopicStatWindow,
-    PublicPartitionStats as TopicPartitionStats,
-    PublicCodec as TopicCodec,
-    PublicConsumer as TopicConsumer,
-    PublicAlterConsumer as TopicAlterConsumer,
-    PublicMeteringMode as TopicMeteringMode,
-    PublicAutoPartitioningStrategy as TopicAutoPartitioningStrategy,
-    PublicAutoPartitioningSettings as TopicAutoPartitioningSettings,
-    PublicAlterAutoPartitioningSettings as TopicAlterAutoPartitioningSettings,
-)
-
+from ._topic_writer.topic_writer_sync import TxWriterSync as TopicTxWriter, WriterSync as TopicWriter
 from .retries import ydb_retry
 
 logger = logging.getLogger(__name__)
@@ -187,8 +175,8 @@ class TopicClientAsyncIO:
         logger.debug("Create topic request: path=%s", path)
         args = locals().copy()
         del args["self"]
-        req = _ydb_topic_public_types.CreateTopicRequestParams(**args)
-        req = _ydb_topic.CreateTopicRequest.from_public(req)
+        params = _ydb_topic_public_types.CreateTopicRequestParams(**args)
+        req = _ydb_topic.CreateTopicRequest.from_public(params)
         await self._driver(
             req.to_proto(),
             _apis.TopicService.Stub,
@@ -547,8 +535,8 @@ class TopicClient:
         del args["self"]
         self._check_closed()
 
-        req = _ydb_topic_public_types.CreateTopicRequestParams(**args)
-        req = _ydb_topic.CreateTopicRequest.from_public(req)
+        params = _ydb_topic_public_types.CreateTopicRequestParams(**args)
+        req = _ydb_topic.CreateTopicRequest.from_public(params)
         self._driver(
             req.to_proto(),
             _apis.TopicService.Stub,
