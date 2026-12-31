@@ -127,6 +127,7 @@ class Discovery:
         self._ready_timeout = 4
         self._discovery_request_timeout = 2
         self._should_stop = False
+        self._cleanup_task: asyncio.Task[None] | None = None
         self._wake_up_event: asyncio.Event = asyncio.Event()
         self._max_size = 9
         self._base_emergency_retry_interval = 1
@@ -226,6 +227,10 @@ class Discovery:
                     if priorities is not None and isinstance(error, (asyncio.TimeoutError, grpc.RpcError)):
                         continue
                     raise
+                if self._should_stop:
+                    # Shutdown started while this endpoint was connecting: close it instead of caching it.
+                    await ready_connection.close()
+                    return self._cache.size > 0
                 allowed, replacement = self._cache.connection_slot(endpoint, self._max_size)
                 if allowed:
                     if replacement is not None:
@@ -267,8 +272,14 @@ class Discovery:
                     pass
                 self._wake_up_event.clear()
         finally:
-            await self._cache.cleanup()
+            # Run cleanup in its own task so a repeated cancellation of run() cannot interrupt it midway.
+            self._cleanup_task = asyncio.ensure_future(self._cache.cleanup())
+            await asyncio.shield(self._cleanup_task)
         self.logger.info("Successfully terminated discovery process")
+
+    async def wait_cleanup(self) -> None:
+        if self._cleanup_task is not None:
+            await asyncio.shield(self._cleanup_task)
 
 
 class ConnectionPool(IConnectionPool):
@@ -305,6 +316,9 @@ class ConnectionPool(IConnectionPool):
                             await asyncio.sleep(1)
                         continue
 
+                    if self._stopping:
+                        await ready_connection.close()
+                        return
                     self._store.add(ready_connection)
                     return
 
@@ -320,14 +334,19 @@ class ConnectionPool(IConnectionPool):
         if self._discovery:
             self._discovery.stop()
         await self._grpc_init.close()
-        try:
-            await asyncio.wait_for(self._discovery_task, timeout=timeout)
-        except asyncio.TimeoutError:
-            self._discovery_task.cancel()
+        if not self._discovery_task.done():
+            # Shield the shared task so an external cancellation of this caller does not cancel it for other callers.
             try:
-                await self._discovery_task
-            except asyncio.CancelledError:
-                pass
+                await asyncio.wait_for(asyncio.shield(self._discovery_task), timeout=timeout)
+            except asyncio.TimeoutError:
+                self._discovery_task.cancel()
+                await asyncio.gather(self._discovery_task, return_exceptions=True)
+        if self._discovery is not None:
+            await self._discovery.wait_cleanup()
+        if self._discovery_task.done() and not self._discovery_task.cancelled():
+            error = self._discovery_task.exception()
+            if error is not None:
+                raise error
         if self._discovery is None:
             await self._store.cleanup()
         self._stopped = True
