@@ -303,6 +303,9 @@ class ConnectionPool(IConnectionPool):
                             await asyncio.sleep(1)
                         continue
 
+                    if self._stopping:
+                        await ready_connection.close()
+                        return
                     self._store.add(ready_connection)
                     return
 
@@ -325,6 +328,10 @@ class ConnectionPool(IConnectionPool):
             except asyncio.TimeoutError:
                 self._discovery_task.cancel()
                 await asyncio.gather(self._discovery_task, return_exceptions=True)
+        if self._discovery_task.done() and not self._discovery_task.cancelled():
+            error = self._discovery_task.exception()
+            if error is not None:
+                raise error
         if self._discovery is None:
             await self._store.cleanup()
         self._stopped = True
