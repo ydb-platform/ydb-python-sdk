@@ -143,6 +143,9 @@ def retry_operation_impl(
             if not retriable_info.is_retriable:
                 raise
 
+            if attempt >= retry_settings.max_retries:
+                break
+
             skip_yield_error_types = (
                 issues.Aborted,
                 issues.BadSession,
