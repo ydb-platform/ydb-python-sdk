@@ -17,10 +17,13 @@ from .aio import _utilities as _aio_utilities
 from .aio.table import TableClient as AioTableClient
 from .driver import Driver, DriverConfig
 from .retries import (
+    BackoffSettings,
     RetrySettings,
     YdbRetryOperationFinalResult,
     YdbRetryOperationSleepOpt,
+    retry_operation_async,
     retry_operation_impl,
+    retry_operation_sync,
 )
 from .table import ScanQueryResult, SystemViewSchemeEntry, TableClient, TableClientSettings, TableSchemeEntry
 
@@ -1283,15 +1286,12 @@ def test_retry_operation_impl(monkeypatch):  # noqa: C901
         exc = results[1]
 
         if backoff:
-            assert [
-                YdbRetryOperationSleepOpt(backoff.calc_timeout(0)),
-                YdbRetryOperationSleepOpt(backoff.calc_timeout(1)),
-            ] == yields
+            assert [YdbRetryOperationSleepOpt(backoff.calc_timeout(0))] == yields
         else:
             # Skip-yield error types (Aborted/BadSession/NotFound/InternalError): impl emits
-            # SleepOpt(0.0) markers so consumers can rotate per-attempt bookkeeping
-            # (e.g. ``ydb.Try`` spans get backoff_ms=0).
-            assert [YdbRetryOperationSleepOpt(0.0), YdbRetryOperationSleepOpt(0.0)] == yields
+            # a SleepOpt(0.0) marker between attempts so consumers can rotate per-attempt
+            # bookkeeping (e.g. ``ydb.Try`` spans get backoff_ms=0).
+            assert [YdbRetryOperationSleepOpt(0.0)] == yields
 
         assert exc == err_type("test2")
 
@@ -1342,6 +1342,68 @@ def test_retry_operation_impl(monkeypatch):  # noqa: C901
     check_unretriable_error(TestException, False)
     with mock.patch.object(retry_once_settings, "idempotent", True):
         check_unretriable_error(TestException, False)
+
+
+def test_retry_operation_impl_emits_no_sleep_when_no_retry_will_run():
+    retry_settings = RetrySettings(
+        max_retries=0,
+        fast_backoff_settings=BackoffSettings(ceiling=0, slot_duration=3, uncertain_ratio=0),
+    )
+    generator = retry_operation_impl(mock.Mock(side_effect=issues.Unavailable("one failure")), retry_settings)
+
+    with pytest.raises(issues.Unavailable):
+        next(generator)
+
+
+@pytest.mark.parametrize("max_retries, expected_sleeps", [(0, []), (1, [3.0])])
+def test_retry_operation_sync_sleeps_only_between_attempts(monkeypatch, max_retries, expected_sleeps):
+    sleeps = []
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    attempts = 0
+
+    def fail():
+        nonlocal attempts
+        attempts += 1
+        raise issues.Unavailable("one failure")
+
+    retry_settings = RetrySettings(
+        max_retries=max_retries,
+        fast_backoff_settings=BackoffSettings(ceiling=0, slot_duration=3, uncertain_ratio=0),
+    )
+
+    with pytest.raises(issues.Unavailable):
+        retry_operation_sync(fail, retry_settings)
+
+    assert attempts == max_retries + 1
+    assert sleeps == expected_sleeps
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_retries, expected_sleeps", [(0, []), (1, [3.0])])
+async def test_retry_operation_async_sleeps_only_between_attempts(monkeypatch, max_retries, expected_sleeps):
+    sleeps = []
+
+    async def record_sleep(timeout):
+        sleeps.append(timeout)
+
+    monkeypatch.setattr("asyncio.sleep", record_sleep)
+    attempts = 0
+
+    async def fail():
+        nonlocal attempts
+        attempts += 1
+        raise issues.Unavailable("one failure")
+
+    retry_settings = RetrySettings(
+        max_retries=max_retries,
+        fast_backoff_settings=BackoffSettings(ceiling=0, slot_duration=3, uncertain_ratio=0),
+    )
+
+    with pytest.raises(issues.Unavailable):
+        await retry_operation_async(fail, retry_settings)
+
+    assert attempts == max_retries + 1
+    assert sleeps == expected_sleeps
 
 
 def _describe_table_result(result):
