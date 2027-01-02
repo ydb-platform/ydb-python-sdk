@@ -958,6 +958,36 @@ def test_plain_parameters_and_dataclasses_do_not_import_pydantic(monkeypatch):
     assert convert.ResultSet([], [{"id": 1, "customer": "alice"}], False).rows_as(Order) == [order]
 
 
+@pytest.mark.parametrize(
+    "amount, expected",
+    [("12.34", 12_340_000_000), ("-1.23e12", -123 * 10**19), ("-0", 0), ("1e-9", 1), ("1e21", 10**30)],
+)
+def test_decimal_write_scales_exactly(amount, expected):
+    with localcontext() as ctx:
+        ctx.prec = 2
+        ctx.traps[Inexact] = ctx.traps[Rounded] = True
+        value = convert.to_typed_value_from_native(types.DecimalType(22, 9).proto, Decimal(amount)).value
+
+    assert (value.high_128 << 64) + value.low_128 == expected % (1 << 128)
+
+
+@pytest.mark.parametrize(
+    "amount, reason",
+    [
+        ("1.0000000000", "exponent is too large"),
+        ("9" * 32 + "e-10", "exponent is too large"),
+        ("1e22", "digits count > 35"),
+        ("0e22", "digits count > 35"),
+        ("1e5000", "digits count > 35"),
+    ],
+)
+def test_decimal_write_preserves_validation_errors(amount, reason):
+    with pytest.raises(issues.GenericError) as error:
+        convert.to_typed_value_from_native(types.DecimalType(22, 9).proto, Decimal(amount))
+
+    assert str(error.value) == f"Couldn't parse decimal value, {reason}"
+
+
 def test_decimal_read_preserves_one_cent_difference():
     decimal_type = types.DecimalType(29, 2)
     amounts = [Decimal("100000000000000000000000000.00"), Decimal("100000000000000000000000000.01")]
